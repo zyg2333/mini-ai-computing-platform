@@ -12,7 +12,7 @@ import (
 )
 
 func TestHealthzReflectsDatabaseAvailability(t *testing.T) {
-	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "platform.db"))
+	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "platform.db"), store.Migrations())
 	if err != nil {
 		t.Fatal(err)
 	}

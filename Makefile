@@ -1,4 +1,4 @@
-.PHONY: help dev-api lint test check
+.PHONY: help dev-api lint test check db-reset
 
 help: ## 列出可用命令
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  make %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -17,3 +17,6 @@ test: ## 运行 Go 测试并检测数据竞争
 	go test -race ./...
 
 check: lint test ## 运行全部代码检查和测试
+
+db-reset: ## 删除本地默认数据库和 WAL 相关文件（先停止平台）
+	rm -f .local/data/platform.db .local/data/platform.db-wal .local/data/platform.db-shm

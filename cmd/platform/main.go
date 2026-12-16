@@ -59,11 +59,15 @@ func run(ctx context.Context, args []string) (err error) {
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	db, err := store.Open(ctx, *dbPath)
+	db, err := store.Open(ctx, *dbPath, store.Migrations())
 	if err != nil {
 		return fmt.Errorf("open database %q: %w", *dbPath, err)
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
+	schemaVersion, err := db.SchemaVersion(ctx)
+	if err != nil {
+		return err
+	}
 
 	listener, err := net.Listen("tcp", *addr)
 	if err != nil {
@@ -76,7 +80,7 @@ func run(ctx context.Context, args []string) (err error) {
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
 	newLogger(slog.LevelInfo).InfoContext(ctx, "platform started",
-		"version", version, "addr", listener.Addr().String(), "db", *dbPath)
+		"version", version, "addr", listener.Addr().String(), "db", *dbPath, "schemaVersion", schemaVersion)
 	if err := serve(ctx, server, listener); err != nil {
 		return err
 	}

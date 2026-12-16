@@ -14,7 +14,7 @@ import (
 // Keep access to that pool local to the storage tests.
 func openTestDB(t *testing.T, path string) *sql.DB {
 	t.Helper()
-	s, err := Open(t.Context(), path)
+	s, err := Open(t.Context(), path, Migrations())
 	if err != nil {
 		t.Fatal(err)
 	}
