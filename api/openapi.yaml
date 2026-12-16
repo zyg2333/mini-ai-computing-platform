@@ -1,0 +1,23 @@
+openapi: 3.0.3
+info:
+  title: Mini AI Computing Platform
+  version: dev
+paths:
+  /healthz:
+    get:
+      operationId: getHealth
+      summary: 检查平台与数据库是否可用
+      responses:
+        "200":
+          description: 数据库可用
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+        "503":
+          description: 数据库不可用
