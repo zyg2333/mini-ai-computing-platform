@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
-	"strings"
 	"time"
 )
 
@@ -54,8 +53,8 @@ func (w *responseLog) recoverPanic(r *http.Request) {
 		// Headers are already committed. Abort instead of appending another response.
 		panic(http.ErrAbortHandler)
 	}
-	if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
-		writeError(w, http.StatusInternalServerError, "INTERNAL")
+	if isAPIPath(r.URL.Path) {
+		writeError(w, http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusInternalServerError)

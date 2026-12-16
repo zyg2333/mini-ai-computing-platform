@@ -6,6 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path"
+	"strings"
 )
 
 type Store interface {
@@ -24,11 +26,12 @@ func NewHandler(store Store, version string, logger *slog.Logger) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"status":"ok"}`)
 	})
-	mux.HandleFunc("GET /api/system", func(w http.ResponseWriter, r *http.Request) {
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/system", func(w http.ResponseWriter, r *http.Request) {
 		schemaVersion, err := store.SchemaVersion(r.Context())
 		if err != nil {
 			recordError(w, err)
-			writeError(w, http.StatusInternalServerError, "INTERNAL")
+			writeError(w, http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -37,23 +40,45 @@ func NewHandler(store Store, version string, logger *slog.Logger) http.Handler {
 			SchemaVersion int    `json:"schemaVersion"`
 		}{version, schemaVersion})
 	})
-	mux.HandleFunc("/api/system", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Allow", "GET, HEAD")
-		writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
-	})
-	notFound := func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "NOT_FOUND")
-	}
-	mux.HandleFunc("/api", notFound)
-	mux.HandleFunc("/api/", notFound)
-	return logRequests(logger, mux)
+	return logRequests(logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isAPIPath(r.URL.Path) {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		// Reject unknown paths before ServeMux can redirect them outside /api.
+		if path.Clean(r.URL.Path) != r.URL.Path {
+			writeError(w, http.StatusNotFound)
+			return
+		}
+		if fallback, pattern := api.Handler(r); pattern == "" {
+			fallback.ServeHTTP(routingErrorWriter{w}, r)
+			return
+		}
+		api.ServeHTTP(w, r)
+	}))
 }
 
-func writeError(w http.ResponseWriter, status int, code string) {
+func isAPIPath(p string) bool {
+	return p == "/api" || strings.HasPrefix(p, "/api/")
+}
+
+// Keep ServeMux's status and Allow header, replacing its plain-text error body.
+type routingErrorWriter struct{ http.ResponseWriter }
+
+func (w routingErrorWriter) WriteHeader(status int)      { writeError(w.ResponseWriter, status) }
+func (w routingErrorWriter) Write(p []byte) (int, error) { return len(p), nil }
+
+var errorCodes = map[int]string{
+	http.StatusNotFound:            "NOT_FOUND",
+	http.StatusMethodNotAllowed:    "METHOD_NOT_ALLOWED",
+	http.StatusInternalServerError: "INTERNAL",
+}
+
+func writeError(w http.ResponseWriter, status int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
-	}{code, http.StatusText(status)})
+	}{errorCodes[status], http.StatusText(status)})
 }

@@ -2,9 +2,10 @@ package httpapi_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,15 +27,8 @@ func TestHTTPContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "platform.db"), store.Migrations())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	closed, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "closed.db"), store.Migrations())
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := openTestStore(t, store.Migrations())
+	closed := openTestStore(t, store.Migrations())
 	if err := closed.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +51,8 @@ func TestHTTPContract(t *testing.T) {
 		{"GET", "/healthz", s, 200, ""},
 		{"GET", "/api/system", s, 200, ""},
 		{"GET", "/api/missing", s, 404, "NOT_FOUND"},
+		{"GET", "/api//missing", s, 404, "NOT_FOUND"},
+		{"GET", "/api/../healthz", s, 404, "NOT_FOUND"},
 		{"GET", "/api", s, 404, "NOT_FOUND"},
 		{"POST", "/api/system", s, 405, "METHOD_NOT_ALLOWED"},
 		{"GET", "/api/system", closed, 500, "INTERNAL"},
@@ -64,8 +60,8 @@ func TestHTTPContract(t *testing.T) {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		route, _, err := router.FindRoute(req)
 		if tc.status == 404 || tc.status == 405 {
-			if err == nil || routingErrors.Status(tc.status) == nil {
-				t.Fatalf("%s %s: expected a routing error documented as %d", tc.method, tc.path, tc.status)
+			if err == nil {
+				t.Fatalf("%s %s: expected no matching operation", tc.method, tc.path)
 			}
 			route = &routers.Route{Spec: doc, Operation: &openapi3.Operation{Responses: routingErrors}}
 		} else if err != nil {
@@ -73,7 +69,7 @@ func TestHTTPContract(t *testing.T) {
 		} else {
 			covered[route.Method+" "+route.Path] = true
 		}
-		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s %s %d", tc.method, tc.path, tc.status), func(t *testing.T) {
 			handler := httpapi.NewHandler(tc.db, "dev", slog.New(slog.DiscardHandler))
 			res := httptest.NewRecorder()
 			handler.ServeHTTP(res, req)
@@ -82,15 +78,10 @@ func TestHTTPContract(t *testing.T) {
 			if resp.StatusCode != tc.status {
 				t.Fatalf("status = %d, want %d", resp.StatusCode, tc.status)
 			}
-			if err := openapi3filter.ValidateResponse(t.Context(), &openapi3filter.ResponseValidationInput{
-				RequestValidationInput: &openapi3filter.RequestValidationInput{Request: req, Route: route},
-				Status:                 resp.StatusCode,
-				Header:                 resp.Header,
-				Body:                   resp.Body,
-				Options:                &openapi3filter.Options{IncludeResponseStatus: true},
-			}); err != nil {
-				t.Fatal(err)
+			if tc.status == 405 && resp.Header.Get("Allow") != "GET, HEAD" {
+				t.Errorf("Allow = %q, want GET, HEAD", resp.Header.Get("Allow"))
 			}
+			validateJSONResponse(t, route, req, resp)
 			if tc.code != "" {
 				var body struct{ Code string }
 				if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
@@ -111,5 +102,26 @@ func TestHTTPContract(t *testing.T) {
 				t.Errorf("missing contract test for %s %s", method, path)
 			}
 		}
+	}
+}
+
+func validateJSONResponse(t *testing.T, route *routers.Route, req *http.Request, resp *http.Response) {
+	t.Helper()
+	// ValidateResponse skips body validation when the contract omits the schema.
+	ref := route.Operation.Responses.Status(resp.StatusCode)
+	if ref == nil {
+		t.Fatalf("undocumented status %d", resp.StatusCode)
+	}
+	if media := ref.Value.Content["application/json"]; media == nil || media.Schema == nil {
+		t.Fatalf("missing JSON response schema for status %d", resp.StatusCode)
+	}
+	if err := openapi3filter.ValidateResponse(t.Context(), &openapi3filter.ResponseValidationInput{
+		RequestValidationInput: &openapi3filter.RequestValidationInput{Request: req, Route: route},
+		Status:                 resp.StatusCode,
+		Header:                 resp.Header,
+		Body:                   resp.Body,
+		Options:                &openapi3filter.Options{IncludeResponseStatus: true},
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

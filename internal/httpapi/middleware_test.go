@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -48,10 +47,7 @@ func TestPanicDetailsOnlyAppearInRequestLog(t *testing.T) {
 }
 
 func TestRequestLog(t *testing.T) {
-	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "platform.db"), store.Migrations())
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := openTestStore(t, store.Migrations())
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	handler := httpapi.NewHandler(s, "dev", logger)

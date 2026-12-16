@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"encoding/json"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -14,17 +15,27 @@ import (
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
-func TestSystemReportsBuildAndMigratedSchemaVersions(t *testing.T) {
-	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "platform.db"), fstest.MapFS{
-		"001_init.sql": {Data: []byte("CREATE TABLE example (id INTEGER PRIMARY KEY);")},
-	})
+func openTestStore(t *testing.T, migrations fs.FS) *store.Store {
+	t.Helper()
+	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "platform.db"), migrations)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return s
+}
 
+func TestSystemReportsBuildAndMigratedSchemaVersions(t *testing.T) {
+	s := openTestStore(t, fstest.MapFS{
+		"001_init.sql": {Data: []byte("CREATE TABLE example (id INTEGER PRIMARY KEY);")},
+	})
+	handler := httpapi.NewHandler(s, "test-build", slog.New(slog.DiscardHandler))
 	res := httptest.NewRecorder()
-	httpapi.NewHandler(s, "test-build", slog.New(slog.DiscardHandler)).ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/system", nil))
+	handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/system", nil))
 	if res.Code != http.StatusOK {
 		t.Fatalf("GET /api/system returned %d, want 200", res.Code)
 	}
@@ -41,10 +52,7 @@ func TestSystemReportsBuildAndMigratedSchemaVersions(t *testing.T) {
 }
 
 func TestHealthzReflectsDatabaseAvailability(t *testing.T) {
-	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "platform.db"), store.Migrations())
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := openTestStore(t, store.Migrations())
 	handler := httpapi.NewHandler(s, "dev", slog.New(slog.DiscardHandler))
 	getHealth := func() *httptest.ResponseRecorder {
 		res := httptest.NewRecorder()
