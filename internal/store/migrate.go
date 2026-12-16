@@ -71,6 +71,15 @@ func (s *Store) applyMigration(ctx context.Context, version int, script string) 
 	}
 	defer tx.Rollback()
 
+	// Another opener may have migrated the database before we got the write lock.
+	var current int
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
+		return fmt.Errorf("recheck schema version: %w", err)
+	}
+	if current != version-1 {
+		return fmt.Errorf("database schema version changed from %d to %d during startup", version-1, current)
+	}
+
 	if _, err := tx.ExecContext(ctx, script); err != nil {
 		return err
 	}
