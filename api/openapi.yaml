@@ -21,3 +21,66 @@ paths:
                     enum: [ok]
         "503":
           description: 数据库不可用
+  /api/system:
+    get:
+      operationId: getSystem
+      summary: 获取平台版本和数据库 schema 版本
+      responses:
+        "200":
+          description: 当前运行的平台和数据库版本
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, schemaVersion]
+                additionalProperties: false
+                properties:
+                  version:
+                    type: string
+                  schemaVersion:
+                    type: integer
+        "500":
+          description: 服务器内部错误（INTERNAL）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+components:
+  schemas:
+    ErrorCode:
+      type: string
+      enum: [NOT_FOUND, METHOD_NOT_ALLOWED, INTERNAL]
+    Error:
+      type: object
+      required: [code, message]
+      additionalProperties: false
+      properties:
+        code:
+          $ref: "#/components/schemas/ErrorCode"
+        message:
+          type: string
+          minLength: 1
+          description: 供人阅读的提示，调用方按 code 判断错误类型
+        details:
+          type: object
+          additionalProperties: true
+          description: 可选的结构化补充信息
+  responses:
+    "404":
+      description: 未知的 API 路径（NOT_FOUND）
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    "405":
+      description: API 路径不支持该请求方法（METHOD_NOT_ALLOWED）
+      headers:
+        Allow:
+          required: true
+          description: 路径支持的 HTTP 方法
+          schema:
+            type: string
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"

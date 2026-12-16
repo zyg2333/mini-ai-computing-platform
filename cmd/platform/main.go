@@ -75,7 +75,7 @@ func run(ctx context.Context, args []string) (err error) {
 	}
 	logger := newLogger(level)
 	server := &http.Server{
-		Handler:           httpapi.NewHandler(db),
+		Handler:           httpapi.NewHandler(db, version, logger),
 		ReadHeaderTimeout: 5 * time.Second,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}

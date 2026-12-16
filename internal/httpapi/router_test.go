@@ -1,22 +1,51 @@
 package httpapi_test
 
 import (
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
+
+func TestSystemReportsBuildAndMigratedSchemaVersions(t *testing.T) {
+	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "platform.db"), fstest.MapFS{
+		"001_init.sql": {Data: []byte("CREATE TABLE example (id INTEGER PRIMARY KEY);")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	res := httptest.NewRecorder()
+	httpapi.NewHandler(s, "test-build", slog.New(slog.DiscardHandler)).ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/system", nil))
+	if res.Code != http.StatusOK {
+		t.Fatalf("GET /api/system returned %d, want 200", res.Code)
+	}
+	var info struct {
+		Version       string
+		SchemaVersion int
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	if info.Version != "test-build" || info.SchemaVersion != 1 {
+		t.Errorf("system info = %+v, want version test-build and schema version 1", info)
+	}
+}
 
 func TestHealthzReflectsDatabaseAvailability(t *testing.T) {
 	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "platform.db"), store.Migrations())
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := httpapi.NewHandler(s)
+	handler := httpapi.NewHandler(s, "dev", slog.New(slog.DiscardHandler))
 	getHealth := func() *httptest.ResponseRecorder {
 		res := httptest.NewRecorder()
 		handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/healthz", nil))
