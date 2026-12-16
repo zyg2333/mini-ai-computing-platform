@@ -54,6 +54,8 @@ func TestHTTPContract(t *testing.T) {
 		{"GET", "/api//missing", s, 404, "NOT_FOUND"},
 		{"GET", "/api/../healthz", s, 404, "NOT_FOUND"},
 		{"GET", "/api", s, 404, "NOT_FOUND"},
+		{"GET", "/api/", s, 404, "NOT_FOUND"},
+		{"GET", "/api//", s, 404, "NOT_FOUND"},
 		{"POST", "/api/system", s, 405, "METHOD_NOT_ALLOWED"},
 		{"GET", "/api/system", closed, 500, "INTERNAL"},
 	} {

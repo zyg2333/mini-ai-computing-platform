@@ -16,10 +16,10 @@ type Store interface {
 }
 
 func NewHandler(store Store, version string, logger *slog.Logger) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+	nonAPI := http.NewServeMux()
+	nonAPI.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := store.Ping(r.Context()); err != nil {
-			recordError(w, err)
+			recordError(r, err)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -30,7 +30,7 @@ func NewHandler(store Store, version string, logger *slog.Logger) http.Handler {
 	api.HandleFunc("GET /api/system", func(w http.ResponseWriter, r *http.Request) {
 		schemaVersion, err := store.SchemaVersion(r.Context())
 		if err != nil {
-			recordError(w, err)
+			recordError(r, err)
 			writeError(w, http.StatusInternalServerError)
 			return
 		}
@@ -40,13 +40,17 @@ func NewHandler(store Store, version string, logger *slog.Logger) http.Handler {
 			SchemaVersion int    `json:"schemaVersion"`
 		}{version, schemaVersion})
 	})
+	return assembleHandler(api, nonAPI, logger)
+}
+
+func assembleHandler(api *http.ServeMux, nonAPI http.Handler, logger *slog.Logger) http.Handler {
 	return logRequests(logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isAPIPath(r.URL.Path) {
-			mux.ServeHTTP(w, r)
+			nonAPI.ServeHTTP(w, r)
 			return
 		}
-		// Reject unknown paths before ServeMux can redirect them outside /api.
-		if path.Clean(r.URL.Path) != r.URL.Path {
+		// Reject dot segments and repeated slashes, but let ServeMux match a trailing slash.
+		if path.Clean(r.URL.Path) != strings.TrimSuffix(r.URL.Path, "/") {
 			writeError(w, http.StatusNotFound)
 			return
 		}
@@ -68,17 +72,20 @@ type routingErrorWriter struct{ http.ResponseWriter }
 func (w routingErrorWriter) WriteHeader(status int)      { writeError(w.ResponseWriter, status) }
 func (w routingErrorWriter) Write(p []byte) (int, error) { return len(p), nil }
 
-var errorCodes = map[int]string{
-	http.StatusNotFound:            "NOT_FOUND",
-	http.StatusMethodNotAllowed:    "METHOD_NOT_ALLOWED",
-	http.StatusInternalServerError: "INTERNAL",
-}
-
 func writeError(w http.ResponseWriter, status int) {
+	var code string
+	switch status {
+	case http.StatusNotFound:
+		code = "NOT_FOUND"
+	case http.StatusMethodNotAllowed:
+		code = "METHOD_NOT_ALLOWED"
+	default:
+		status, code = http.StatusInternalServerError, "INTERNAL"
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
-	}{errorCodes[status], http.StatusText(status)})
+	}{code, http.StatusText(status)})
 }

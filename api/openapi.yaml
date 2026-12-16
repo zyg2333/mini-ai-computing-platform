@@ -2,6 +2,10 @@ openapi: 3.0.3
 info:
   title: Mini AI Computing Platform
   version: dev
+  description: |
+    请求 `/api` 或其子路径时，未知路径返回 404 `NOT_FOUND`，方法不匹配返回
+    405 `METHOD_NOT_ALLOWED` 并携带 `Allow` 响应头。这两种错误发生在匹配到
+    具体操作之前，响应按 HTTP 状态码定义在 `components.responses` 中。
 paths:
   /healthz:
     get:

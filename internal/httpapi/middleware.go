@@ -1,54 +1,66 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"sync/atomic"
 	"time"
 )
 
-type responseLog struct {
-	http.ResponseWriter
+type requestLogKey struct{}
+
+type requestLog struct {
 	status int
-	err    error
+	// A timeout middleware can return while its handler is still reporting an error.
+	failure atomic.Pointer[slog.Attr]
 }
 
-func (w *responseLog) WriteHeader(status int) {
+type loggingResponseWriter struct {
+	http.ResponseWriter
+	requestLog
+}
+
+func (w *loggingResponseWriter) WriteHeader(status int) {
 	if w.status == 0 {
 		w.status = status
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
-func (w *responseLog) Write(data []byte) (int, error) {
+func (w *loggingResponseWriter) Write(data []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
 	return w.ResponseWriter.Write(data)
 }
 
-func recordError(w http.ResponseWriter, err error) {
-	if log, ok := w.(*responseLog); ok {
-		log.err = err
-	}
+func recordError(r *http.Request, err error) {
+	entry := r.Context().Value(requestLogKey{}).(*requestLog)
+	attr := slog.Any("error", err)
+	entry.failure.Store(&attr)
 }
 
 func logRequests(logger *slog.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		res := &responseLog{ResponseWriter: w}
+		res := &loggingResponseWriter{ResponseWriter: w}
+		// Inner middleware may wrap the writer. Keep error reporting on the request.
+		ctx := context.WithValue(r.Context(), requestLogKey{}, &res.requestLog)
+		r = r.WithContext(ctx)
 		defer res.log(logger, r, time.Now())
 		defer res.recoverPanic(r)
 		next.ServeHTTP(res, r)
 	})
 }
 
-func (w *responseLog) recoverPanic(r *http.Request) {
+func (w *loggingResponseWriter) recoverPanic(r *http.Request) {
 	cause := recover()
 	if cause == nil {
 		return
 	}
-	w.err = fmt.Errorf("panic: %v\n%s", cause, debug.Stack())
+	recordError(r, fmt.Errorf("panic: %v\n%s", cause, debug.Stack()))
 	if w.status != 0 {
 		// Headers are already committed. Abort instead of appending another response.
 		panic(http.ErrAbortHandler)
@@ -60,22 +72,23 @@ func (w *responseLog) recoverPanic(r *http.Request) {
 	w.WriteHeader(http.StatusInternalServerError)
 }
 
-func (w *responseLog) log(logger *slog.Logger, r *http.Request, start time.Time) {
+func (entry *requestLog) log(logger *slog.Logger, r *http.Request, start time.Time) {
+	failure := entry.failure.Load()
 	level := slog.LevelDebug
 	switch {
-	case w.status >= 500 || w.err != nil:
+	case entry.status >= 500 || failure != nil:
 		level = slog.LevelError
-	case w.status >= 400:
+	case entry.status >= 400:
 		level = slog.LevelInfo
 	}
 	attrs := []slog.Attr{
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
-		slog.Int("status", w.status),
+		slog.Int("status", entry.status),
 		slog.Duration("duration", time.Since(start)),
 	}
-	if w.err != nil {
-		attrs = append(attrs, slog.Any("error", w.err))
+	if failure != nil {
+		attrs = append(attrs, *failure)
 	}
 	logger.LogAttrs(r.Context(), level, "HTTP request", attrs...)
 }
