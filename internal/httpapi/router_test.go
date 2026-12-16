@@ -11,18 +11,21 @@ import (
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
-func TestHealthz(t *testing.T) {
+func TestHealthzReflectsDatabaseAvailability(t *testing.T) {
 	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "platform.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
 	handler := httpapi.NewHandler(s)
+	getHealth := func() *httptest.ResponseRecorder {
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		return res
+	}
 
-	res := httptest.NewRecorder()
-	handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	res := getHealth()
 	if res.Code != http.StatusOK {
-		t.Fatalf("GET /healthz returned %d, want 200", res.Code)
+		t.Errorf("GET /healthz returned %d, want 200", res.Code)
 	}
 	if got := res.Header().Get("Content-Type"); got != "application/json" {
 		t.Errorf("Content-Type = %q, want application/json", got)
@@ -30,21 +33,11 @@ func TestHealthz(t *testing.T) {
 	if got := strings.TrimSpace(res.Body.String()); got != `{"status":"ok"}` {
 		t.Errorf("unexpected health response: %s", got)
 	}
-}
 
-func TestHealthzUnavailableAfterDatabaseCloses(t *testing.T) {
-	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "platform.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := httpapi.NewHandler(s)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-
-	res := httptest.NewRecorder()
-	handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/healthz", nil))
-	if res.Code != http.StatusServiceUnavailable {
-		t.Fatalf("GET /healthz returned %d, want 503", res.Code)
+	if got := getHealth().Code; got != http.StatusServiceUnavailable {
+		t.Errorf("GET /healthz after database close returned %d, want 503", got)
 	}
 }

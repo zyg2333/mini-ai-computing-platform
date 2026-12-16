@@ -58,7 +58,7 @@
 
 ## 5. 运行与交付
 
-**日志。** 使用 `slog.TextHandler` 输出到 stderr，统一调用 `InfoContext`、`ErrorContext` 等带上下文的方法。默认级别为 `info`，可用 `--log-level` 调整。数据库打开且 HTTP 监听成功后，记录一行启动摘要，包含版本、实际监听地址和数据库路径。启动失败时记录原因并以非零码退出。
+**日志。** 使用 `slog.TextHandler` 输出到 stderr，统一调用 `InfoContext`、`ErrorContext` 等带上下文的方法。数据库打开且 HTTP 监听成功后，始终记录一行启动摘要，包含版本、实际监听地址和数据库路径。启动失败时记录原因并以非零码退出。`--log-level` 只控制运行期间的日志，默认为 `info`。
 
 **服务退出。** HTTP 服务器的 `ReadHeaderTimeout` 为 5 秒。收到 SIGINT 或 SIGTERM 后停止接收新请求，给在途请求最多 5 秒完成，超时则强制关闭剩余连接，最后关闭数据库。
 

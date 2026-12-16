@@ -10,19 +10,30 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
-func TestOpenConfiguresSQLiteConnections(t *testing.T) {
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "data", "platform.db"))
+// Connection settings and locks must be observed on the pool created by Open.
+// Keep access to that pool local to the storage tests.
+func openTestDB(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	s, err := Open(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return s.db
+}
 
-	if got := s.db.Stats().MaxOpenConnections; got != 1 {
+func TestOpenConfiguresSQLiteConnections(t *testing.T) {
+	db := openTestDB(t, filepath.Join(t.TempDir(), "data", "platform.db"))
+	if got := db.Stats().MaxOpenConnections; got != 1 {
 		t.Errorf("max open connections = %d, want 1", got)
 	}
 
 	// Force the pool to replace the initial connection between queries.
-	s.db.SetMaxIdleConns(0)
+	db.SetMaxIdleConns(0)
 	for pragma, want := range map[string]string{
 		"journal_mode": "wal",
 		"foreign_keys": "1",
@@ -30,7 +41,7 @@ func TestOpenConfiguresSQLiteConnections(t *testing.T) {
 		"synchronous":  "2", // FULL
 	} {
 		var got string
-		if err := s.db.QueryRowContext(t.Context(), "PRAGMA "+pragma).Scan(&got); err != nil {
+		if err := db.QueryRowContext(t.Context(), "PRAGMA "+pragma).Scan(&got); err != nil {
 			t.Fatal(err)
 		}
 		if got != want {
@@ -42,13 +53,8 @@ func TestOpenConfiguresSQLiteConnections(t *testing.T) {
 func TestOpenReservesWriteLockAtBegin(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "platform.db")
-	s, err := Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-
-	tx, err := s.db.BeginTx(ctx, nil)
+	db := openTestDB(t, path)
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

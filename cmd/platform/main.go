@@ -37,7 +37,7 @@ func run(ctx context.Context, args []string) (err error) {
 	flags.SetOutput(io.Discard)
 	addr := flags.String("addr", ":8080", "HTTP listen address")
 	dbPath := flags.String("db", ".local/data/platform.db", "SQLite database path")
-	logLevel := flags.String("log-level", "info", "minimum log level (debug, info, warn, error)")
+	logLevel := flags.String("log-level", "info", "minimum runtime log level (debug, info, warn, error)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			flags.SetOutput(os.Stderr)
@@ -75,8 +75,13 @@ func run(ctx context.Context, args []string) (err error) {
 		ReadHeaderTimeout: 5 * time.Second,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
-	logger.InfoContext(ctx, "platform started", "version", version, "addr", listener.Addr().String(), "db", *dbPath)
-	return serve(ctx, server, listener)
+	newLogger(slog.LevelInfo).InfoContext(ctx, "platform started",
+		"version", version, "addr", listener.Addr().String(), "db", *dbPath)
+	if err := serve(ctx, server, listener); err != nil {
+		return err
+	}
+	logger.DebugContext(ctx, "HTTP server stopped")
+	return nil
 }
 
 func serve(ctx context.Context, server *http.Server, listener net.Listener) error {
@@ -94,6 +99,9 @@ func serve(ctx context.Context, server *http.Server, listener net.Listener) erro
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		server.Close()
 		return fmt.Errorf("shut down HTTP: %w", err)
+	}
+	if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("serve HTTP: %w", err)
 	}
 	return nil
 }
