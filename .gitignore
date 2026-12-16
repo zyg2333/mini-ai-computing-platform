@@ -1,0 +1,51 @@
+# 本地运行与个人资料（project-structure.md §2 中的 [产] 与 [本地]）
+# 包括 .local/data 数据库、.local/bin 编译产物、.local/reports 原始实验输出、
+# .local/references 与 .local/notes 个人资料
+/.local/
+
+# .scratch/ 的规格与票需要跟踪，不要在这里忽略
+
+# Go
+/platform
+/bench-sched
+/k8s-observer
+*.test
+*.out
+*.prof
+/coverage.*
+
+# SQLite 意外落在 .local/data 之外时兜底
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# 前端
+node_modules/
+/web/dist/
+/web/test-results/
+/web/playwright-report/
+/web/blob-report/
+/web/playwright/.cache/
+/web/coverage/
+*.tsbuildinfo
+
+# 环境与凭据
+.env
+.env.*
+!.env.example
+kubeconfig*
+*.kubeconfig
+
+# 编辑器与系统
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Claude Code 个人设置
+.claude/settings.local.json

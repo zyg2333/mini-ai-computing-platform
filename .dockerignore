@@ -1,0 +1,64 @@
+# 构建上下文只保留多阶段构建所需内容：
+# go.mod、go.sum、cmd/、internal/、api/、web/ 源码与 Makefile
+
+# 版本控制与协作
+.git/
+.gitignore
+.github/
+.claude/
+AGENTS.md
+GLOSSARY.md
+README.md
+.scratch/
+
+# 文档、证据与集群实验
+docs/
+deploy/
+scripts/
+
+# 本地运行与个人资料
+.local/
+
+# 前端依赖、产物与测试输出（在构建阶段重新安装和打包）
+**/node_modules/
+web/dist/
+web/e2e/
+web/test-results/
+web/playwright-report/
+web/blob-report/
+web/coverage/
+**/*.tsbuildinfo
+
+# Go 本地产物
+/platform
+/bench-sched
+/k8s-observer
+**/*.test
+**/*.out
+**/*.prof
+
+# 本地数据
+**/*.db
+**/*.db-journal
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/*.sqlite3
+
+# 环境与凭据
+**/.env
+**/.env.*
+**/kubeconfig*
+**/*.kubeconfig
+
+# 编辑器与系统
+.idea/
+.vscode/
+**/*.swp
+**/*~
+**/.DS_Store
+**/Thumbs.db
+
+# 构建定义本身
+Dockerfile
+.dockerignore
