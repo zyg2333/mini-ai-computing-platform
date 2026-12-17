@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/gate.bash"
-use_gate_credentials
+gate_tmp=$(mktemp -d)
+trap 'rm -rf "$gate_tmp"' EXIT
+use_gate_credentials "$gate_tmp"
 
 readonly worker_gpu=4 worker2_gpu=2
 
@@ -16,13 +18,13 @@ gpu_status() {
 }
 
 gpu_ready() {
-    local first second
-    first=$(gpu_status "$cluster-worker") || exit 1
-    second=$(gpu_status "$cluster-worker2") || exit 1
-    echo "GPU capacity/allocatable: $cluster-worker=$first $cluster-worker2=$second"
-    [[ $first == "$worker_gpu/$worker_gpu" && $second == "$worker2_gpu/$worker2_gpu" ]]
+    local worker_status worker2_status
+    worker_status=$(gpu_status "$worker") || exit 1
+    worker2_status=$(gpu_status "$worker2") || exit 1
+    echo "GPU capacity/allocatable: $worker=$worker_status $worker2=$worker2_status"
+    [[ $worker_status == "$worker_gpu/$worker_gpu" && $worker2_status == "$worker2_gpu/$worker2_gpu" ]]
 }
 
-register_gpu "$cluster-worker" "$worker_gpu"
-register_gpu "$cluster-worker2" "$worker2_gpu"
-wait_for 90 gpu_ready "kubelet to report $worker_gpu and $worker2_gpu GPUs"
+register_gpu "$worker" "$worker_gpu"
+register_gpu "$worker2" "$worker2_gpu"
+wait_for_nodes 90 gpu_ready "kubelet to report $worker_gpu and $worker2_gpu GPUs"
