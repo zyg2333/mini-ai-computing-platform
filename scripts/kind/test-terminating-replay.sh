@@ -44,6 +44,28 @@ if [[ -f "$run/blocked.json" ]]; then
     reject events.json 's|Insufficient nvidia.com/gpu|Insufficient cpu|g'
     reject blocked.json 's/"lastTransitionTime": "[^"]*"/"lastTransitionTime": "1970-01-01T00:00:00Z"/g'
     reject watch.log '/kind=Pod .*scheduled=False/s/type=MODIFIED/type=DELETED/'
+
+    # Exercise PASS independently of the real outcome. In the copy, deliver
+    # the bound Pod updates after deletion and remove the old Pod at binding.
+    node - "$tmp" <<'NODE'
+const fs = require("node:fs");
+process.chdir(process.argv[2]);
+const uid = JSON.parse(fs.readFileSync("running.json")).items[0].metadata.uid;
+const binding = JSON.parse(fs.readFileSync("binding.json"));
+binding.items = binding.items.filter(p => p.metadata.uid === uid);
+fs.writeFileSync("binding.json", JSON.stringify(binding));
+const lines = fs.readFileSync("watch.log", "utf8").trimEnd().split("\n");
+const bound = line => line.includes(" uid=" + uid + " ") && line.includes(" scheduled=True");
+const before = lines.filter(line => !bound(line));
+const last = Date.parse(before.at(-1).split(" ")[0].slice(5));
+const after = lines.filter(bound).map((line, i) =>
+    line.replace(/^time=\S+/, "time=" + new Date(last + i + 1).toISOString()));
+fs.writeFileSync("watch.log", [...before, ...after].join("\n"));
+NODE
+    node scripts/kind/check-terminating.mjs "$tmp" > "$tmp/result"
+    grep -qF 'PASS: first binding followed old Pod DELETED' "$tmp/result"
+    echo "PASS: synthetic deletion before binding accepted"
+    cp "$run"/{watch.log,binding.json} "$tmp/"
 fi
 
 # A binding snapshot containing both Pods is a counterexample even if the

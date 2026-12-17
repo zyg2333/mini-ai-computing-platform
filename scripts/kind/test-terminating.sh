@@ -6,11 +6,14 @@ open_gate_report "$@"
 
 template=deploy/kind/manifests/terminating.yaml.tmpl
 sources=(cmd/k8s-gate/*.go go.mod go.sum scripts/kind/{test-terminating.sh,check-terminating.mjs,gate.bash,verify.sh} "$template")
+echo "Input file changes (empty if clean):"
+git status --porcelain -- "${sources[@]}"
 sha256sum "${sources[@]}"
 scripts/kind/verify.sh
 gate_tmp=$(mktemp -d)
 trap 'rm -rf "$gate_tmp"' EXIT
 go build -buildvcs=false -o "$gate_tmp/k8s-gate" ./cmd/k8s-gate
+sha256sum "$gate_tmp/k8s-gate" | awk '{print "k8s-gate SHA-256", $1}'
 use_gate_credentials "$gate_tmp"
 task=$(node -p 'crypto.randomUUID()')
 prefix="mini-ai-t$task-r"
@@ -59,8 +62,12 @@ cleanup() {
 await_log() {
     local deadline=$((SECONDS + $1)) pattern=$2 file=${3:-$run/watch.log}
     until [[ -s $file ]] && grep -Eq "$pattern" "$file"; do
-        if ! kill -0 "$pid" 2>/dev/null || (( SECONDS >= deadline )); then
-            echo "Watcher exited or timed out waiting for $pattern" >&2
+        if ! kill -0 "$pid" 2>/dev/null; then
+            echo "Watcher exited before observing $pattern" >&2
+            exit 1
+        fi
+        if (( SECONDS >= deadline )); then
+            echo "Timed out after ${1}s waiting for $pattern" >&2
             exit 1
         fi
         sleep 0.1
@@ -102,7 +109,8 @@ submit() {
 
 trap 'cleanup >&2' EXIT
 trap 'exit 1' INT TERM
-timeout --preserve-status -k 5s 360s "$gate_tmp/k8s-gate" watch > "$run/watch.log" 2> "$run/watch.err" &
+# Allow for 410s of bounded waits plus kubectl requests and process startup.
+timeout --preserve-status -k 5s 540s "$gate_tmp/k8s-gate" watch > "$run/watch.log" 2> "$run/watch.err" &
 pid=$!
 await_log 35 '^watch ready$' "$run/watch.err"
 submit 1
@@ -136,5 +144,5 @@ wait "$pid"
 pid=
 snapshot_at terminal "$selector,mini-ai-platform.io/round=1" "kind=Pod type=MODIFIED name=$old .* phase=Failed "
 snapshot_at binding "$selector" "$binding"
-# Only the second Job can finish voluntarily.
+# Let r2 leave its loop on the next check, even if cleanup has already sent TERM.
 gate_kubectl exec "job/${prefix}2" -- touch /tmp/finish
