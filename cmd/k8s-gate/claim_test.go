@@ -39,28 +39,38 @@ func TestCreateOrClaim(t *testing.T) {
 		getErr      error
 		want        ClaimResult
 	}{
-		{"absent", nil, nil, nil, ClaimResult{"Created", 201, "Created", name, "new", "101"}},
+		// A fake client has no HTTP response. Only injected API errors carry a code.
+		{"absent", nil, nil, nil, ClaimResult{"Created", 0, "Created", name, "new", "101"}},
 		{"lost response", existing, alreadyExists, nil, ClaimResult{"Claimed", 409, "AlreadyExists", name, "old", "75"}},
 		{"different round", foreign, alreadyExists, nil, ClaimResult{"Conflict", 409, "AlreadyExists", name, "old", "75"}},
 		{"missing task ID", missing, alreadyExists, nil, ClaimResult{"Conflict", 409, "AlreadyExists", name, "old", "75"}},
 		{"different manager", unmanaged, alreadyExists, nil, ClaimResult{"Conflict", 409, "AlreadyExists", name, "old", "75"}},
 		{"deleting", deleting, alreadyExists, nil, ClaimResult{"Terminating", 409, "AlreadyExists", name, "old", "75"}},
 		{"network error", existing, io.ErrUnexpectedEOF, nil, ClaimResult{"Unknown", 0, "TransportError", name, "", ""}},
+		{"transient network error", nil, io.ErrUnexpectedEOF, nil, ClaimResult{"Unknown", 0, "TransportError", name, "", ""}},
 		{"timeout", nil, context.DeadlineExceeded, nil, ClaimResult{"Unknown", 0, "Timeout", name, "", ""}},
 		{"other 409", existing, apierrors.NewConflict(batchv1.Resource("jobs"), name, nil), nil, ClaimResult{"Unknown", 409, "Conflict", name, "", ""}},
 		{"gone before read", nil, alreadyExists, nil, ClaimResult{"Unknown", 404, "NotFound", name, "", ""}},
 		{"read failed", existing, alreadyExists, io.ErrUnexpectedEOF, ClaimResult{"Unknown", 0, "TransportError", name, "", ""}},
 	}
-	covered := make(map[string]bool)
+	covered := make(map[ClaimOutcome]bool)
 	for _, tc := range cases {
+		// Check the table even when -run selects just one subtest.
+		covered[tc.want.Outcome] = true
 		t.Run(tc.description, func(t *testing.T) {
-			client := fake.NewSimpleClientset()
+			var seed []runtime.Object
 			if tc.existing != nil {
-				client = fake.NewSimpleClientset(tc.existing)
+				seed = append(seed, tc.existing)
 			}
+			client := fake.NewSimpleClientset(seed...)
+			// Fail once. A mistaken second create can then persist a real Job
+			// in the tracker, even when the caller ignores its result.
+			createErr := tc.createErr
 			client.PrependReactor("create", "jobs", func(a ktesting.Action) (bool, runtime.Object, error) {
-				if tc.createErr != nil {
-					return true, nil, tc.createErr
+				if createErr != nil {
+					err := createErr
+					createErr = nil
+					return true, nil, err
 				}
 				// The client-go tracker doesn't assign server metadata.
 				job := a.(ktesting.CreateAction).GetObject().(*batchv1.Job)
@@ -78,7 +88,6 @@ func TestCreateOrClaim(t *testing.T) {
 			if (err != nil) != (tc.want.Outcome == "Unknown") || got != tc.want {
 				t.Fatalf("got %+v, %v, want %+v", got, err, tc.want)
 			}
-			covered[got.Outcome] = true
 			list, err := jobs.List(t.Context(), metav1.ListOptions{})
 			if tc.existing == nil && tc.createErr != nil {
 				if err != nil || len(list.Items) != 0 {
@@ -99,7 +108,7 @@ func TestCreateOrClaim(t *testing.T) {
 			}
 		})
 	}
-	for _, outcome := range []string{"Created", "Claimed", "Conflict", "Terminating", "Unknown"} {
+	for _, outcome := range []ClaimOutcome{"Created", "Claimed", "Conflict", "Terminating", "Unknown"} {
 		if !covered[outcome] {
 			t.Errorf("missing case for %s", outcome)
 		}

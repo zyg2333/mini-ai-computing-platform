@@ -46,8 +46,9 @@ for (const [stage, round, outcome] of [
         assert.equal(before.uid, after.uid);
         const seed = stage === "retry" ? decision("create") : JSON.parse(read(`r${round}.json`)).metadata;
         assert.equal(seed.uid, before.uid);
-        if (stage === "conflict") {
-            assert.equal(before.resourceVersion, after.resourceVersion);
+        if (stage === "conflict") assert.equal(before.resourceVersion, after.resourceVersion);
+        // While a Job is running the controller can update it between reads.
+        if (before.resourceVersion === after.resourceVersion) {
             assert.equal(result.resourceVersion, before.resourceVersion);
         }
     }

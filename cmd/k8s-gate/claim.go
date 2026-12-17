@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"slices"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -17,42 +16,61 @@ import (
 	"k8s.io/client-go/util/retry"
 )
 
+type ClaimOutcome string
+
+const (
+	created     ClaimOutcome = "Created"
+	claimed     ClaimOutcome = "Claimed"
+	conflict    ClaimOutcome = "Conflict"
+	terminating ClaimOutcome = "Terminating"
+	unknown     ClaimOutcome = "Unknown"
+)
+
 type ClaimResult struct {
-	Outcome         string    `json:"outcome"`
-	StatusCode      int32     `json:"statusCode"`
-	Reason          string    `json:"reason"`
-	Name            string    `json:"name"`
-	UID             types.UID `json:"uid"`
-	ResourceVersion string    `json:"resourceVersion"`
+	Outcome         ClaimOutcome `json:"outcome"`
+	StatusCode      int32        `json:"statusCode"`
+	Reason          string       `json:"reason"`
+	Name            string       `json:"name"`
+	UID             types.UID    `json:"uid"`
+	ResourceVersion string       `json:"resourceVersion"`
 }
 
+// CreateOrClaim makes a single create attempt. Only AlreadyExists permits
+// reading the current owner. A failed read never justifies a second create.
 func CreateOrClaim(ctx context.Context, jobs batchclient.JobInterface, id JobIdentity) (ClaimResult, error) {
 	name, err := id.Name()
 	if err != nil {
 		return ClaimResult{}, err
 	}
 	job, err := jobs.Create(ctx, shortJob(name, id), metav1.CreateOptions{})
-	if apierrors.IsAlreadyExists(err) {
-		job, err = jobs.Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			return unknown(name, err), err
-		}
-		outcome := "Conflict"
-		if job.DeletionTimestamp != nil {
-			outcome = "Terminating"
-		} else if id.Matches(job.Labels) {
-			outcome = "Claimed"
-		}
-		return ClaimResult{outcome, http.StatusConflict, "AlreadyExists", name, job.UID, job.ResourceVersion}, nil
+	if err == nil {
+		return ClaimResult{
+			Outcome: created, Reason: "Created", Name: name,
+			UID: job.UID, ResourceVersion: job.ResourceVersion,
+		}, nil
 	}
+	result := claimError(name, err)
+	if !apierrors.IsAlreadyExists(err) {
+		return result, err
+	}
+	job, err = jobs.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
-		return unknown(name, err), err
+		return claimError(name, err), fmt.Errorf("read %s after AlreadyExists: %w", name, err)
 	}
-	return ClaimResult{"Created", http.StatusCreated, "Created", name, job.UID, job.ResourceVersion}, nil
+	result.UID, result.ResourceVersion = job.UID, job.ResourceVersion
+	switch {
+	case job.DeletionTimestamp != nil:
+		result.Outcome = terminating
+	case !id.Matches(job.Labels):
+		result.Outcome = conflict
+	default:
+		result.Outcome = claimed
+	}
+	return result, nil
 }
 
-func unknown(name string, err error) ClaimResult {
-	result := ClaimResult{Outcome: "Unknown", Name: name, Reason: "TransportError"}
+func claimError(name string, err error) ClaimResult {
+	result := ClaimResult{Outcome: unknown, Name: name, Reason: "TransportError"}
 	var status apierrors.APIStatus
 	if errors.As(err, &status) {
 		result.StatusCode = status.Status().Code
