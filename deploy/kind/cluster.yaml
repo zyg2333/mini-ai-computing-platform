@@ -1,0 +1,13 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: mini-ai-gate
+nodes:
+  - role: control-plane
+  - role: worker
+    labels:
+      mini-ai-platform.io/gpu-node: "true"
+      mini-ai-platform.io/alias: node-a
+  - role: worker
+    labels:
+      mini-ai-platform.io/gpu-node: "true"
+      mini-ai-platform.io/alias: node-b
