@@ -58,6 +58,24 @@ func TestRunRequiresIndexFileBeforeListening(t *testing.T) {
 	}
 }
 
+func TestRunRejectsIndexOutsideWebDirectory(t *testing.T) {
+	dir := t.TempDir()
+	web := filepath.Join(dir, "web")
+	if err := os.Mkdir(web, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "outside.html"), []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../outside.html", filepath.Join(web, "index.html")); err != nil {
+		t.Fatal(err)
+	}
+	err := run(t.Context(), []string{"--addr", "invalid", "--db", filepath.Join(dir, "platform.db"), "--web-dir", web})
+	if err == nil || !strings.Contains(err.Error(), "index.html") {
+		t.Fatalf("run returned %v, want rejection of index.html outside --web-dir", err)
+	}
+}
+
 func TestRunReturnsListenErrorForOccupiedPort(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

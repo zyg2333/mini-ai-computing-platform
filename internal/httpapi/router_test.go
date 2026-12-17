@@ -2,14 +2,17 @@ package httpapi_test
 
 import (
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
@@ -92,11 +95,11 @@ func TestStaticHosting(t *testing.T) {
 		status int
 		body   string
 	}{
-		{"/", 200, index},
-		{"/assets/app.css", 200, "body {}"},
-		{"/assets/missing.js", 404, "404 page not found\n"},
-		{"/assets/index.html", 404, "404 page not found\n"},
-		{"/assets/", 404, "404 page not found\n"},
+		{"/", http.StatusOK, index},
+		{"/assets/app.css", http.StatusOK, "body {}"},
+		{"/assets/missing.js", http.StatusNotFound, "404 page not found\n"},
+		{"/assets/index.html", http.StatusNotFound, "404 page not found\n"},
+		{"/assets/", http.StatusNotFound, "404 page not found\n"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			res := httptest.NewRecorder()
@@ -104,9 +107,49 @@ func TestStaticHosting(t *testing.T) {
 			if res.Code != tc.status || res.Body.String() != tc.body {
 				t.Fatalf("GET %s returned %d %q, want %d %q", tc.path, res.Code, res.Body, tc.status, tc.body)
 			}
-			if tc.status == 404 && res.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
+			if tc.status == http.StatusNotFound && res.Header().Get("Content-Type") != "text/plain; charset=utf-8" {
 				t.Errorf("missing asset returned %q, want plain text", res.Header().Get("Content-Type"))
 			}
 		})
+	}
+}
+
+func TestStaticFilePermissionDenied(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "private.txt")
+	if err := os.WriteFile(path, []byte("private contents"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.ReadFile(path); err == nil {
+		t.Skip("current user can read files without read permission")
+	} else if !errors.Is(err, fs.ErrPermission) {
+		t.Fatal(err)
+	}
+	s := openTestStore(t, store.Migrations())
+	handler := httpapi.NewHandler(s, "dev", slog.New(slog.DiscardHandler), os.DirFS(dir))
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/private.txt", nil))
+	if res.Code != http.StatusForbidden || res.Body.String() != "403 Forbidden\n" {
+		t.Fatalf("expected generic 403, got %d %q", res.Code, res.Body)
+	}
+}
+
+func TestIndexRefreshesWhenBuildsShareAModificationTime(t *testing.T) {
+	s := openTestStore(t, store.Migrations())
+	modified := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	const index = `<script src="/assets/new.js"></script>`
+	web := fstest.MapFS{"index.html": {Data: []byte(index), ModTime: modified}}
+	handler := httpapi.NewHandler(s, "dev", slog.New(slog.DiscardHandler), web)
+	for _, path := range []string{"/", "/index.html"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("If-Modified-Since", modified.Format(http.TimeFormat))
+		res := httptest.NewRecorder()
+		handler.ServeHTTP(res, req)
+		if res.Code != http.StatusOK || res.Body.String() != index {
+			t.Errorf("GET %s returned %d %q, want current index.html", path, res.Code, res.Body)
+		}
+		if got := res.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("GET %s Cache-Control = %q, want no-store", path, got)
+		}
 	}
 }

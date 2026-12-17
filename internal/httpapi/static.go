@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"net/http"
 	"strings"
+	"time"
 )
 
 func staticFiles(web fs.FS) http.Handler {
@@ -35,7 +36,13 @@ func staticFiles(web fs.FS) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		http.ServeContent(w, r, info.Name(), info.ModTime(), file)
+		modified := info.ModTime()
+		if info.Name() == "index.html" {
+			// Builds can share a timestamp but reference different hashed assets.
+			w.Header().Set("Cache-Control", "no-store")
+			modified = time.Time{}
+		}
+		http.ServeContent(w, r, info.Name(), modified, file)
 	})
 }
 

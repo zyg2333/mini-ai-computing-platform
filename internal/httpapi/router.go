@@ -16,6 +16,7 @@ type Store interface {
 	SchemaVersion(context.Context) (int, error)
 }
 
+// NewHandler serves the API and health check. A nil web disables static hosting.
 func NewHandler(store Store, version string, logger *slog.Logger, web fs.FS) http.Handler {
 	nonAPI := http.NewServeMux()
 	nonAPI.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {

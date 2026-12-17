@@ -73,7 +73,12 @@ func run(ctx context.Context, args []string) (err error) {
 
 	var web fs.FS
 	if *webDir != "" {
-		web = os.DirFS(*webDir)
+		root, err := os.OpenRoot(*webDir)
+		if err != nil {
+			return fmt.Errorf("open --web-dir %q: %w", *webDir, err)
+		}
+		defer root.Close()
+		web = root.FS()
 		index, err := fs.Stat(web, "index.html")
 		if err != nil {
 			return fmt.Errorf("check --web-dir %q: %w", *webDir, err)

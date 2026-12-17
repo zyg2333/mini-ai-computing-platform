@@ -135,7 +135,7 @@ Status: ready-for-agent
   - `GET /api/system`：返回 `{"version": string, "schemaVersion": integer}`。
   - 未知的 `/api/*` 路径返回 JSON 格式的 404 `NOT_FOUND`。路径存在但方法错误时返回 JSON 格式的 405 `METHOD_NOT_ALLOWED`。标准库默认会返回纯文本 405，需要在 `/api` 子路由外层处理。
   - 指定 `--web-dir` 时，其他路径由静态文件服务处理，缺失的文件返回标准库默认的纯文本 404。`/api/*` 和 `/healthz` 优先匹配。不提供 SPA 回退。
-  - 静态托管的处理函数接收一个 `fs.FS`，进程入口传入 `os.DirFS(webDir)`。以后如果改用 `go:embed`，只需替换数据来源，处理函数和路由测试都不用改（见架构 §5）。
+  - 静态托管的处理函数接收一个 `fs.FS`。进程入口用 `os.OpenRoot(webDir)` 打开目录，传入 `root.FS()`，防止通过符号链接读取站点外的文件。以后如果改用 `go:embed`，只需替换数据来源，处理函数和路由测试都不用改（见架构 §5）。
 - API 前缀为 `/api`，不加版本号。
 - 中间件：
   - panic 恢复：返回 500 `INTERNAL` 和通用提示，详细信息只写入日志。
