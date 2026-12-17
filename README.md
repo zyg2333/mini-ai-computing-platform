@@ -1,0 +1,66 @@
+# Mini AI Computing Platform
+
+轻量级 GPU 任务管理与调度平台。**目前只完成了工程基线**，可以启动服务、检查数据库、在首页查看后端连接状态和版本。任务提交、节点管理和调度尚未实现。本地运行和测试无需 GPU 或 Kubernetes 集群。
+
+Go 单进程提供 HTTP 接口，用 SQLite 在本地持久化数据，省去单独部署数据库的步骤。React 页面通过 TanStack Query 查询系统信息。前端 TypeScript 类型从 [OpenAPI 契约](api/openapi.yaml) 生成，Go 测试用同一份契约校验实际响应。
+
+## 首次安装
+
+克隆仓库后，在仓库根目录执行下列命令。以 Linux 或 WSL 为例，准备好 Git、GNU Make 和 Bash。
+
+- **Go 1.27+**。CI 从 [go.mod](go.mod) 的 `go` 指令读取具体版本，本地工具链应满足该文件指定的最低补丁版本。首次编译时 Go 会自动下载模块。
+- **Node.js 24+** 和 npm。CI 从 [.nvmrc](.nvmrc) 读取版本。使用 nvm 时，若本机还没有对应版本，先执行 `nvm install`。推荐在每个使用 Node 的终端执行 `nvm use`。已安装匹配版本的 Node 可跳过 nvm。
+- 平台使用纯 Go SQLite 驱动，构建和运行无需 C 编译器。Go 竞态测试需要启用 CGO 并安装 C 编译器（如 GCC）。冒烟测试还需要 curl。
+
+首次运行先按 `web/package-lock.json` 安装前端依赖，以后可直接启动平台。
+
+```sh
+make deps
+```
+
+## 单端口运行
+
+```sh
+make run
+```
+
+这条命令先构建前后端，再由 Go 监听 `:8080`，同时提供页面和 API。看到 `platform started` 后，打开 [http://localhost:8080/](http://localhost:8080/)。首页应显示“已连接”、Git 版本和 `schema v0`。当前还没有业务表。
+
+| 地址 | 正常结果 |
+|---|---|
+| [/healthz](http://localhost:8080/healthz) | 数据库可用时返回 HTTP 200 和 `{"status":"ok"}` |
+| [/api/system](http://localhost:8080/api/system) | 返回含 `version` 和 `schemaVersion` 的 JSON |
+
+按 **Ctrl+C** 停止服务。只需构建时运行 `make build`，产物为 `.local/bin/platform` 和 `web/dist/`。
+
+## 双终端开发
+
+如果正在运行 `make run`，先按 **Ctrl+C** 释放 8080 端口。两个终端都从仓库根目录启动。
+
+| 终端 | 命令 | 用途 |
+|---|---|---|
+| 1 | `make dev-api` | 编译并启动 Go 服务，提供 API 和健康检查，版本为 `dev` |
+| 2 | `make dev-web` | 启动 Vite，支持前端热更新 |
+
+打开 Vite 打印的地址（通常为 [http://localhost:5173/](http://localhost:5173/)）。Vite 将 `/api` 和 `/healthz` 代理到 `http://localhost:8080`。修改 Go 代码后重启终端 1 的服务。页面在前台时每 5 秒查询一次，后端不可用时显示“连接失败”，恢复后会自动更新。
+
+## 测试与维护
+
+| 命令 | 用途 |
+|---|---|
+| `make test` | 运行 Go 竞态测试和前端 Vitest 测试 |
+| `make check` | 检查代码、格式和类型，运行上述测试，重新生成前端类型并检查差异 |
+| `make smoke` | 构建并用临时数据库和临时端口验证首页、健康检查、系统信息及 SIGTERM 正常退出 |
+| `make help` | 列出全部命令和说明 |
+
+[CI](.github/workflows/ci.yml) 在 PR 和推送到 `main` 时依次运行 `make deps`、`make check`、`make smoke`。本地提交前也请分别运行后两项。修改契约后用 `make gen` 更新并提交 `web/src/api/schema.d.ts`，不要手动编辑生成文件。
+
+**重置会删除数据。** 平台首次启动时自动创建 `.local/data/platform.db` 并执行迁移。需要从空库开始时，先停止平台，确认不再需要本地数据，再运行 `make db-reset`。它会删除默认数据库及其 `-wal`、`-shm` 文件，下次启动时重建。
+
+## 已知限制与后续工作
+
+- 还不能提交任务或验证 GPU 分配与排队策略。后续先实现任务生命周期和业务表，为调度提供任务状态。
+- 目前只有状态页。等控制台有可操作的业务流程后再加入浏览器端到端测试，有独立页面需求时再引入前端路由。
+- 静态资源的打包方式尚未确定，容器构建留到交付阶段。目前需要本地工具链构建，运行时要保留 `web/dist/`。
+
+更多背景见[需求与验收标准](docs/requirements.md)、[系统架构](docs/architecture.md)和[目录规划](docs/project-structure.md)。

@@ -21,21 +21,22 @@
 ```text
 mini-ai-computing-platform/
 ├── AGENTS.md                           [初] 按需查阅文档与协作约定
-├── README.md                           [初] 当前状态，随后补启动与复现
+├── README.md                           [初] 当前状态、环境、启动与验证
 ├── GLOSSARY.md                         [初] 统一领域含义
 ├── .gitignore                          [初] 排除本地数据，保留规格与票
 ├── .dockerignore                       [初] 控制构建上下文
 ├── .nvmrc                              本地开发与 CI 共用的 Node.js 版本
-├── go.mod                              根模块，路径确定后初始化
+├── go.mod                              根模块、CI 使用的 Go 版本与工具依赖
 ├── go.sum                              Go 依赖校验
 ├── Makefile                            本地和 CI 共用命令
 ├── Dockerfile                          多阶段构建
 ├── .github/
-│   ├── pull_request_template.md         [初] 变更范围与实测结果
+│   ├── pull_request_template.md         变更范围、关联需求或票据、验证与局限
 │   └── workflows/
 │       ├── ci.yml                      无集群基线
 │       └── kind.yml                    [选] 单独触发的集群验证
-├── .scratch/                           [初] 初始为空，审定后跟踪
+├── .scratch/                           按功能跟踪规格与工单
+│   ├── platform-bootstrap/             工程基线
 │   ├── task-lifecycle/                 功能名示例
 │   │   ├── spec.md
 │   │   └── issues/
@@ -92,11 +93,13 @@ mini-ai-computing-platform/
 │   │   ├── tasks_test.go
 │   │   └── reconcile_test.go           [K] 重启和竞争窗口
 │   ├── store/
-│   │   ├── sqlite.go                   连接与事务
+│   │   ├── sqlite.go                   连接配置与 schema 版本读取
+│   │   ├── migrate.go                  嵌入迁移目录，按版本执行迁移
 │   │   ├── tasks.go                    持久化任务与历史
 │   │   ├── topology.go                 模拟拓扑对账
 │   │   └── migrations/
-│   │       ├── 001_init.sql
+│   │       ├── README.md               迁移约定
+│   │       ├── 001_init.sql            首个业务迁移示例
 │   │       └── 002_k8s_sync.sql        [K] 如需扩表，编号接续实际迁移
 │   ├── httpapi/
 │   │   ├── router.go                   路由组装与 API 分流
@@ -134,6 +137,7 @@ mini-ai-computing-platform/
 │   ├── src/
 │   │   ├── main.tsx                    应用挂载
 │   │   ├── App.tsx                     全局 Provider 与页面装配
+│   │   ├── SystemStatus.tsx            后端连接状态、平台与数据库版本
 │   │   ├── router.tsx                  [选] 独立 URL 出现后引入
 │   │   ├── layouts/
 │   │   │   └── MainLayout.tsx          [选] 多页共用导航与布局
@@ -194,7 +198,7 @@ mini-ai-computing-platform/
     └── notes/                          [本地] 私人草稿
 ```
 
-Git 不跟踪空目录。克隆后缺少 `.scratch/` 或 `docs/adr/` 属正常现象，第一次写入内容时连同父目录创建即可。测试默认放在被测代码旁，表中只列部分示例。
+Git 不跟踪空目录。`docs/adr/` 在记录首条决策时创建。测试默认放在被测代码旁，表中只列部分示例。
 
 按用户能单独验收的行为划分 `.scratch/<feature>/`。一次释放后重新放行可以跨调度、存储和界面。一个模块也可以对应多份规格。可选参考里的 M 编号只用于查找讨论材料，不决定目录名、票数或开发顺序。
 
