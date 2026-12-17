@@ -157,6 +157,8 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 
 **实现者实测通过，待开发者判定。** 复用 029 集群。运行 037（09:34:11–09:34:45）和评审修复后的 042（09:41:53–09:42:33）各收到 22 条通知。节点登记和可分配量先后改变，短 Job 完成后前台级联删除，同一 Pod 的 Pending、Running、Succeeded 和删除通知齐全。
 
+前置条件为条件 1 通过且 informer 在运行。条件 1 已由实现者在 011、012 完成实测，开发者独立复跑和判定仍由[工单 07](../../.scratch/k8s-feasibility/issues/07-developer-rerun-cluster-setup.md)跟踪。每轮先核验节点，再等三个 informer 同步完成。[工单 08](../../.scratch/k8s-feasibility/issues/08-evidence-summary-and-handoff.md)跟踪条件 4 的开发者判定。
+
 ### 命令与复跑
 
 在已有的实验集群上，从仓库根目录运行。单独观察时等待 stderr 显示 `watch ready`，以 Ctrl+C 停止。自动复跑时只需运行第二个命令，换用未占用的运行编号。
@@ -167,6 +169,8 @@ KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-watch.sh 042
 ```
 
 [门禁程序](../../cmd/k8s-gate/)使用 client-go v0.37.4，要求当前 context 及其引用的集群名均为 `kind-mini-ai-gate`。三个 informer 分别按 `mini-ai-platform.io/gpu-node=true` 监听 Node，按 `mini-ai-platform.io/managed-by=mini-ai-gate` 监听实验命名空间的 Job 和 Pod。stdout 只记录 watch 通知，跳过初始同步，不周期性重同步。时间为客户端记录通知的 UTC 时间。各资源流独立到达，跨流顺序按客户端记录时间解释。
+
+根模块采用 client-go 要求的 `github.com/go-openapi/jsonpointer v1.0.0` 和 `golang.org/x/text v0.43.0`。两者进入 HTTP 契约测试依赖，`go list -deps` 核对 `cmd/platform` 未引用这两个外部模块或 Kubernetes 包，见 `043/deps.log`。契约与生成类型未改动。
 
 [实测脚本](../../scripts/kind/test-watch.sh)构建并启动 `k8s-gate watch`，执行 `kubectl patch node mini-ai-gate-worker2 --subresource=status --type=merge` 两次，分别只将 GPU capacity 写为 3 和 2。每次看到对应的 allocatable 修改通知后再用 `kubectl get node` 取快照。随后用 `kubectl create -f` 提交带三项归属标签的短 Job，Pod 模板带相同标签，使用预装镜像执行 `sleep 5`。按日志触发 `kubectl get pods` 和 `kubectl get job`，成功后按本轮标签执行 `kubectl delete jobs --cascade=foreground`，删除后 `kubectl get jobs,pods` 确认本轮对象为空。
 
@@ -182,36 +186,60 @@ KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-watch.sh 042
 | 15:34:31.222 | worker2 | MODIFIED | 3064 | capacity=2 allocatable=2 | gpu-2.json |
 | 15:34:36.109 | Job | ADDED | 3071 | active=0 succeeded=0 failed=0 | created.json |
 | 15:34:36.115 | Pod | ADDED | 3072 | Pending，未绑定 | 初次通知 |
+| 15:34:36.119 | Job | MODIFIED | 3074 | active=1 succeeded=0 failed=0 | 首次运行通知 |
 | 15:34:36.126 | Pod | MODIFIED | 3077 | Pending，worker2 | Pending.json |
 | 15:34:36.824 | Pod | MODIFIED | 3083 | Running，worker2 | Running.json |
 | 15:34:37.120 | Job | MODIFIED | 3084 | active=1 succeeded=0 failed=0 | active.json |
 | 15:34:43.945 | Pod | MODIFIED | 3099 | Succeeded，worker2 | Succeeded.json |
+| 15:34:44.797 | Job | MODIFIED | 3102 | active=0 succeeded=0 failed=0 | 过渡通知 |
 | 15:34:44.804 | Job | MODIFIED | 3104 | active=0 succeeded=1 failed=0 | succeeded.json |
 | 15:34:45.361 | Pod | DELETED | 3108 | Succeeded，worker2 | deleted.json 为空列表 |
 | 15:34:45.367 | Job | DELETED | 3109 | active=0 succeeded=1 failed=0 | deleted.json 为空列表 |
 
-原始报告目录包含命令输出、源文件 SHA-256、`job.yaml`、`watch.log`、`watch.err` 和 JSON 快照。可用 `node scripts/kind/check-watch.mjs .local/reports/k8s-gate/037` 离线[核对](../../scripts/kind/check-watch.mjs)同一资源的通知顺序、版本和字段。删除后的空列表只证明对象已消失，删除版本来自 watch。
+原始报告目录包含命令输出、源文件 SHA-256、`job.yaml`、`watch.log`、`watch.err` 和 JSON 快照。可用 `node scripts/kind/check-watch.mjs .local/reports/k8s-gate/037` 离线[核对](../../scripts/kind/check-watch.mjs)。核对器检查本轮目标节点、Job 和 Pod 的通知类型、版本是否重复、关键字段的变化顺序，再按 resourceVersion 逐份匹配已有快照。连续多条相同状态的通知可以有不同版本。快照只覆盖采样时刻，无法据此证明字段不变的每次更新均已送达。删除后的空列表只证明对象已消失，删除版本来自 watch。
 
 ### 反例检查
 
 - 门禁程序未读取 Event 对象，未轮询对象状态。脚本仅读取本地日志等待通知，单步限时 60 秒。未使用 `kubectl -w`。036 回放时分别删去 GPU 生效、Job 运行、Pod Pending、Running 或任一删除通知，或篡改 Running 节点，核对均失败。
 - 036 用临时配置验证，空 context、其他 context、同名 context 指向其他集群名均退出 1。初始同步未把已有节点记成新增。
-- 038（09:35:44–09:35:49）在同一命名空间运行两个不带任务 ID 和轮次标签的对照 Job。两者都完成并删除。只有托管者为 `mini-ai-gate` 的 Job、Pod 产生通知，托管者为 `other` 的两者均未出现。详见 `038/filters.log` 和 `038/watch.log`。监听筛选仅要求托管者匹配，认领需核对三个标签。
+- 038（09:35:44–09:35:49）在同一命名空间运行两个不带任务 ID 和轮次标签的对照 Job。两者都完成并删除。只有托管者为 `mini-ai-gate` 的 Job、Pod 产生通知，托管者为 `other` 的两者均未出现。详见 `038/filters.log` 和 `038/watch.log`。038 使用预构建的二进制，仅凭源码哈希无法确认其版本。下方复测改为当次构建并记录二进制哈希。
 
 ### 评审修复与复测
 
 - 039、040 分别在写入 3 个 GPU 后和 Job 运行时向实验进程组发送 SIGINT。两轮均退出 1，恢复 4/4 和 2/2，命名空间内无残留 Job、Pod。见 `036/interrupt.log`。
 - 早期脚本按托管者和任务 ID 清理，可能选中同一任务的其他轮次。现在从[短 Job 模板](../../deploy/kind/manifests/watch.yaml.tmpl)生成本轮清单，用全部三个标签选取对象。041 另建同任务第 2 轮 Job，第 1 轮清理后第 2 轮仍在，随后单独清除，见 `036/rounds-041.log`。
 - 旧核对器在删除 Pod 新增通知、把 Running 通知改成 DELETED、篡改 Job 初始运行数时仍会通过。修复后执行 `scripts/kind/test-watch-replay.sh 042`，原始记录通过，上述三种情况以及缺少 3/3 通知、缺少 Pod 删除通知均被拒绝。见 `036/review-red.log` 和 `042/replay.log`。
-- 042 从提交 `2208468365ddb7baeb66a0ed4bfc3d9a012eeb03` 执行。下列数字为同一对象各次通知的 resourceVersion。037、042 的各份 `run.log` 所列文件 SHA-256 已分别与 `6d8611e`、`2208468` 核对，见 `036/final-tests.log`。
+- 042 从提交 `2208468365ddb7baeb66a0ed4bfc3d9a012eeb03` 执行。下表摘录关键状态及对应快照的 resourceVersion，省略部分字段不变的修改通知。037、042 的各份 `run.log` 所列文件 SHA-256 已分别与 `6d8611e`、`2208468` 核对，见 `036/final-tests.log`。
 
 | 042 对象 | 状态与版本 |
 |---|---|
 | `mini-ai-gate-worker2` | 3/2（3980）→ 3/3（3989）→ 2/3（3992）→ 2/2（4009） |
-| `mini-ai-t6681de48-9bf7-4fb4-a16c-6be2c2ed9eab-r1` | 新增（4016）→ active=1（4028）→ succeeded=1 且快照 Complete=True（4047）→ 删除（4052） |
+| `mini-ai-t6681de48-9bf7-4fb4-a16c-6be2c2ed9eab-r1` | 新增（4016）→ 首次 active=1（4019，快照 4028）→ 三项计数全零（4045）→ succeeded=1 且快照 Complete=True（4047）→ 删除（4052） |
 | 同一 Job 的 Pod，后缀 `-grcm4` | Pending（4017）→ 已绑定 worker2，仍 Pending（4022）→ Running（4027）→ Succeeded（4044）→ 删除（4051） |
 
 `042/final-check.log` 确认节点校验通过，实验命名空间的 Job 和 Pod 合集为空。保留 029 集群供后续条件使用，默认 context 仍为 `kind-kind`。
+
+### 独立评审后的复测
+
+在仓库根目录用 Bash 顺序执行。下面记录实际编号，复跑请换成新编号，回放使用对应的已完成编号。
+
+```bash
+(
+    set -euo pipefail
+    export KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig"
+    scripts/kind/test-watch.sh 045
+    scripts/kind/test-watch-controls.sh 046 labels
+    scripts/kind/test-watch-controls.sh 047 interrupt-gpu
+    scripts/kind/test-watch-controls.sh 048 interrupt-job
+    scripts/kind/test-watch-replay.sh 045
+)
+```
+
+- 044 人为将旧脚本的首次 Pod 读取推迟到 Running 通知之后，`Pending.json` 保存了 Running，回放退出 1。045（09:59:34–10:00:10）在 Succeeded 后用 `kubectl get --raw` 和 `resourceVersionMatch=Exact` 回读 Pod 新增版本 5806，快照仍为 Pending。Running、Succeeded、删除的版本为 5816、5830、5840。若历史版本不可读，实验会失败。
+- 045–048 均现场构建，同一二进制先验证三种拒绝配置，再执行监听。四轮的二进制 SHA-256 均为 `ffa498cc70e4f31e173ce7a10024ce4cd80c38cde7c8ff8b9093223d0dfdf5d8`。这些运行使用提交前的工作区，`run.log` 和 `controls.log` 记录的源文件哈希与 `77d0293af4d779d2a50afc5a1501d0f8b75b970b` 一致，见 `043/source-audit.log`。
+- [对照脚本](../../scripts/kind/test-watch-controls.sh)在 046 验证仅带正确托管者、缺少任务 ID 和轮次的 Job 及 Pod 仍能被观察，另一托管者的对象未进入日志。同任务第 2 轮在第 1 轮清理后仍存在，随后单独清理。047、048 分别在写入 3 个 GPU 后和 Job 运行时中断，受测脚本退出 1，节点恢复 4/4 和 2/2，未遗留本轮对象。
+- 037、041、042、045、046 的[回放](../../scripts/kind/test-watch-replay.sh)均接受原始记录，并拒绝八种篡改。其中三种在修复前会漏过，分别是未采样时刻的 Job 失败数错误、初始 Pod 节点错误、插入多余的 Node 删除通知。详见 `043/red-replay.log` 和 `043/replay-*.log`。
+- [门禁测试](../../cmd/k8s-gate/watch_test.go)用内存流单独验证了 410 Expired 后需要重新列举时报告断流，以及关闭时保留输出错误。真实集群实测期间没有主动注入断流。
 
 ## 条件 5 · 重新列举与最小对账
 
