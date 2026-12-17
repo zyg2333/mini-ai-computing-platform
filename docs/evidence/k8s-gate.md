@@ -98,69 +98,56 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 
 ## 条件 2 · 扩展资源参与调度
 
-**实现者实测通过，待开发者判定。** 调度器在两个工作节点上分别用满了 4 和 2 个模拟 GPU。释放资源后，等待的 Pod 得以运行。全局空闲 5 个、单节点最多空闲 3 个时，申请 4 个的 Pod 仍未获分配。集群不保证 Best Fit。
+**实现者实测通过，待开发者判定。** [工单 08](../../.scratch/k8s-feasibility/issues/08-evidence-summary-and-handoff.md) 跟踪判定结果。集群按单节点可用 GPU 数筛选节点，不保证 Best Fit。
 
 ### 命令与复跑
 
-2026-12-17 在仓库根目录执行。运行 014（08:48:27–08:49:32）从实验集群不存在开始，完成镜像导入、登记和校验。运行 018（08:53:31–08:54:07）执行完整调度实验。复跑时换用未占用的编号。已有通过校验的实验集群时，选择相同的专用配置，只执行最后一条脚本命令即可。建群步骤会删除并重建实验集群。
+2026-12-17 用 `scripts/kind/test-cluster.sh 029` 重建并校验专用集群（09:15:05–09:16:12）。后续实验可直接复用。若集群不存在，先按条件 1 的[从零复跑](#从零复跑)步骤执行到 101，保留集群。在仓库根目录选择专用配置，运行编号换成未占用的至少三位数字。
 
 ```bash
 (
     set -euo pipefail
     export KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig"
-    kubectl config set current-context kind-mini-ai-gate
-    scripts/kind/test-cluster.sh 014
-    scripts/kind/test-scheduling.sh 018
+    scripts/kind/test-scheduling.sh 103
 )
 ```
 
-[调度脚本](../../scripts/kind/test-scheduling.sh) 先校验集群，等待两个工作节点的污点消退，再按顺序用 `kubectl create -f` 提交[固定清单](../../deploy/kind/manifests/)。全部使用条件 1 预装的 BusyBox digest 和 `imagePullPolicy: Never`，放置约束只有 `mini-ai-platform.io/gpu-node=true`。提交前用 `kubectl label --local` 在 Job 元数据上标记本轮 UUID 和用例，退出时按本轮标签清理。每个观测阶段最多轮询 90 秒，前台级联删除整个 Job 后最多轮询 60 秒。
+[调度脚本](../../scripts/kind/test-scheduling.sh) 等待工作节点的污点消退，给[固定清单](../../deploy/kind/manifests/)的 Job 元数据加上本轮 UUID 和用例标签，再依次执行 `kubectl create -f`。放置约束只有 `mini-ai-platform.io/gpu-node=true`。各阶段最多轮询 90 秒，按本轮标签前台级联删除 Job 后最多轮询 60 秒。脚本保留集群，单独结束实验时可在同一配置下执行 `scripts/kind/clean.sh`。
 
-### 运行 018 的关键输出
+### 评审修复后的实测
 
-表中 A 和 B 分别为 `mini-ai-gate-worker` 和 `mini-ai-gate-worker2`。GPU 列取自 `kubectl describe nodes` 的 Allocated resources 中 `nvidia.com/gpu` 的 Requests，两个节点的登记数始终为 4、2。
+以下两轮的脚本及清单 SHA-256 均与提交 `78db30cd29c698bcb7397d5a09a35b6cda951bc5` 一致。A 和 B 分别为 `mini-ai-gate-worker` 和 `mini-ai-gate-worker2`。两轮 `kubectl describe nodes` 的 Allocated resources 中，GPU Requests 均如下表，节点登记数始终为 4 和 2。
 
-| 阶段 | A / B 已申请 GPU | Pod 与调度结果 |
-|---|---|---|
-| four | 4 / 0 | `gpu-4-sr429-h2gmt` 在 A 运行 |
-| saturated | 4 / 2 | `gpu-2-xl6dk-wsfpj` 在 B 运行 |
-| full | 4 / 2 | `gpu-1-jhh9v-zmg9m` Pending，未绑定节点 |
-| control | 4 / 2 | 不申请 GPU 的 `control-pkm9k-q4x2m` 在 B 运行，1-GPU Pod 仍 Pending |
-| released | 1 / 2 | 删除 Job `gpu-4-sr429` 后，同一个 1-GPU Pod 在 A 运行 |
-| free | 1 / 0 | 删除 Job `gpu-2-xl6dk` 后，A 空闲 3、B 空闲 2 |
-| fragmented | 1 / 0 | 再次提交 4-GPU 清单，`gpu-4-cbvrf-7wfwm` Pending，未绑定节点 |
-| rechecked | 1 / 0 | 删除对照 Job 后，同一 4-GPU Pod 仍 Pending，调度失败计数由 1 增至 2 |
+| 阶段 | A / B 已申请 GPU | 调度结果 | 034 的 Pod | 035 的 Pod |
+|---|---|---|---|---|
+| four | 4 / 0 | 4-GPU Pod 在 A 运行 | `gpu-4-f9zpv-dmklv` | `gpu-4-b88ql-8lm4w` |
+| saturated | 4 / 2 | 2-GPU Pod 在 B 运行 | `gpu-2-tl2bs-6bwf2` | `gpu-2-bspsr-swzrf` |
+| full | 4 / 2 | 1-GPU Pod 未绑定，Pending | `gpu-1-mzxwg-9xmxg` | `gpu-1-fd7c8-92pqr` |
+| control | 4 / 2 | 无 GPU 请求的对照 Pod 在 B 运行，1-GPU Pod 仍 Pending | `control-4zjzl-f2lxz` | `control-jqgzh-vdcd4` |
+| released | 1 / 2 | 删除首个 4-GPU Job 后，原 1-GPU Pod 在 A 运行 | UID 前缀 `916c4bff` 不变 | UID 前缀 `268c3104` 不变 |
+| free | 1 / 0 | 删除 2-GPU Job，空闲总量为 5 | A 空闲 3，B 空闲 2 | A 空闲 3，B 空闲 2 |
+| fragmented | 1 / 0 | 再次提交 4-GPU 清单，Pod 未绑定，Pending | `gpu-4-b9rft-zch95` | `gpu-4-bx69s-qkpld` |
+| rechecked | 1 / 0 | 删除对照 Job 后，原 4-GPU Pod 仍 Pending | 同一 Event 计数 1 → 2 | 同一 Event 计数 1 → 2 |
 
-两次阻塞时 Pod 均为 `PodScheduled=False`、`reason=Unschedulable`。按 Pod UID 匹配到以下 Event 对象，两者的消息首句相同。
+两轮满载和碎片阻塞时，Pod 均为 `PodScheduled=False`、`reason=Unschedulable`。按 Pod UID 匹配到 default-scheduler 的 FailedScheduling 事件。以下时间为 UTC，碎片行包含两次失败的时间，末行为四个事件共有的消息首句。
 
 ```text
-14:53:44Z  gpu-1-jhh9v-zmg9m.18f21235f8395171  FailedScheduling
-14:53:58Z  gpu-4-cbvrf-7wfwm.18f212395595671d  FailedScheduling
+034  15:22:27           gpu-1-mzxwg-9xmxg.18f213c729ae13fd
+034  15:22:42–15:22:46  gpu-4-b9rft-zch95.18f213ca94c6fbb0
+035  15:23:04           gpu-1-fd7c8-92pqr.18f213cfbcd698bd
+035  15:23:19–15:23:23  gpu-4-bx69s-qkpld.18f213d3505ac091
 0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 Insufficient nvidia.com/gpu.
 ```
 
-### 反例检查与原始记录
+- `scripts/kind/test-scheduling.sh 034`（09:22:11–09:22:51）和 `scripts/kind/test-scheduling.sh 035`（09:22:52–09:23:31）都退出 0。逐阶段汇总所有命名空间内已绑定、未终止 Pod 的 GPU 请求，与分配表一致。没有超额分配，控制面没有 GPU Pod。
+- 只有控制面带 NoSchedule 污点。两个工作节点均无污点，事件未报告 CPU 不足。阻塞的 Pod 尚未绑定节点，未进入镜像拉取阶段。两个工作节点均实际运行过条件 1 预装的同一 BusyBox digest，所有清单均使用 `imagePullPolicy: Never`。
+- 每轮的 `run.log`、清单、创建响应、各阶段的 `*.pods.json`、`*.pods.txt`（含节点）、`*.events.json`、`*.nodes.json` 和 `*.nodes.txt` 留在本地同编号目录。结束时命名空间内无 Job 或 Pod，`scripts/kind/verify.sh` 通过。保留 029 集群供后续条件使用，默认 context 仍为 `kind-kind`。
 
-- 只有控制面带 NoSchedule 污点，两个工作节点都没有污点。两者均报告 GPU 不足，未报告 CPU 不足。等待的 Pod 尚未绑定节点，无镜像拉取错误。相同镜像已在两个工作节点运行，对照 Job 在满载时也能运行。
-- 逐阶段汇总所有命名空间中已绑定、未终止 Pod 的 GPU 请求，与上表一致，无超额，控制面没有 GPU Pod。释放前后 1-GPU Pod 的 UID 均为 `16413079-1b0c-4202-8bcb-6463fbf5fa9a`。退出后实验命名空间无 Job 或 Pod。
-- `.local/reports/k8s-gate/018/` 保存 `run.log`、提交的清单与创建响应、各阶段的 `*.pods.json`、`*.pods.txt`（含所在节点）、`*.events.json`、`*.nodes.json` 和 `*.nodes.txt`。014 的日志记录工具版本。018 使用工作区版本，脚本和清单的 SHA-256 见日志开头。
-- 空 context 和错误 context 均在创建报告前被拒绝。另在 019 中预置同前缀 Job 占用 4 个 GPU，脚本发现额外请求后退出 1，仅清理本轮创建的 Job。预置 Job 的 UID 和 Pod 归属不变，检查后单独删除。见 `013/guard.log`、`013/foreign.log` 和 `019/run.log`。
+### 回归检查与历史记录
 
-### 评审后复测
-
-运行 020（08:56:42–08:57:17）从提交 `428c89e` 复跑了完整实验。018 与 020 的清单和脚本哈希一致，八个阶段的放置与分配量相同。以下两项检查单独验证了异常退出和启动时机。
-
-- 021 在首个 Job 创建后立即发送 TERM，复现了按名称登记前中断会漏清理的问题。核对 UID 后删除残留 Job，见 `021/cleanup.log`。改用本轮唯一标签后，022 在同一时点中断，脚本退出 1 且无残留。023 重做同前缀占用测试，已有 Job 仍被保留，见 `013/interrupt-022.log` 和 `013/foreign-023.log`。
-- 024 在 B 临时添加测试用 NoSchedule 污点，旧脚本在首个 Job 创建后报错。加入提交前轮询后，025 在污点存在时没有提交任何 Job，移除污点后自动继续，09:00:50 完成全部阶段并清理。见 `013/taint-025.log` 和 `025/run.log`。此检查模拟了 Ready 先于污点消退的窗口，012 实际观察到的是 NoExecute 污点。
-
-最终两轮均从提交 `a3077c13500c95aed9c0934c94d8f80dfb9b7c96` 运行。两轮的脚本和清单 SHA-256 均与该提交一致。逐阶段比对节点的 Allocated resources、Pod UID 和调度事件，结果与 018 一致，详见 `013/check-revisions.log` 和 `013/audit-final.log`。
-
-| 实际命令 | 时间 | 满载时等待、释放后在 A 运行的 Pod | 碎片场景中保持 Pending 的 Pod |
-|---|---|---|---|
-| `scripts/kind/test-scheduling.sh 026` | 09:01:53–09:02:30 | `gpu-1-pz7n6-zmvnq` | `gpu-4-524vp-nplgx` |
-| `scripts/kind/test-scheduling.sh 027` | 09:02:30–09:03:11 | `gpu-1-t4vpk-h6qfz` | `gpu-4-2hz6f-psgqk` |
-
-两轮的退出码均为 0，结束时实验命名空间内均无 Job 或 Pod。核对节点 UID 与 014 相同并再次通过 `scripts/kind/verify.sh` 后，单独执行 `scripts/kind/clean.sh`。09:03:36 仅剩原有的 `kind` 集群，默认 context 仍为 `kind-kind`，见 `013/cleanup.log`。
+- `scripts/kind/test-scheduling-interrupt.sh 033` 在满载时向整个进程组发送 SIGINT，实验脚本退出 1，三个 Job 均已删除，日志末行完整。修复前 030 退出 141，检查时还有两个 Job，由测试回收。
+- `scripts/kind/test-scheduling-replay.sh 035` 用同一轮的快照验证三种结果。新增失败通过，复用旧事件继续轮询，改名后替换 Pod 仍被拒绝。复查要求相对首次碎片快照出现新的失败 Event 或原事件计数增加，不据此推断对照 Job 删除与调度重试的因果关系。
+- 018、020 为初验，026、027 为上次评审修复后的两轮。历史中断、同前缀隔离和临时污点检查见 013、019、021–025。此次脚本哈希、分配量和类型检查见 `028/check-revisions.log`、`028/audit.log` 和 `028/typecheck.log`。
 
 ## 条件 3 · 确定名称与同名处理
 
