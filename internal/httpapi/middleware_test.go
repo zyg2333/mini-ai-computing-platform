@@ -25,7 +25,7 @@ func (panicStore) SchemaVersion(context.Context) (int, error) {
 
 func TestPanicDetailsOnlyAppearInRequestLog(t *testing.T) {
 	var logs bytes.Buffer
-	handler := httpapi.NewHandler(panicStore{}, "dev", slog.New(slog.NewTextHandler(&logs, nil)))
+	handler := httpapi.NewHandler(panicStore{}, "dev", slog.New(slog.NewTextHandler(&logs, nil)), nil)
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/system", nil))
 
@@ -50,7 +50,7 @@ func TestRequestLog(t *testing.T) {
 	s := openTestStore(t, store.Migrations())
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	handler := httpapi.NewHandler(s, "dev", logger)
+	handler := httpapi.NewHandler(s, "dev", logger, nil)
 	check := func(method, path string, status int, level, detail string) {
 		t.Helper()
 		logs.Reset()

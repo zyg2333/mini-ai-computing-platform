@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"path"
@@ -15,7 +16,7 @@ type Store interface {
 	SchemaVersion(context.Context) (int, error)
 }
 
-func NewHandler(store Store, version string, logger *slog.Logger) http.Handler {
+func NewHandler(store Store, version string, logger *slog.Logger, web fs.FS) http.Handler {
 	nonAPI := http.NewServeMux()
 	nonAPI.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := store.Ping(r.Context()); err != nil {
@@ -26,6 +27,9 @@ func NewHandler(store Store, version string, logger *slog.Logger) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"status":"ok"}`)
 	})
+	if web != nil {
+		nonAPI.Handle("GET /", http.FileServerFS(web))
+	}
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/system", func(w http.ResponseWriter, r *http.Request) {
 		schemaVersion, err := store.SchemaVersion(r.Context())

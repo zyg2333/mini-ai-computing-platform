@@ -43,6 +43,21 @@ func TestRunRejectsUnopenableDatabaseBeforeListening(t *testing.T) {
 	}
 }
 
+func TestRunRequiresIndexFileBeforeListening(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(t.TempDir(), "platform.db")
+	args := []string{"--addr", "invalid", "--db", db, "--web-dir", dir}
+	if err := run(t.Context(), args); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), "index.html") {
+		t.Fatalf("run returned %v, want missing index.html", err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "index.html"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), args); err == nil || !strings.Contains(err.Error(), "index.html") {
+		t.Fatalf("run returned %v, want invalid index.html", err)
+	}
+}
+
 func TestRunReturnsListenErrorForOccupiedPort(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

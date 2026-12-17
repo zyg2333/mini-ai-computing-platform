@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -31,6 +32,12 @@ func TestHTTPContract(t *testing.T) {
 	closed := openTestStore(t, store.Migrations())
 	if err := closed.Close(); err != nil {
 		t.Fatal(err)
+	}
+	// Even a file at the exact request path must not shadow an API or health response.
+	web := fstest.MapFS{
+		"healthz":     {Data: []byte("static")},
+		"api/system":  {Data: []byte("static")},
+		"api/missing": {Data: []byte("static")},
 	}
 
 	// Routing errors have no matching operation. The contract names their
@@ -72,7 +79,7 @@ func TestHTTPContract(t *testing.T) {
 			covered[route.Method+" "+route.Path] = true
 		}
 		t.Run(fmt.Sprintf("%s %s %d", tc.method, tc.path, tc.status), func(t *testing.T) {
-			handler := httpapi.NewHandler(tc.db, "dev", slog.New(slog.DiscardHandler))
+			handler := httpapi.NewHandler(tc.db, "dev", slog.New(slog.DiscardHandler), web)
 			res := httptest.NewRecorder()
 			handler.ServeHTTP(res, req)
 			resp := res.Result()

@@ -74,7 +74,7 @@
 
 ## 5. 运行与交付
 
-**日志。** 使用 `slog.TextHandler` 输出到 stderr，统一调用 `InfoContext`、`ErrorContext` 等带上下文的方法。数据库打开且 HTTP 监听成功后，始终记录一行启动摘要，包含程序版本、实际监听地址、数据库路径和迁移后的 `schemaVersion`。启动失败时记录原因并以非零码退出。`--log-level` 只控制运行期间的日志，默认为 `info`。
+**日志。** 使用 `slog.TextHandler` 输出到 stderr，统一调用 `InfoContext`、`ErrorContext` 等带上下文的方法。数据库打开且 HTTP 监听成功后，始终记录一行启动摘要，包含程序版本、实际监听地址、数据库路径、迁移后的 `schemaVersion` 和静态目录 `web-dir`。启动失败时记录原因并以非零码退出。`--log-level` 只控制运行期间的日志，默认为 `info`。
 
 每次 HTTP 请求记录一行日志，包含方法、路径、状态码和耗时。成功请求使用 `debug`，4xx 使用 `info`，5xx 使用 `error` 并在同一行附带错误详情。
 
@@ -82,8 +82,10 @@
 
 | 环境 | 边界与验证 |
 |---|---|
-| 本地开发 | Vite 将 `/api` 和 `/healthz` 代理到 Go。后端编译、测试和仅 API 启动无需先构建页面 |
-| 正式演示 | 一个 Go 进程在同一端口提供页面和 API。当前优先将程序与 `web/dist/` 放进同一镜像。正式模式检查入口文件，SQLite 置于站点外的可写目录 |
+| 本地开发 | Vite 将 `/api` 和 `/healthz` 代理到 Go。`--web-dir` 默认为空，仅提供 API 和健康检查，后端开发无需构建页面 |
+| 正式演示 | `make run` 构建后以 `--web-dir web/dist` 启动。进程在监听前检查 `index.html`，同一端口优先匹配 API 和健康检查。缺失的资源返回纯文本 404。SQLite 置于站点外的可写目录 |
+| 冒烟测试 | `make smoke` 用临时数据库和本机临时端口验证健康检查、系统信息、首页和 SIGTERM 退出。CI 在 `make check` 通过后单独运行 |
+| 容器交付 | 当前优先将程序与 `web/dist/` 放进同一镜像 |
 | 单文件分发 | 确认有独立分发需要后再评估 `go:embed`。可用 `fs.FS` 切换静态资源来源并复用路由测试 |
 
 若启用前端路由，只让页面导航回退到 `index.html`。验证深链接刷新，保留未知 API 的错误响应和缺失静态资源的 404。

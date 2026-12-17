@@ -25,6 +25,7 @@ mini-ai-computing-platform/
 ├── GLOSSARY.md                         [初] 统一领域含义
 ├── .gitignore                          [初] 排除本地数据，保留规格与票
 ├── .dockerignore                       [初] 控制构建上下文
+├── .nvmrc                              本地开发与 CI 共用的 Node.js 版本
 ├── go.mod                              根模块，路径确定后初始化
 ├── go.sum                              Go 依赖校验
 ├── Makefile                            本地和 CI 共用命令
@@ -62,11 +63,11 @@ mini-ai-computing-platform/
 ├── api/
 │   └── openapi.yaml                    对外 HTTP 契约
 ├── cmd/
-│   ├── platform/main.go                平台进程与 K 的后台组件接线
+│   ├── platform/main.go                平台进程、命令行参数解析与依赖组装
 │   ├── bench-sched/main.go             离线调度基准
 │   └── k8s-observer/main.go            [S] 环境允许时的只读观察器
 ├── internal/
-│   ├── config/
+│   ├── config/                         REQ-012 引入拓扑配置时建立
 │   │   ├── config.go                   参数、模式与默认值
 │   │   ├── topology.go                 拓扑输入与校验
 │   │   └── k8s.go                      [选] 集群连接参数
@@ -98,11 +99,11 @@ mini-ai-computing-platform/
 │   │       ├── 001_init.sql
 │   │       └── 002_k8s_sync.sql        [K] 如需扩表，编号接续实际迁移
 │   ├── httpapi/
-│   │   ├── router.go                   路由与中间件
+│   │   ├── router.go                   路由与可选的静态托管
+│   │   ├── middleware.go               请求日志和 panic 恢复
 │   │   ├── tasks.go                    任务请求与响应
 │   │   ├── cluster.go                  集群请求与响应
-│   │   ├── static.go                   静态目录及按需启用的页面回退
-│   │   ├── static_test.go
+│   │   ├── router_test.go              系统信息、健康检查与静态资源
 │   │   └── contract_test.go            真实路由与 HTTP 契约
 │   ├── bench/
 │   │   ├── simulation.go               事件队列与虚拟时钟
@@ -168,6 +169,7 @@ mini-ai-computing-platform/
 │   │   └── cluster.spec.ts
 │   └── dist/                           [产] 正式构建产物
 ├── scripts/
+│   ├── smoke.sh                        用构建产物验证同端口托管和优雅退出
 │   ├── demo.sh                         六项 API 演示
 │   ├── check-architecture.sh           可自动检查的架构约束
 │   └── kind/                           仅对指定的测试集群执行
@@ -196,6 +198,8 @@ Git 不跟踪空目录。克隆后缺少 `.scratch/` 或 `docs/adr/` 属正常�
 按用户能单独验收的行为划分 `.scratch/<feature>/`。一次释放后重新放行可以跨调度、存储和界面。一个模块也可以对应多份规格。可选参考里的 M 编号只用于查找讨论材料，不决定目录名、票数或开发顺序。
 
 ## 3. 文件归属判断
+
+当前由 `cmd/platform/main.go` 解析命令行参数。等 REQ-012 需要拓扑配置时，再建立 `internal/config` 并将参数解析迁入该模块。
 
 | 这张票改变什么 | 首先查看 | 联动检查 |
 |---|---|---|

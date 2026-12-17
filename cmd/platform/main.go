@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -37,6 +38,7 @@ func run(ctx context.Context, args []string) (err error) {
 	flags.SetOutput(io.Discard)
 	addr := flags.String("addr", ":8080", "HTTP listen address")
 	dbPath := flags.String("db", ".local/data/platform.db", "SQLite database path")
+	webDir := flags.String("web-dir", "", "static web directory containing index.html (empty for API only)")
 	logLevel := flags.String("log-level", "info", "minimum runtime log level (debug, info, warn, error)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -69,18 +71,31 @@ func run(ctx context.Context, args []string) (err error) {
 		return err
 	}
 
+	var web fs.FS
+	if *webDir != "" {
+		web = os.DirFS(*webDir)
+		index, err := fs.Stat(web, "index.html")
+		if err != nil {
+			return fmt.Errorf("check --web-dir %q: %w", *webDir, err)
+		}
+		if !index.Mode().IsRegular() {
+			return fmt.Errorf("index.html in --web-dir %q is not a regular file", *webDir)
+		}
+	}
+
 	listener, err := net.Listen("tcp", *addr)
 	if err != nil {
 		return fmt.Errorf("listen on %q: %w", *addr, err)
 	}
 	logger := newLogger(level)
 	server := &http.Server{
-		Handler:           httpapi.NewHandler(db, version, logger),
+		Handler:           httpapi.NewHandler(db, version, logger, web),
 		ReadHeaderTimeout: 5 * time.Second,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
 	newLogger(slog.LevelInfo).InfoContext(ctx, "platform started",
-		"version", version, "addr", listener.Addr().String(), "db", *dbPath, "schemaVersion", schemaVersion)
+		"version", version, "addr", listener.Addr().String(), "db", *dbPath,
+		"schemaVersion", schemaVersion, "web-dir", *webDir)
 	if err := serve(ctx, server, listener); err != nil {
 		return err
 	}
