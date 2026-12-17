@@ -75,6 +75,7 @@ submit() {
     gate_kubectl create -f "$run/$key.yaml" -o json > "$run/$key.job.json"
 }
 
+previous_stage=
 observe() {
     local stage=$1 deadline=$((SECONDS + 90)) result
     shift
@@ -84,7 +85,7 @@ observe() {
         gate_kubectl get nodes -o json > "$run/$stage.nodes.json"
         gate_kubectl get events -o json > "$run/$stage.events.json"
         result=0
-        node scripts/kind/check-scheduling.mjs "$run" "$stage" "$@" || result=$?
+        node scripts/kind/check-scheduling.mjs "$run" "$cluster" "$stage" "$previous_stage" "$@" || result=$?
         (( result == 2 && SECONDS < deadline )) || break
         sleep 1
     done
@@ -95,6 +96,7 @@ observe() {
         gate_kubectl get events >&2
         exit 1
     fi
+    previous_stage=$stage
 }
 
 submit four gpu-4
@@ -116,4 +118,4 @@ submit fragment gpu-4
 observe fragmented one:1:worker control:0:either fragment:4:pending
 # Check again after another Pod has gone, without freeing any GPUs.
 delete_jobs control
-observe rechecked one:1:worker fragment:4:pending
+observe rechecked one:1:worker fragment:4:pending-again
