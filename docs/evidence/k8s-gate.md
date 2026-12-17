@@ -1,6 +1,6 @@
 # Kubernetes 可行性实验
 
-[规格与判定口径](../../.scratch/k8s-feasibility/spec.md) · [工单 01](../../.scratch/k8s-feasibility/issues/01-gate-cluster-and-simulated-gpu.md) · [工单 02](../../.scratch/k8s-feasibility/issues/02-extended-resource-scheduling.md) · [工单 03](../../.scratch/k8s-feasibility/issues/03-gate-program-and-watch.md) · [工单 04](../../.scratch/k8s-feasibility/issues/04-deterministic-name-create-and-claim.md) · [工单 05](../../.scratch/k8s-feasibility/issues/05-relist-and-minimal-reconcile.md)
+[规格与判定口径](../../.scratch/k8s-feasibility/spec.md) · [工单 01](../../.scratch/k8s-feasibility/issues/01-gate-cluster-and-simulated-gpu.md) · [工单 02](../../.scratch/k8s-feasibility/issues/02-extended-resource-scheduling.md) · [工单 03](../../.scratch/k8s-feasibility/issues/03-gate-program-and-watch.md) · [工单 04](../../.scratch/k8s-feasibility/issues/04-deterministic-name-create-and-claim.md) · [工单 05](../../.scratch/k8s-feasibility/issues/05-relist-and-minimal-reconcile.md) · [工单 06](../../.scratch/k8s-feasibility/issues/06-optional-terminating-pod-scheduling.md)
 
 ## 环境与计时
 
@@ -340,6 +340,38 @@ KUBECONFIG=/dev/null go test -count=1 -v -run TestReconcile ./cmd/k8s-gate
 - [回放测试](../../scripts/kind/test-reconcile-replay.sh)接受 060–064 的完整记录。每轮在临时副本中依次删掉 r1、r2、r3 或 r4 的 Job ADDED 通知，20 个反例全部被拒绝。
 - `064/fake.log` 另验证了同名归属冲突、删除中与过渡条件的分类，以及 410 Expired、503 ServiceUnavailable 两种列举错误。两种 API 错误均由 fake clientset 注入，未在集群端注入。
 
+### 补充证据 · 终止期调度失败
+
+**补充实验未通过。** 旧 Pod 在终止期间仍为 Running 时，新 Pod 因 GPU 不足无法调度。旧 Pod 进入 Failed 后，新 Pod 在旧 Pod 的 DELETED 通知之前就绑定了节点，触发规格中的反例。条件 5 仍以工单 05 的重新列举与最小对账为准。
+
+11:45:00 核对预算，距截止还有 68 分 28 秒。复用 029 集群，节点校验通过，实验命名空间为空。在仓库根目录执行下列命令。实测用未占用的编号，回放用已完成的编号。
+
+```bash
+KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-terminating.sh 066
+node scripts/kind/check-terminating.mjs .local/reports/k8s-gate/066
+KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-terminating-replay.sh 066
+```
+
+[实测脚本](../../scripts/kind/test-terminating.sh)从[同一清单](../../deploy/kind/manifests/terminating.yaml.tmpl)创建两轮 Job，均申请 4 个模拟 GPU。旧 Pod 运行后，脚本用 `--cascade=foreground --wait=false` 删除整个旧 Job，门禁首次观察到旧 Pod 带删除时间戳就提交第二轮。容器捕获 SIGTERM 后继续运行，只有第二轮在取证完成后收到结束标记。两轮 Job 均按本次名称和归属标签清理。
+
+以下为 2026-12-17 的本地时间（UTC−06:00）。Pod 行按同一 informer 的 `watch.log` 接收顺序列出，括号内为 resourceVersion。提交时间取自 `run.log`，信号时间取自 `old.log`。
+
+| 观察 | 065（11:49:04–11:50:23） | 066（11:52:20–11:53:36） |
+|---|---|---|
+| 旧 Pod 首次带删除时间戳，仍为 Running | 11:49:16.876（17620） | 11:52:29.760（17982） |
+| 提交新 Job | 11:49:16.971 | 11:52:29.856 |
+| 新 Pod Pending，PodScheduled=False | 11:49:17.187（17626） | 11:52:30.130（17990） |
+| 旧容器记录 SIGTERM | 11:49:17.476 | 11:52:30.185 |
+| 旧 Pod 进入 Failed | 11:50:18.247（17732） | 11:53:31.304（18090） |
+| 新 Pod 首次绑定，PodScheduled=True | 11:50:18.251（17733） | 11:53:31.308（18091） |
+| 新 Pod 进入 Running | 11:50:18.910（17741） | 11:53:31.963（18099） |
+| 旧 Pod 收到 DELETED | 11:50:19.160（17743） | 11:53:32.126（18102） |
+
+- **终止宽限期**。首次观察到的 `deletionTimestamp` 值是宽限期截止时间，分别为 11:50:16、11:53:29。`blocked.json` 中旧 Pod 的删除宽限期均为 60 秒。`terminal.json` 按首个 Failed 版本回读，容器分别在 11:50:18、11:53:31 结束，退出码均为 137。
+- **失败原因**。`failure.json` 保存了新 Pod 的 FailedScheduling Event。随后读取的 `blocked.json` 同时包含仍在 Running 的旧 Pod 和尚未绑定的新 Pod。新 Pod 的 Unschedulable 条件和 Event 均含 `2 Insufficient nvidia.com/gpu`，另一个节点为带污点的控制面。`events.json` 中同一 Pod UID 的 FailedScheduling → Scheduled 时间分别为 11:49:17 → 11:50:18、11:52:30 → 11:53:31。Event 只解释原因，状态取自 Pod。
+- **反例**。新 Pod 首次绑定到 `mini-ai-gate-worker`，分别早于旧 Pod 删除通知约 0.91 秒和 0.82 秒。`binding.json` 用 `resourceVersionMatch=Exact` 回读首次绑定版本，两个列表均同时包含已 Failed 的旧 Pod 和已绑定的新 Pod。`running.json` 中新 Pod 的 UID 与失败时相同，未出现替换 Pod。`cleanup.json` 均为空列表。
+- **复核**。065 原脚本因顺序断言失败退出 1，11:51:48 另按版本 17733 补取 `binding.json`。066 由脚本自动取证。[离线核对](../../scripts/kind/check-terminating.mjs)对两次原始记录均输出 `FAIL` 并退出 2，表示已确认提前绑定。符合规格顺序时输出 `PASS` 并退出 0。证据缺失或矛盾时核对报错，不能据此判为通过。[回放测试](../../scripts/kind/test-terminating-replay.sh)对两份记录分别拒绝了七种损坏的临时副本，包括缺少删除或调度通知、失败原因错误、Event 过早及绑定版本不符。
+
 ## 未验证项
 
-开发者独立复跑见工单 07，尚未执行。设备分配、真实 GPU、终止期调度和平台集成均未验证。本记录不作 K/S 路线判定。
+开发者独立复跑见工单 07，尚未执行。设备分配、真实 GPU 和平台集成均未验证。本记录不作 K/S 路线判定。

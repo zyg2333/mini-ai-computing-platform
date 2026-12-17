@@ -110,7 +110,18 @@ func writeNotification(out io.Writer, event watch.EventType, obj any) error {
 		fields = fmt.Sprintf("active=%d succeeded=%d failed=%d", o.Status.Active, o.Status.Succeeded, o.Status.Failed)
 	case *corev1.Pod:
 		kind = "Pod"
-		fields = fmt.Sprintf("phase=%s node=%s", o.Status.Phase, o.Spec.NodeName)
+		deletion, scheduled := "-", "-"
+		if o.DeletionTimestamp != nil {
+			deletion = o.DeletionTimestamp.UTC().Format(time.RFC3339)
+		}
+		for _, condition := range o.Status.Conditions {
+			if condition.Type == corev1.PodScheduled {
+				scheduled = string(condition.Status)
+				break
+			}
+		}
+		fields = fmt.Sprintf("phase=%s node=%s uid=%s deletionTimestamp=%s scheduled=%s",
+			o.Status.Phase, o.Spec.NodeName, o.UID, deletion, scheduled)
 	default:
 		// A deletion inferred from a missing object has no watch notification.
 		return fmt.Errorf("unexpected informer object %T", obj)

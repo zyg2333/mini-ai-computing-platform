@@ -1,0 +1,35 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mini-ai-t__TASK_ID__-r__ROUND__
+  namespace: mini-ai-gate
+  labels: &ownership
+    mini-ai-platform.io/managed-by: mini-ai-gate
+    mini-ai-platform.io/task-id: "__TASK_ID__"
+    mini-ai-platform.io/round: "__ROUND__"
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels: *ownership
+    spec:
+      nodeSelector:
+        mini-ai-platform.io/gpu-node: "true"
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: hold
+          image: busybox@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
+          imagePullPolicy: Never
+          command:
+            - sh
+            - -c
+            - |
+              trap 'echo SIGTERM' TERM
+              until test -f /tmp/finish; do sleep 1; done
+          resources:
+            requests:
+              nvidia.com/gpu: 4
+            limits:
+              nvidia.com/gpu: 4

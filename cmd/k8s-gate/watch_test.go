@@ -56,6 +56,29 @@ const addedPod = `{"type":"ADDED","object":{"apiVersion":"v1","kind":"Pod","meta
 	"name":"sample","namespace":"mini-ai-gate","resourceVersion":"11","labels":{"mini-ai-platform.io/managed-by":"mini-ai-gate"}
 },"status":{"phase":"Pending"}}}`
 
+func TestWatchTerminatingAndBlockedPods(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const events = `{"type":"MODIFIED","object":{"apiVersion":"v1","kind":"Pod",
+			"metadata":{"name":"old","namespace":"mini-ai-gate","uid":"old-uid","resourceVersion":"12","deletionTimestamp":"2026-12-17T18:01:00Z"},
+			"spec":{"nodeName":"worker"},"status":{"phase":"Running","conditions":[{"type":"PodScheduled","status":"True"}]}}}
+			{"type":"MODIFIED","object":{"apiVersion":"v1","kind":"Pod",
+			"metadata":{"name":"new","namespace":"mini-ai-gate","uid":"new-uid","resourceVersion":"13"},
+			"status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable"}]}}}`
+		var out bytes.Buffer
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		if err := WatchResources(ctx, watchClient(t, addedPod+events), &out); err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		if len(lines) != 3 || !strings.Contains(lines[0], "scheduled=-") ||
+			!strings.Contains(lines[1], "uid=old-uid deletionTimestamp=2026-12-17T18:01:00Z scheduled=True") ||
+			!strings.Contains(lines[2], "uid=new-uid deletionTimestamp=- scheduled=False") {
+			t.Fatalf("unexpected Pod notifications:\n%s", out.String())
+		}
+	})
+}
+
 type interruptedOutput struct{ cancel context.CancelFunc }
 
 func (w interruptedOutput) Write([]byte) (int, error) {
