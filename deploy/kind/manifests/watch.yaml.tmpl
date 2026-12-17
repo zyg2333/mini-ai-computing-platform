@@ -1,0 +1,23 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mini-ai-t__TASK_ID__-r1
+  namespace: mini-ai-gate
+  labels: &ownership
+    mini-ai-platform.io/managed-by: mini-ai-gate
+    mini-ai-platform.io/task-id: "__TASK_ID__"
+    mini-ai-platform.io/round: "1"
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: *ownership
+    spec:
+      nodeSelector:
+        mini-ai-platform.io/gpu-node: "true"
+      restartPolicy: Never
+      containers:
+        - name: short
+          image: busybox@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
+          imagePullPolicy: Never
+          command: ["sleep", "5"]

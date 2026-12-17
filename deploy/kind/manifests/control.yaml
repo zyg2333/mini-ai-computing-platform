@@ -1,0 +1,18 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: control-
+  namespace: mini-ai-gate
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      nodeSelector:
+        mini-ai-platform.io/gpu-node: "true"
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: hold
+          image: busybox@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
+          imagePullPolicy: Never
+          command: ["sleep", "1800"]
