@@ -4,7 +4,7 @@
 
 ## 环境与计时
 
-- 2026-12-17，芝加哥时间（UTC−06:00）。首次执行 `kind create` 为 06:53:28（运行 002）。按开发者要求顺延两小时，**四小时预算从 08:53:28 开始，12:53:28 截止**。日志使用实际时间，重建不重置预算。
+- 2026-12-17，UTC−06:00。首次执行 `kind create` 为 06:53:28（运行 002）。按开发者要求顺延两小时，**四小时预算从 08:53:28 开始，12:53:28 截止**。日志使用实际时间，重建不重置预算。
 - WSL2，Linux 6.6.87.2，linux/amd64，24 核，约 15.5 GiB，cgroup v2。`fs.inotify.max_user_instances` 保持 128。
 - Docker 客户端和服务端 29.10.2，containerd 镜像存储。kind v0.33.0，节点镜像 `kindest/node:v1.37.0`，kubectl v1.37.4，Go 1.27.5，Node.js v24.14.1。
 - 在专用 kind 集群和同名命名空间 `mini-ai-gate` 上测试。仅向 Node 的 `status.capacity` 合并写入 `nvidia.com/gpu`，轮询等待 kubelet 同步 `allocatable`。没有使用真实 GPU 或设备插件。
@@ -12,30 +12,31 @@
 
 ## 条件 1 · 重建与模拟 GPU
 
-**通过**。首次验收和评审后的复测各完成两轮重建。重复登记没有改变数量，重启两个工作节点后分别保持 4 和 2 个模拟 GPU。
+**实现者实测通过，待开发者按[工单 07](../../.scratch/k8s-feasibility/issues/07-developer-rerun-cluster-setup.md) 复跑判定。** 最新两轮为 011 和 012。重复登记没有改变数量，重启两个工作节点后分别保持 4 和 2 个模拟 GPU。
 
-### 从零复跑一轮
+### 从零复跑
 
-在仓库根目录用 Bash 执行。需要上述工具、tar、可访问的 Docker 和本机已有的节点镜像与 BusyBox。以下命令在子 Shell 内使用独立配置，首次只设置 context 名。清理会删除 `mini-ai-gate` 及其中的所有对象，随后保留这个名称供下一次建群。原有的 `kind` 集群不参与。
+在 Git 仓库根目录用 Bash 执行。需要 Docker、kind、kubectl、Node.js、tar、sha256sum 和上述本地镜像。每次运行会删除并重建 `mini-ai-gate`，[建群脚本](../../scripts/kind/up.sh) 同时创建同名命名空间。以下命令只在子 Shell 中选择实验配置，不改默认配置。
+
+运行编号至少三位，须未被占用。开发者复跑一轮执行 101 即可。复核完整条件 1 时再执行 102，第二轮的 `--restart` 会重复登记并校验，核对两个容器的 kind 集群标签后重启它们，最后等待新心跳并再次校验。
 
 ```bash
 (
     set -euo pipefail
+    mkdir -p .local
     export KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig"
-    run=".local/reports/k8s-gate/$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$run"
-    if [[ ! -e $KUBECONFIG ]]; then
+    if ! kubectl config current-context >/dev/null 2>&1; then
         kubectl config set current-context kind-mini-ai-gate
     fi
-    for action in clean up setup-gpu verify; do
-        echo "$(date -Is) $action" | tee -a "$run/run.log"
-        "scripts/kind/$action.sh" 2>&1 | tee -a "$run/run.log"
-    done
-    kubectl --context kind-mini-ai-gate get nodes -o json > "$run/nodes.json"
+    scripts/kind/test-cluster.sh 101
+    scripts/kind/test-cluster.sh 102 --restart
+    scripts/kind/clean.sh
 )
 ```
 
-单独操作时，在同一个 Shell 内先执行 `export KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig"`。如需销毁集群，执行 `scripts/kind/clean.sh`。
+[复测脚本](../../scripts/kind/test-cluster.sh) 在每次清理后确认集群已不存在，再在专用配置中设置建群所需的 context 名。`clean.sh` 单独运行时仅执行 kind 删除，保留 kind 移除实验 context 的行为。需要继续在实验集群上操作时，省略最后的清理，在后续 Shell 中选择相同的 `KUBECONFIG`。
+
+每次运行目录包含 `run.log` 和 `nodes-initial.json`。重启轮另有 `nodes-before-restart.json`、`nodes-after-restart.json`。日志记录 HEAD、脚本和声明的工作区状态及 SHA-256。只读校验对照每个工作节点的容器启动时间与 Ready 心跳时间。工作节点未就绪或心跳过旧时返回 2，重启步骤最多轮询 360 秒。心跳已更新但 GPU 数量不符时返回 1，保留失败现场。
 
 ### 镜像导入
 
@@ -43,9 +44,9 @@
 
 [建群脚本](../../scripts/kind/up.sh) 在两轮验收中都自动执行了同一回退步骤。用 `docker image save --platform linux/amd64` 导出本机平台的内容，从本地原镜像补回索引，逐节点用 `ctr -n k8s.io images import --local --platform linux/amd64 --base-name docker.io/library/busybox --digests -` 导入。三个节点内的 `crictl inspecti` 均能按完整的 `docker.io/library/busybox@sha256:850f8d5d…` 引用查询成功。没有手工补装或从网络拉取镜像。
 
-### 运行记录
+### 首次验收记录
 
-每轮均依次执行 `scripts/kind/clean.sh`、`scripts/kind/up.sh`、`scripts/kind/setup-gpu.sh`、`scripts/kind/verify.sh`。运行目录中的 `run.log` 保存完整命令输出，`nodes-*.log` 保存 `kubectl --context kind-mini-ai-gate get nodes -o json` 的快照。
+运行 004 和 005 均依次执行 `scripts/kind/clean.sh`、`scripts/kind/up.sh`、`scripts/kind/setup-gpu.sh`、`scripts/kind/verify.sh`。旧版记录器的 `run.log` 保存完整命令输出，`nodes-*.log` 保存 `kubectl --context kind-mini-ai-gate get nodes -o json` 的快照。
 
 | 运行 | 时间 | 结果 |
 |---|---|---|
@@ -81,6 +82,19 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 合并轮询逻辑后，运行 006（07:04:45–07:05:51）和 007（07:05:53–07:07:16）分别重复了 004 和 005 的步骤。两次都自动回退到按平台导入，三个节点均能按指定 digest 找到镜像。007 重复登记均返回 `patched (no change)`，两个工作节点在重启后分别于 13:07:12 和 13:07:13 UTC 上报新心跳，仍为 4/4 和 2/2。
 
 对照 004–007 的十份快照，重建时三个节点的 UID 都改变，重启容器时 UID 不变。就绪状态、标签、污点和 GPU 数量一致，见 `000/snapshot-checks.log`。运行 008 于 07:07:29 清理完成，`kind get clusters` 只列出原有的 `kind`。
+
+### 独立评审后的回归验证
+
+004–007 的原日志未记录 HEAD，当时等待新心跳的步骤也只保存在本地。不能凭这些日志确定运行时的代码版本。009 用 005、007 保存的容器启动时间和重启前后快照回放，复现了旧校验脚本将重启前的 Ready 判为成功的问题。修复后旧心跳返回 2，新心跳且数量正确时返回 0。另测了只有一个工作节点心跳过旧，以及新心跳下 GPU 被清零的情形，后者返回 1。清理对照测试用独立临时配置确认，修复后和原生 kind 一样，不再写回已删除的 context 名。详见 `009/` 下的 `stale-*.log`、`replay-checks.log` 和 `clean-*.log`。
+
+运行 010 用工作区版本验证了复测入口。以下两轮的 HEAD 均为 `f512edd10f4876b61dd9f1b00a7165df3e90405b`。对照该提交，集群声明和脚本共七个文件的 SHA-256 均与两份 `run.log` 一致。两轮节点 UID 均不同，012 内重启前后 UID 不变，见 `009/check-runs.log`。
+
+| 运行 | 实际命令 | 时间 | 结果 |
+|---|---|---|---|
+| 011 | `scripts/kind/test-cluster.sh 011` | 08:40:25–08:41:35 | 重建、镜像导入、登记和校验通过 |
+| 012 | `scripts/kind/test-cluster.sh 012 --restart` | 08:41:35–08:43:03 | 重建通过，重复登记均无变化。重启后工作节点一度报告 Ready=False，轮询至两个节点都以新心跳报告 Ready=True 才通过 |
+
+012 的两个容器分别在 14:42:50.370 和 14:42:52.007 UTC 启动，通过校验时的 Ready 心跳为 14:43:03 和 14:42:54 UTC，GPU 为 4/4 和 2/2。首个工作节点恢复 Ready 时仍有临时 NoExecute 污点，随后只读复查时已消退。08:43:44 清理完成，默认 context 仍为 `kind-kind`，实验配置的当前 context 为空，见 `012/final-check.log` 和 `012/cleanup.log`。
 
 ## 条件 2 · 扩展资源参与调度
 
