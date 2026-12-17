@@ -11,7 +11,9 @@ cd "$(dirname "$0")/../.."
 run=".local/reports/k8s-gate/$1"
 mkdir -p .local/reports/k8s-gate
 mkdir "$run"
-exec > >(tee "$run/run.log") 2>&1
+# A terminal interrupt reaches the whole process group. Keep the pipe open
+# until the EXIT trap has finished deleting Jobs and logging the result.
+exec > >(trap '' INT TERM; exec tee "$run/run.log") 2>&1
 echo "[$(date -Is)] $0 $1"
 git rev-parse HEAD
 git status --short -- deploy/kind scripts/kind
