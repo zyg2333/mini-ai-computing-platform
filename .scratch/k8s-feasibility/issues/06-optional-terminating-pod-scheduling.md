@@ -12,8 +12,8 @@
 - [x] 4-GPU 的 Job 设置 60 秒终止宽限期，Pod 收到终止信号后继续运行到宽限期结束
 - [x] 删除整个 Job（不只删 Pod），或在 Job 上显式设置 `podReplacementPolicy: Failed`，避免替换 Pod 参与竞争
 - [x] 旧 Pod 出现删除时间戳后，立即提交同样申请 4 个 GPU 的新 Job
-- [x] 用门禁程序的 watch 日志和 Event 对象核对时间顺序：旧 Pod 删除时间戳 → 新 Pod 出现 `Insufficient nvidia.com/gpu` 调度失败（PodScheduled=False）且旧 Pod 仍存在 → 旧 Pod 删除通知 → 新 Pod 被调度。**实测最后两步顺序相反。**
-- [x] 反例检查：核对新 Pod 是否在旧 Pod 消失前被调度、失败原因是否为 GPU 不足、是否在旧 Pod 出现删除时间戳后观察到失败。**三轮均出现提前绑定反例。**
+- [ ] 用门禁程序的 watch 日志和 Event 对象核对时间顺序：旧 Pod 删除时间戳 → 新 Pod 出现 `Insufficient nvidia.com/gpu` 调度失败（PodScheduled=False）且旧 Pod 仍存在 → 旧 Pod 删除通知 → 新 Pod 被调度
+- [ ] 反例检查：新 Pod 没有在旧 Pod 消失前被调度；失败原因是 GPU 不足；不是只观察到删除前的失败
 - [x] 在证据文件条件 5 小节中以“补充证据”记录结果、时间戳和事件顺序
 
 ## Comments
