@@ -71,10 +71,14 @@ await_output() {
     local deadline=$((SECONDS + 15)) file=$1 pattern=$2
     shift 2
     while true; do
-        gate_kubectl "$@" > "$run/$file"
-        grep -qF "$pattern" "$run/$file" && return 0
+        gate_kubectl "$@" > "$gate_tmp/$file"
+        if grep -qF "$pattern" "$gate_tmp/$file"; then
+            mv "$gate_tmp/$file" "$run/$file"
+            return 0
+        fi
         if (( SECONDS >= deadline )); then
             echo "Timed out waiting for $pattern in $file" >&2
+            mv "$gate_tmp/$file" "$run/$file"
             cat "$run/$file" >&2
             exit 1
         fi
@@ -108,15 +112,20 @@ echo "[$(date -Ins)] delete ${prefix}1"
 delete_job 1
 await_log 30 "kind=Pod type=MODIFIED name=$old .* deletionTimestamp=[0-9]"
 submit 2
-await_log 30 "kind=Pod type=MODIFIED name=${prefix}2-.* scheduled=False"
+await_output old.log ' SIGTERM' logs "$old" --timestamps
+failure="kind=Pod .* name=${prefix}2-.* scheduled=False"
+binding="kind=Pod .* name=${prefix}2-.* node=[^ ]+ "
+await_log 90 "$failure|$binding"
 
-# Read the failure first, then both Pods together while the old one is still running.
+# A direct binding before deletion is itself a counterexample.
 uid=$(gate_kubectl get pods -l "$selector,mini-ai-platform.io/round=2" -o jsonpath='{.items[0].metadata.uid}')
 [[ -n $uid ]]
-await_output failure.json '"reason": "FailedScheduling"' get events \
-    --field-selector "involvedObject.uid=$uid,reason=FailedScheduling" -o json
-gate_kubectl get pods -l "$selector" -o json > "$run/blocked.json"
-await_output old.log ' SIGTERM' logs "$old" --timestamps
+if grep -Eq "$failure" "$run/watch.log"; then
+    # Read the failure first, then both Pods together while the old one is still running.
+    await_output failure.json '"reason": "FailedScheduling"' get events \
+        --field-selector "involvedObject.uid=$uid,reason=FailedScheduling" -o json
+    gate_kubectl get pods -l "$selector" -o json > "$run/blocked.json"
+fi
 
 await_log 90 "kind=Pod type=DELETED name=$old "
 await_log 60 "kind=Pod type=MODIFIED name=${prefix}2-.* phase=Running node=$worker "
@@ -126,6 +135,6 @@ kill "$pid"
 wait "$pid"
 pid=
 snapshot_at terminal "$selector,mini-ai-platform.io/round=1" "kind=Pod type=MODIFIED name=$old .* phase=Failed "
-snapshot_at binding "$selector" "kind=Pod .* name=${prefix}2-.* node=[^ ]+ "
+snapshot_at binding "$selector" "$binding"
 # Only the second Job can finish voluntarily.
 gate_kubectl exec "job/${prefix}2" -- touch /tmp/finish

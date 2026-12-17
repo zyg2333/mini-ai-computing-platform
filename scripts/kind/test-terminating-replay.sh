@@ -34,6 +34,33 @@ reject watch.log '/kind=Pod type=ADDED name=.*-r2-/s/node= /node=mini-ai-gate-wo
 reject watch.log '/kind=Pod type=DELETED name=.*-r1-/d'
 reject watch.log '/kind=Pod .*name=.*-r2-.* scheduled=True/d'
 reject watch.log '/kind=Pod .*name=.*-r1-/s/deletionTimestamp=[^ ]*/deletionTimestamp=-/'
-reject failure.json 's|Insufficient nvidia.com/gpu|Insufficient cpu|g'
-reject failure.json 's/"firstTimestamp": "[^"]*"/"firstTimestamp": "1970-01-01T00:00:00Z"/'
 reject binding.json 's/"resourceVersion":"[^"]*"/"resourceVersion":"wrong"/g'
+reject watch.err '$a pods watch lost continuity: relist required'
+reject watch.log '/kind=Pod .*deletionTimestamp=[0-9]/s/phase=Running/phase=Failed/'
+reject binding.json 's/"status":"True"/"status":"False"/g'
+if [[ -f "$run/blocked.json" ]]; then
+    reject failure.json 's|Insufficient nvidia.com/gpu|Insufficient cpu|g'
+    reject failure.json 's/"firstTimestamp": "[^"]*"/"firstTimestamp": "1970-01-01T00:00:00Z"/'
+    reject events.json 's|Insufficient nvidia.com/gpu|Insufficient cpu|g'
+    reject blocked.json 's/"lastTransitionTime": "[^"]*"/"lastTransitionTime": "1970-01-01T00:00:00Z"/g'
+    reject watch.log '/kind=Pod .*scheduled=False/s/type=MODIFIED/type=DELETED/'
+fi
+
+# A binding snapshot containing both Pods is a counterexample even if the
+# scheduler never reported a failure. Simulate that case only in the copy.
+if [[ $(node -p 'require("./"+process.argv[1]).items.length' "$run/binding.json") == 2 ]]; then
+    [[ $result == 2 ]]
+    sed '/kind=Pod .*name=.*-r2-.* scheduled=False/d' "$run/watch.log" > "$tmp/watch.log"
+    node -e 'const events = require("./"+process.argv[1]);
+        events.items = events.items.filter(e => e.reason !== "FailedScheduling");
+        console.log(JSON.stringify(events))' "$run/events.json" > "$tmp/events.json"
+    if [[ -f "$tmp/blocked.json" ]]; then
+        mkdir "$tmp/unused"
+        mv "$tmp"/{blocked,failure}.json "$tmp/unused/"
+    fi
+    status=0
+    node scripts/kind/check-terminating.mjs "$tmp" > "$tmp/result" 2>&1 || status=$?
+    [[ $status == 2 ]]
+    grep -qF 'FAIL: first binding preceded' "$tmp/result"
+    echo "Confirmed direct binding is also rejected"
+fi
