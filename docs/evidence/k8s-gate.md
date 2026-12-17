@@ -1,6 +1,6 @@
 # Kubernetes 可行性实验
 
-[规格与判定口径](../../.scratch/k8s-feasibility/spec.md) · [工单 01](../../.scratch/k8s-feasibility/issues/01-gate-cluster-and-simulated-gpu.md) · [工单 02](../../.scratch/k8s-feasibility/issues/02-extended-resource-scheduling.md) · [工单 03](../../.scratch/k8s-feasibility/issues/03-gate-program-and-watch.md) · [工单 04](../../.scratch/k8s-feasibility/issues/04-deterministic-name-create-and-claim.md)
+[规格与判定口径](../../.scratch/k8s-feasibility/spec.md) · [工单 01](../../.scratch/k8s-feasibility/issues/01-gate-cluster-and-simulated-gpu.md) · [工单 02](../../.scratch/k8s-feasibility/issues/02-extended-resource-scheduling.md) · [工单 03](../../.scratch/k8s-feasibility/issues/03-gate-program-and-watch.md) · [工单 04](../../.scratch/k8s-feasibility/issues/04-deterministic-name-create-and-claim.md) · [工单 05](../../.scratch/k8s-feasibility/issues/05-relist-and-minimal-reconcile.md)
 
 ## 环境与计时
 
@@ -290,7 +290,40 @@ KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-watch.sh 042
 
 ## 条件 5 · 重新列举与最小对账
 
-**未确认**。未运行停机、重新列举与对账实验。
+**实现者实测通过，待开发者判定。** 复用 029 集群，条件 3、4 已实测。运行 061（11:19:56–11:20:46）中，重启后的门禁程序识别了全部停机变化。空列表和连接超时都只得到四条 `Unknown`，恢复连接后分类与首次对账相同。
+
+### 命令与复跑
+
+在仓库根目录执行。需要已通过校验的专用集群，且实验命名空间没有带门禁托管者标签的 Job，以便实测空列表。复跑选择未使用的运行编号，离线核对时使用相同编号。
+
+```bash
+KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-reconcile.sh 061
+node scripts/kind/check-reconcile.mjs .local/reports/k8s-gate/061
+KUBECONFIG=/dev/null go test -count=1 -v -run TestReconcile ./cmd/k8s-gate
+```
+
+[实测脚本](../../scripts/kind/test-reconcile.sh)现场构建门禁程序，保存 `expected.json`。单独对账使用 `k8s-gate reconcile EXPECTED.json`。预期文件是 JSON 数组，每项如 `{"taskID":"42","round":1,"name":"mini-ai-t42-r1","state":"Running"}`。名称必须与任务 ID、轮次相符且唯一。预期状态可取 `Running`、`Succeeded` 或 `Failed`。以 Job 的 Complete 或 Failed 条件为真判断终态。其余 Job 有活跃 Pod 时记为 Running，否则实际状态记为 Inactive。同名对象归属标签不符也归入 Mismatch，另标 `ownershipMismatch=true`。
+
+每次调用在 `mini-ai-gate` 命名空间按 `mini-ai-platform.io/managed-by=mini-ai-gate` 发起一次无分页限制的 LIST，超时 10 秒。标准输出为一份 JSON 报告，含列表版本和逐项分类。列举成功返回 0，列举失败输出分类后返回 1，错误写入标准错误。脚本另用 `kubectl get jobs -l … -o json` 保存独立快照。[离线核对脚本](../../scripts/kind/check-reconcile.mjs)逐项比较预期、快照、报告和操作顺序。
+
+### 运行 061 的停机操作及结果
+
+任务 ID 为 `0d296507-6913-44af-b402-82fa3d304faa`，表中以名称末尾的轮次代指 Job。门禁 `watch` 在 11:20:05 就绪，`claim` 创建第 4 轮短 Job，另用 [Job 模板](../../deploy/kind/manifests/reconcile.yaml.tmpl)创建第 1–3 轮。第 4 轮在停机前成功，保留作为终态对照。11:20:14.426 确认监听进程退出，11:20:23.141 用新进程执行 `reconcile`。下表摘自 `operations.log`、`baseline.json`、`before.json` 和 `restart.json`，重启后列表版本为 14418。
+
+| 轮次 | 停机期间操作（UTC−06:00） | 本地预期 | 列举状态 | Job 版本，停机前 → 重启时 | 分类 |
+|---|---|---|---|---|---|
+| r1 | 11:20:14.427 用 `kubectl exec` 创建完成标记，11:20:18.677 确认 Complete | Running | Succeeded | 14328 → 14388 | Mismatch，状态不一致 |
+| r2 | 11:20:18.678 用 `kubectl delete jobs` 前台级联删除 | Running | 无 | 14348 → 无 | Missing，集群缺失 |
+| r3 | 11:20:22.983 保留运行中的 Job | Running | Running | 14361 → 14361 | Match，一致 |
+| r4 | 保留已成功的对照 | Succeeded | Succeeded | 14373 → 14373 | Match，一致 |
+| r5 | 11:20:21.806 用 `kubectl create -f` 新建带托管者标签的 Job | 无 | Running | 无 → 14418 | Extra，集群多出 |
+
+### 反例检查与原始证据
+
+- `watch.log` 与 `baseline.json` 记录停机前的四个对象。重新列举得到 r1、r3、r4、r5，r1 的 UID 保持不变。`before.json`、`after.json`、`restored.json` 中四个对象的 UID 和版本逐一相同。创建、触发完成、删除均在对账之外。`fake.log` 验证对账只向 Job API 发起一次按托管者过滤的完整列举，无写请求。
+- 准备对象之前，`initial.json` 为空，`empty.json` 记录列表版本 14300、四条 Unknown。11:20:23.474 只给门禁进程的临时配置副本设置不可达代理 `http://127.0.0.1:0`。`offline.err` 记录 Job 列举请求 `context deadline exceeded`，退出 1，`offline.json` 四条全为 Unknown，两次均无 Missing。未暂停控制面。
+- 11:20:33.486 恢复直连，`recovered.json` 列表版本 14435，仍为 `Mismatch Missing Match Match Extra`。`run.log` 记录节点校验通过，两个工作节点为 4/4 和 2/2。脚本按本轮名称与三个归属标签清理，`cleanup.json` 中没有本轮 Job 或 Pod。保留 029 集群供后续工单使用。
+- 060（11:18:54–11:19:41）完成全部集群操作，离线核对未能解析 GNU date 使用逗号分隔的小数秒，脚本退出 1。修正时间解析后原始记录回放通过，061 完整复跑退出 0。两轮原始证据分别保存在本地同编号目录。
 
 ## 未验证项
 

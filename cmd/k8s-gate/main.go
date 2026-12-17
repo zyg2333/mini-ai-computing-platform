@@ -38,10 +38,11 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	watch := len(args) == 1 && args[0] == "watch"
+	reconcile := len(args) == 2 && args[0] == "reconcile"
 	claim := len(args) == 3 && args[0] == "claim"
 	release := len(args) == 4 && args[0] == "release-hold"
-	if !watch && !claim && !release {
-		return fmt.Errorf("usage: k8s-gate watch | claim TASK_ID ROUND | release-hold TASK_ID ROUND UID")
+	if !watch && !reconcile && !claim && !release {
+		return fmt.Errorf("usage: k8s-gate watch | reconcile EXPECTED.json | claim TASK_ID ROUND | release-hold TASK_ID ROUND UID")
 	}
 	config, err := gateConfig()
 	if err != nil {
@@ -55,13 +56,24 @@ func run(ctx context.Context, args []string) error {
 		return WatchResources(ctx, client, os.Stdout)
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if reconcile {
+		data, err := os.ReadFile(args[1])
+		if err != nil {
+			return err
+		}
+		client, err := batchclient.NewForConfig(config)
+		if err != nil {
+			return err
+		}
+		return Reconcile(ctx, client.Jobs(namespace), data, os.Stdout)
+	}
 	round, err := strconv.Atoi(args[2])
 	if err != nil || round < 0 || args[1] == "" {
 		return fmt.Errorf("expected a task ID and a non-negative round")
 	}
 	id := JobIdentity{TaskID: args[1], Round: round}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
 	if release {
 		client, err := batchclient.NewForConfig(config)
 		if err != nil {

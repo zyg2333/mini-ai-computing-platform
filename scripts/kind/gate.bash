@@ -20,8 +20,13 @@ register_gpu() {
         --patch '{"status":{"capacity":{"nvidia.com/gpu":"'"$count"'"}}}' "$@"
 }
 
-# Shared by the scheduling and watch experiments. Never reuse a report.
 start_gate_run() {
+    open_gate_report "$@"
+    git rev-parse HEAD
+}
+
+# Allocate a fresh evidence directory. Never reuse a report.
+open_gate_report() {
     if [[ $# != 1 || ! $1 =~ ^[0-9]{3,}$ ]]; then
         echo "Usage: $0 RUN_NUMBER" >&2
         exit 1
@@ -33,7 +38,6 @@ start_gate_run() {
     # Keep the pipe open on a group interrupt until the EXIT trap logs cleanup.
     exec > >(trap '' INT TERM; exec tee "$run/run.log") 2>&1
     echo "[$(date -Is)] $0 $1"
-    git rev-parse HEAD
 }
 
 # Bash disables errexit inside an until condition. Probes explicitly exit
