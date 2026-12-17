@@ -9,6 +9,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
@@ -61,6 +62,11 @@ func TestReconcile(t *testing.T) {
 		},
 		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}},
 	}
+	unknown := []ReconcileResult{
+		{Name: "mini-ai-t42-r1", Expected: "Running", Outcome: "Unknown"},
+		{Name: "mini-ai-t42-r2", Expected: "Failed", Outcome: "Unknown"},
+		{Name: "mini-ai-t42-r3", Expected: "Running", Outcome: "Unknown"},
+	}
 	cases := []struct {
 		name    string
 		listErr error
@@ -72,11 +78,9 @@ func TestReconcile(t *testing.T) {
 			{Name: "mini-ai-t42-r3", Expected: "Running", Actual: "Succeeded", Outcome: "Mismatch", UID: "third", ResourceVersion: "16"},
 			{Name: "manual", Actual: "Failed", Outcome: "Extra", UID: "extra", ResourceVersion: "17"},
 		}},
-		{"list failed", context.DeadlineExceeded, []ReconcileResult{
-			{Name: "mini-ai-t42-r1", Expected: "Running", Outcome: "Unknown"},
-			{Name: "mini-ai-t42-r2", Expected: "Failed", Outcome: "Unknown"},
-			{Name: "mini-ai-t42-r3", Expected: "Running", Outcome: "Unknown"},
-		}},
+		{"timeout", context.DeadlineExceeded, unknown},
+		{"410 expired", apierrors.NewResourceExpired("list expired"), unknown},
+		{"503 unavailable", apierrors.NewServiceUnavailable("API unavailable"), unknown},
 	}
 	covered := make(map[ReconcileOutcome]bool)
 	for _, tc := range cases {
@@ -108,6 +112,33 @@ func TestReconcile(t *testing.T) {
 		if !covered[outcome] {
 			t.Errorf("missing case for %s", outcome)
 		}
+	}
+}
+
+func TestReconcileEmptyManagedList(t *testing.T) {
+	const input = `[{"taskID":"42","round":1,"name":"mini-ai-t42-r1","state":"Running"}]`
+	for _, tc := range []struct {
+		manager string
+		want    []ReconcileResult
+	}{
+		{"another-manager", []ReconcileResult{
+			{Name: "mini-ai-t42-r1", Expected: "Running", Outcome: "Unknown"},
+		}},
+		{"mini-ai-gate", []ReconcileResult{
+			{Name: "mini-ai-t42-r1", Expected: "Running", Outcome: "Missing"},
+			{Name: "manual", Actual: "Running", Outcome: "Extra"},
+		}},
+	} {
+		t.Run(tc.manager, func(t *testing.T) {
+			manual := &batchv1.Job{
+				ObjectMeta: metav1.ObjectMeta{Name: "manual", Namespace: namespace, Labels: map[string]string{managedByLabel: tc.manager}},
+				Status:     batchv1.JobStatus{Active: 1},
+			}
+			report := reconcileReport(t, fake.NewSimpleClientset(manual), input, false)
+			if !slices.Equal(report.Results, tc.want) {
+				t.Fatalf("got %+v, want %+v", report.Results, tc.want)
+			}
+		})
 	}
 }
 
@@ -160,6 +191,9 @@ func TestReconcileRejectsInvalidExpectations(t *testing.T) {
 }
 
 func TestReconcileJobState(t *testing.T) {
+	condition := func(kind batchv1.JobConditionType) batchv1.JobStatus {
+		return batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: kind, Status: corev1.ConditionTrue}}}
+	}
 	for _, tc := range []struct {
 		name    string
 		status  batchv1.JobStatus
@@ -168,6 +202,8 @@ func TestReconcileJobState(t *testing.T) {
 	}{
 		{"retrying", batchv1.JobStatus{Active: 1, Failed: 1}, "Running", "Match"},
 		{"inactive", batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionFalse}}}, "Inactive", "Mismatch"},
+		{"failure target is not terminal", condition(batchv1.JobFailureTarget), "Inactive", "Mismatch"},
+		{"success criteria met is not terminal", condition(batchv1.JobSuccessCriteriaMet), "Inactive", "Mismatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			labels := JobIdentity{TaskID: "42", Round: 0}.Labels()
@@ -192,10 +228,36 @@ func TestReconcileDifferentOwner(t *testing.T) {
 	const input = `[{"taskID":"42","round":1,"name":"mini-ai-t42-r1","state":"Running"}]`
 	report := reconcileReport(t, fake.NewSimpleClientset(job), input, false)
 	want := []ReconcileResult{
-		{Name: job.Name, Expected: "Running", Outcome: "Missing"},
+		{Name: job.Name, Expected: "Running", Outcome: "Missing", OwnershipMismatch: true},
 		{Name: job.Name, Actual: "Running", Outcome: "Extra", OwnershipMismatch: true, UID: "other"},
 	}
 	if !slices.Equal(report.Results, want) {
 		t.Fatalf("different identity with same state: got %+v, want %+v", report.Results, want)
+	}
+}
+
+func TestReconcileDeletingJob(t *testing.T) {
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "mini-ai-t42-r1", Namespace: namespace, UID: "deleting",
+			Labels:            JobIdentity{TaskID: "42", Round: 1}.Labels(),
+			DeletionTimestamp: new(metav1.Now()), Finalizers: []string{"mini-ai-platform.io/gate-hold"},
+		},
+		Status: batchv1.JobStatus{Active: 1},
+	}
+	const input = `[{"taskID":"42","round":1,"name":"mini-ai-t42-r1","state":"Running"}]`
+	report := reconcileReport(t, fake.NewSimpleClientset(job), input, false)
+	want := ReconcileResult{Name: job.Name, Expected: "Running", Actual: "Terminating", Outcome: "Mismatch", UID: "deleting"}
+	if len(report.Results) != 1 || report.Results[0] != want {
+		t.Fatalf("got %+v, want %+v", report.Results, want)
+	}
+
+	// Deleting a completed Job must not erase its terminal result.
+	job.Status = batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}
+	const completed = `[{"taskID":"42","round":1,"name":"mini-ai-t42-r1","state":"Succeeded"}]`
+	report = reconcileReport(t, fake.NewSimpleClientset(job), completed, false)
+	want = ReconcileResult{Name: job.Name, Expected: "Succeeded", Actual: "Succeeded", Outcome: "Match", UID: "deleting"}
+	if len(report.Results) != 1 || report.Results[0] != want {
+		t.Fatalf("got %+v, want %+v", report.Results, want)
 	}
 }

@@ -24,6 +24,7 @@ const (
 	jobSucceeded JobState = "Succeeded"
 	jobFailed    JobState = "Failed"
 	jobInactive  JobState = "Inactive"
+	jobDeleting  JobState = "Terminating"
 )
 
 type ReconcileOutcome string
@@ -123,13 +124,16 @@ func (r *ReconcileReport) compare(byName map[string]expectation, jobs []batchv1.
 	for i := range jobs {
 		job := &jobs[i]
 		result := ReconcileResult{
-			Name: job.Name, Actual: jobState(job.Status), UID: job.UID, ResourceVersion: job.ResourceVersion,
+			Name: job.Name, Actual: jobState(job), UID: job.UID, ResourceVersion: job.ResourceVersion,
 		}
 		want, found := byName[job.Name]
 		if !found || !want.id.Matches(job.Labels) {
-			// A namesake with different labels leaves the expected identity missing.
 			result.Outcome = jobExtra
-			result.OwnershipMismatch = found
+			if found {
+				// The expected identity is missing, but the name is occupied.
+				r.Results[want.index].OwnershipMismatch = true
+				result.OwnershipMismatch = true
+			}
 			r.Results = append(r.Results, result)
 			continue
 		}
@@ -142,8 +146,8 @@ func (r *ReconcileReport) compare(byName map[string]expectation, jobs []batchv1.
 	}
 }
 
-func jobState(status batchv1.JobStatus) JobState {
-	for _, condition := range status.Conditions {
+func jobState(job *batchv1.Job) JobState {
+	for _, condition := range job.Status.Conditions {
 		if condition.Status != corev1.ConditionTrue {
 			continue
 		}
@@ -154,7 +158,10 @@ func jobState(status batchv1.JobStatus) JobState {
 			return jobFailed
 		}
 	}
-	if status.Active > 0 {
+	if job.DeletionTimestamp != nil {
+		return jobDeleting
+	}
+	if job.Status.Active > 0 {
 		return jobRunning
 	}
 	return jobInactive
