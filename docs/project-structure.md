@@ -55,7 +55,7 @@ mini-ai-computing-platform/
 │   │   ├── domain.md                   [初] 词表与决策约定
 │   │   ├── issue-tracker.md            [初] 规格与票据的本地工作流
 │   │   └── triage-labels.md            [初] 任务分流
-│   ├── adr/                            [初] 初始为空，按需记录决策
+│   ├── adr/                            [选] 记录首条架构决策时创建
 │   │   └── 0001-slot-ledger.md         [选] 编号示例
 │   ├── verification.md                 需求、命令、结果和缺口
 │   ├── k8s-design.md                   五项设计问题与示例清单

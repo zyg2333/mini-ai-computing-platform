@@ -11,12 +11,12 @@
 
 ## 实际执行的验证
 
-在 Linux 干净克隆中验证，运行代码版本为 `450e2f9`，使用 Go 1.27.5 和 Node.js 24.14.1。
+在 Linux 上全新克隆 `c729c0f`，使用 Go 1.27.5 和 Node.js 24.14.1。运行 `make check` 和 `make test` 时设置 `GOFLAGS=-count=1`，禁用 Go 测试结果缓存。
 
 **验收清单**
 
 - [x] `make help` 列出全部命令，`make deps` 按锁文件安装前端依赖。
-- [x] `make run` 后，无头 Chrome 在 8080 端口显示“已连接 · 版本 450e2f9 · schema v0”。首页、`/healthz`、`/api/system` 均返回 200。
+- [x] `make run` 后，无头 Chrome 在 8080 端口显示“已连接 · 版本 c729c0f · schema v0”。首页、`/healthz`、`/api/system` 均返回 200。
 - [x] 停服后执行 `make db-reset` 删除默认库，再用 `make dev-api` 启动，自动重建空库。
 - [x] `make dev-web` 启动后，5173 端口的两个代理请求均返回 200。浏览器显示“已连接 · 版本 dev · schema v0”，停掉后端后显示“连接失败”。
 - [x] `make gen` 无差异，`make build` 生成二进制与前端产物，`make test` 通过。
@@ -33,15 +33,15 @@ npm --prefix web run lint
 All matched files use Prettier code style!
 > tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json
 go test -race ./...
-ok  	github.com/zyg2333/mini-ai-computing-platform/cmd/platform	(cached)
-ok  	github.com/zyg2333/mini-ai-computing-platform/internal/httpapi	(cached)
-ok  	github.com/zyg2333/mini-ai-computing-platform/internal/store	(cached)
+ok  	github.com/zyg2333/mini-ai-computing-platform/cmd/platform	1.068s
+ok  	github.com/zyg2333/mini-ai-computing-platform/internal/httpapi	1.109s
+ok  	github.com/zyg2333/mini-ai-computing-platform/internal/store	1.199s
 npm --prefix web test
  Test Files  1 passed (1)
       Tests  9 passed (9)
 make gen
 npm --prefix web run gen
-🚀 ../api/openapi.yaml → src/api/schema.d.ts [22.4ms]
+🚀 ../api/openapi.yaml → src/api/schema.d.ts [22.8ms]
 git diff --exit-code -- web/src/api/schema.d.ts
 ```
 
