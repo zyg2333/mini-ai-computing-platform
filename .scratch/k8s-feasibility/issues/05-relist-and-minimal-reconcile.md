@@ -22,3 +22,4 @@
 ## Comments
 
 - 条件 5 **实现者实测通过，待开发者判定**。见[实测证据与复跑步骤](../../../docs/evidence/k8s-gate.md#条件-5--重新列举与最小对账)。063 验证停机变化、空列表、列举失败和恢复。062 使用 kubectl 预置对象，仅作路线 S 的观察证据。
+- [064 复测](../../../docs/evidence/k8s-gate.md#运行-064-的复测)通过，`KUBECONFIG=/dev/null make check` 通过。由[工单 08](08-evidence-summary-and-handoff.md)汇总证据并移交开发者判定。

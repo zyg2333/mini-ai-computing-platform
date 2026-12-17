@@ -297,14 +297,19 @@ KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-watch.sh 042
 在仓库根目录执行。需要已通过校验的专用集群，且实验命名空间没有带门禁托管者标签的 Job，以便实测空列表。复跑选择未使用的运行编号，离线核对时使用相同编号。
 
 ```bash
-KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-reconcile.sh 063
-node scripts/kind/check-reconcile.mjs .local/reports/k8s-gate/063
+KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-reconcile.sh 064
+node scripts/kind/check-reconcile.mjs .local/reports/k8s-gate/064
+KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-reconcile-replay.sh 064
 KUBECONFIG=/dev/null go test -count=1 -v -run TestReconcile ./cmd/k8s-gate
 ```
 
-[实测脚本](../../scripts/kind/test-reconcile.sh)现场构建门禁程序，保存 `expected.json`。单独对账使用 `k8s-gate reconcile EXPECTED.json`。预期文件是 JSON 数组，每项如 `{"taskID":"42","round":1,"name":"mini-ai-t42-r1","state":"Running"}`。名称必须与任务 ID、轮次相符且唯一。预期状态可取 `Running`、`Succeeded` 或 `Failed`。以 Job 的 Complete 或 Failed 条件为真判断终态。其余 Job 有活跃 Pod 时记为 Running，否则实际状态记为 Inactive。名称与三个归属标签均吻合才对比状态。同名但任务 ID 或轮次标签不符时，预期身份记为 Missing，列举到的另一个身份记为 Extra 并标记 `ownershipMismatch=true`。
+[实测脚本](../../scripts/kind/test-reconcile.sh)现场构建门禁程序，保存 `expected.json`。单独对账使用 `k8s-gate reconcile EXPECTED.json`。预期文件是 JSON 数组，每项如 `{"taskID":"42","round":1,"name":"mini-ai-t42-r1","state":"Running"}`。名称必须与任务 ID、轮次相符且唯一。预期状态可取 `Running`、`Succeeded` 或 `Failed`。
 
-每次调用在 `mini-ai-gate` 命名空间按 `mini-ai-platform.io/managed-by=mini-ai-gate` 发起一次无分页限制的 LIST，超时 10 秒。标准输出为一份 JSON 报告，含列表版本和逐项分类。列举成功返回 0，列举失败输出分类后返回 1，错误写入标准错误。脚本另用 `kubectl get jobs -l … -o json` 保存独立快照。[离线核对脚本](../../scripts/kind/check-reconcile.mjs)逐项比较预期、快照、报告和操作顺序，并核对监听结束时间、Job 完成和创建时间及清理结果。
+每次调用在 `mini-ai-gate` 命名空间按 `mini-ai-platform.io/managed-by=mini-ai-gate` 发起一次无分页限制的 LIST，超时 10 秒。标准输出为一份 JSON 报告，成功列举时包含列表版本。脚本另用 `kubectl get jobs -l … -o json` 保存独立快照。[离线核对脚本](../../scripts/kind/check-reconcile.mjs)逐项比较预期、快照、报告和操作顺序，并检查每个预期 Job 在停机前的 ADDED 通知、Job 完成和创建时间及清理结果。
+
+- **空列表**指按托管者标签列举的结果为空。按规格条件 5 的反例约束，此时所有预期项为 Unknown，列举成功退出 0。若只列出不在预期中的托管 Job，列表非空，按分类表分别报告预期身份 Missing 和实际对象 Extra。列举失败或结果带续页标记时，全部预期项为 Unknown，错误写入标准错误并退出 1。
+- **身份**由名称和三个归属标签共同确定。同名而任务 ID 或轮次不符时，预期身份记为 Missing，实际对象记为 Extra。两行均标记 `ownershipMismatch=true`。Missing 仅表示本次托管列表中缺少预期身份，不能据此断言名称可用或归还额度。
+- **状态**以 Complete 或 Failed 条件为真确认终态。仅有 SuccessCriteriaMet 或 FailureTarget 时不提前确认终态。未达终态且已有删除时间戳的 Job 记为 Terminating，与预期 Running 比较得到 Mismatch。其余 Job 按 `status.active` 是否大于零记为 Running 或 Inactive。Terminating 和 Inactive 仅用作实际状态。
 
 若条件 3 未通过，在运行编号后附加 `--kubectl`。该方式用 kubectl 预置全部 Job，不调用 `claim`，结果仅作路线 S 的只读观察证据。
 
@@ -327,6 +332,13 @@ KUBECONFIG=/dev/null go test -count=1 -v -run TestReconcile ./cmd/k8s-gate
 - 11:27:03.513 恢复直连，`recovered.json` 列表版本 15295，仍为 `Mismatch Missing Match Match Extra`。`run.log` 记录节点校验通过，两个工作节点为 4/4 和 2/2。脚本按本轮名称与三个归属标签清理，`cleanup.json` 中没有本轮 Job 或 Pod。保留 029 集群供后续工单使用。
 - 060（11:18:54–11:19:41）完成全部集群操作，离线核对未能解析 GNU date 使用逗号分隔的小数秒，脚本退出 1。修正时间解析后原始记录回放通过，061（11:19:56–11:20:46）完整复跑退出 0。重启及恢复后列表版本为 14418、14435，分类与 063 相同。
 - 062（11:25:36–11:26:22）执行 `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-reconcile.sh 062 --kubectl`，只用 kubectl 准备对象。两次列表版本为 15080、15096，分类与 063 相同。连接超时与初始空列表均为四条 Unknown。节点校验及清理通过。060–063 的原始证据保存在本地同编号目录。
+
+### 运行 064 的复测
+
+- 11:41:12–11:42:01 从干净工作区复跑，退出 0。`064/run.log` 记录输入文件的 Git 状态（无变动时无输出）、16 个文件的 SHA-256 和门禁二进制的 SHA-256。逐项核对源码并用 `go build -buildvcs=false` 重建门禁，摘要均相同。
+- 11:41:30.806 监听停止，11:41:39.395 重新列举。首次和恢复后的列表版本分别为 16835、16851，分类均为 `Mismatch Missing Match Match Extra`。初始空列表和不可达代理导致的超时均得到四条 Unknown。节点校验通过，`064/cleanup.json` 中没有本轮 Job 或 Pod。
+- [回放测试](../../scripts/kind/test-reconcile-replay.sh)接受 060–064 的完整记录。每轮在临时副本中依次删掉 r1、r2、r3 或 r4 的 Job ADDED 通知，20 个反例全部被拒绝。
+- `064/fake.log` 另验证了同名归属冲突、删除中与过渡条件的分类，以及 410 Expired、503 ServiceUnavailable 两种列举错误。两种 API 错误均由 fake clientset 注入，未在集群端注入。
 
 ## 未验证项
 
