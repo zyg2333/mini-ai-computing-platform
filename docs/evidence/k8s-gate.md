@@ -158,12 +158,14 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 在仓库根目录执行。复跑需换用未占用的运行编号，离线核对使用同一编号。
 
 ```bash
-KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-claim.sh 054
-node scripts/kind/check-claim.mjs .local/reports/k8s-gate/054
+KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-claim.sh 058
+node scripts/kind/check-claim.mjs .local/reports/k8s-gate/058
 KUBECONFIG=/dev/null go test -count=1 -v -run 'Test(CreateOrClaim|ReleaseHold)' ./cmd/k8s-gate
 ```
 
 [实测脚本](../../scripts/kind/test-claim.sh)现场构建门禁程序。单次调用为 `k8s-gate claim TASK_ID ROUND`，限时 10 秒。stdout 输出一行 JSON，创建或认领成功退出 0，冲突、终止中或无法确定退出 1。每次调用前后独立执行 `kubectl get jobs --field-selector metadata.name=... -o json`，不按归属过滤。[核对脚本](../../scripts/kind/check-claim.mjs)比较名称、数量、标签、UID、删除状态和冲突对象版本。
+
+从运行 058 起，顶层 `statusCode`、`reason` 始终描述 POST。优先记录实际 HTTP 状态码，无响应时使用 API 错误携带的码，两者都没有时记 0。成功响应是 Job，`Created` 是门禁程序给出的成功原因。API 拒绝请求时保留其原因，如 `AlreadyExists` 或 `Forbidden`。只有前者触发 GET，读取失败时另附 `readError`。读取失败和其他无法判定对象归属的错误均返回 `Unknown`，不再创建。若标签不符且正在删除，同时命中两条规则，沿用删除优先的 `Terminating`，不认领、不修改、不删除。
 
 ### 实测与反例检查
 
@@ -187,6 +189,16 @@ KUBECONFIG=/dev/null go test -count=1 -v -run 'Test(CreateOrClaim|ReleaseHold)' 
 - 初验 `scripts/kind/test-claim.sh 053`（10:19:16–10:19:35）四项分类与快照一致，但代码预设了 201、409。上表采用修复后的 054。两轮的源码哈希分别与 `40208e8`、`2a78e82` 一致，见 `052/source-audit.log`。
 - 逐类移除表驱动用例，五次均报告对应类别缺失。用 Go overlay 模拟网络错误后再次创建，瞬时错误和超时用例均检测到多余 Job。对 054 的副本篡改对象数、UID、版本、结果、状态码、删除标记或清理结果，九次均被拒绝。见 `052/mutations.log` 和 `052/replay-054.log`。
 - `scripts/kind/test-claim.sh 055`（10:26:00–10:26:18）在第 3 轮删除受阻时向该实验进程组发送 SIGINT。被中断的 POST 报告 `Unknown`、`0`、`TransportError`，脚本退出 1。退出处理调用门禁程序释放标记，随后确认实验命名空间没有 Job 或 Pod，节点校验仍通过。见 `055/terminating.log`、`055/cleanup.json` 和 `052/interrupt.log`。保留 029 集群供后续条件使用，默认 context 仍为 `kind-kind`。
+
+### 独立评审后的网络故障与同名复测
+
+058（10:47:34–10:48:01）使用提交 `b25673901c48f3b24a13b7cef7ed13cc578c303b`，脚本退出 0。任务 ID 为 `50982803-b4e2-4967-9bc7-ce6d23928871`。原始输出和快照见 `058/`，源码核对见 `056/source-check.log`。
+
+- 仅给门禁进程使用的临时配置副本设置不可达代理 `http://127.0.0.1:0`，前后快照继续直连实验集群。请求超时，门禁退出 1，`network.log` 记录 `Unknown / 0 / Timeout`，UID 和版本为空。两个同名查询均为空。恢复正常连接后才显式执行创建。此次验证覆盖客户端无法连接，未中断控制面。057 的核对器只接受 `TransportError`，误拒绝了超时，修复后 053、054、057 均通过回放。
+- 第 1 轮创建返回 201，版本 11023。重试返回 409、AlreadyExists、Claimed。重试前后各有一个同名 Job，版本均为 11026。数量只描述采样时刻，确认认领同一对象的依据是创建响应、重试日志和快照中的 UID 均为 `4fcfdbe1-c19b-4ccf-9196-de0b0f7d6eb5`。
+- 第 2 轮为 409、AlreadyExists、Conflict，对象版本保持 11038。第 3 轮为 409、AlreadyExists、Terminating，版本 11047，前后均有测试标记和删除时间戳。释放标记后的同名查询及最终清理快照均为空。
+- `058/fake.log` 中的内存 HTTP 测试验证冲突时只有一次 POST，没有 PUT、PATCH 或 DELETE。模拟 409 后读取 404 时输出 `"statusCode":409,"reason":"AlreadyExists","readError":{"statusCode":404,"reason":"NotFound"}`，结果为 Unknown。201 响应体截断时保留状态码并报告 Unknown、ResponseError。用 Go overlay 插入内容不变的 Update，原对象比较仍通过，新测试捕获 PUT，见 `056/green-mutations.log`。
+- 059（10:48:27–10:48:34）用同一二进制和同样的临时代理，执行 `timeout --preserve-status -k 3s -s INT 2s k8s-gate claim TASK_ID 1`。门禁退出 1，`059/cancel.log` 记录 `Unknown / 0 / Canceled`。同名查询前后均为空，实验命名空间无 Job 或 Pod。
 
 ## 条件 4 · 观察变化
 
