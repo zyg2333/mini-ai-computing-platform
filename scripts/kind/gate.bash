@@ -13,6 +13,29 @@ gate_kubectl() {
     kubectl --context "$context" --namespace "$cluster" --request-timeout=10s "$@"
 }
 
+register_gpu() {
+    local node=$1 count=$2
+    shift 2
+    gate_kubectl patch node "$node" --subresource=status --type=merge \
+        --patch '{"status":{"capacity":{"nvidia.com/gpu":"'"$count"'"}}}' "$@"
+}
+
+# Shared by the scheduling and watch experiments. Never reuse a report.
+start_gate_run() {
+    if [[ $# != 1 || ! $1 =~ ^[0-9]{3,}$ ]]; then
+        echo "Usage: $0 RUN_NUMBER" >&2
+        exit 1
+    fi
+    cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+    run=".local/reports/k8s-gate/$1"
+    mkdir -p .local/reports/k8s-gate
+    mkdir "$run"
+    # Keep the pipe open on a group interrupt until the EXIT trap logs cleanup.
+    exec > >(trap '' INT TERM; exec tee "$run/run.log") 2>&1
+    echo "[$(date -Is)] $0 $1"
+    git rev-parse HEAD
+}
+
 # Bash disables errexit inside an until condition. Probes explicitly exit
 # on API errors so only an observed, not-yet-ready state is retried.
 wait_for_nodes() {

@@ -12,11 +12,15 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cp "$run"/*.json "$tmp/"
 node scripts/kind/check-watch.mjs "$run"
+job=$(node -p 'require("./" + process.argv[1] + "/created.json").metadata.name' "$run")
 result=0
 for change in \
     '/kind=Pod type=ADDED /d' \
     '/phase=Running /s/type=MODIFIED/type=DELETED/' \
     '/kind=Job type=ADDED /s/active=0/active=5/' \
+    "0,/name=$job .*active=1 /s/active=1 succeeded=0 failed=0/active=1 succeeded=0 failed=1/" \
+    '/kind=Pod type=ADDED /s/node=[^ ]*/node=wrong-node/' \
+    '/kind=Node .*capacity=3 allocatable=2$/{p;s/type=MODIFIED/type=DELETED/;}' \
     '/capacity=3 allocatable=3/d' \
     '/kind=Pod type=DELETED /d'; do
     sed "$change" "$run/watch.log" > "$tmp/watch.log"

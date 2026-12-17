@@ -3,19 +3,7 @@
 set -euo pipefail
 source "$(dirname "$0")/gate.bash"
 
-if [[ $# != 1 || ! $1 =~ ^[0-9]{3,}$ ]]; then
-    echo "Usage: $0 RUN_NUMBER" >&2
-    exit 1
-fi
-cd "$(dirname "$0")/../.."
-run=".local/reports/k8s-gate/$1"
-mkdir -p .local/reports/k8s-gate
-mkdir "$run"
-# A terminal interrupt reaches the whole process group. Keep the pipe open
-# until the EXIT trap has finished deleting Jobs and logging the result.
-exec > >(trap '' INT TERM; exec tee "$run/run.log") 2>&1
-echo "[$(date -Is)] $0 $1"
-git rev-parse HEAD
+start_gate_run "$@"
 git status --short -- deploy/kind scripts/kind
 sha256sum deploy/kind/manifests/*.yaml scripts/kind/*
 scripts/kind/verify.sh

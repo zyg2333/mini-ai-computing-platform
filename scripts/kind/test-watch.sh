@@ -3,17 +3,7 @@
 set -euo pipefail
 source "$(dirname "$0")/gate.bash"
 
-if [[ $# != 1 || ! $1 =~ ^[0-9]{3,}$ ]]; then
-    echo "Usage: $0 RUN_NUMBER" >&2
-    exit 1
-fi
-cd "$(dirname "$0")/../.."
-run=".local/reports/k8s-gate/$1"
-mkdir -p .local/reports/k8s-gate
-mkdir "$run"
-exec > >(trap '' INT TERM; exec tee "$run/run.log") 2>&1
-echo "[$(date -Is)] $0 $1"
-git rev-parse HEAD
+start_gate_run "$@"
 template=deploy/kind/manifests/watch.yaml.tmpl
 git status --short -- cmd/k8s-gate go.mod go.sum scripts/kind "$template"
 sha256sum cmd/k8s-gate/*.go go.mod go.sum scripts/kind/{test-watch.sh,check-watch.mjs,gate.bash} "$template"
@@ -22,6 +12,18 @@ scripts/kind/verify.sh
 gate_tmp=$(mktemp -d)
 trap 'rm -rf "$gate_tmp"' EXIT
 go build -o "$gate_tmp/k8s-gate" ./cmd/k8s-gate
+sha256sum "$gate_tmp/k8s-gate"
+for name in "" kind-unrelated "$context"; do
+    cfg="$gate_tmp/rejected-$name"
+    if [[ -n $name ]]; then
+        kubectl --kubeconfig "$cfg" config set-context "$name" --cluster=kind-unrelated
+        kubectl --kubeconfig "$cfg" config use-context "$name"
+    fi
+    result=0
+    message=$(KUBECONFIG="$cfg" timeout 5s "$gate_tmp/k8s-gate" watch 2>&1) || result=$?
+    echo "context=$name exit=$result $message"
+    [[ $result == 1 && $message == "refusing to run:"* ]] || exit 1
+done
 use_gate_credentials "$gate_tmp"
 task=$(node -p 'crypto.randomUUID()')
 sed "s/__TASK_ID__/$task/g" "$template" > "$run/job.yaml"
@@ -33,11 +35,6 @@ read -r job selector <<< "${identity%,}"
 log=$run/watch.log
 restore=false
 submitted=false
-
-patch_gpu() {
-    gate_kubectl patch node "$worker2" --subresource=status --type=merge \
-        --patch '{"status":{"capacity":{"nvidia.com/gpu":"'"$1"'"}}}' -o json
-}
 
 delete_job() {
     gate_kubectl delete jobs -l "$selector" --cascade=foreground --timeout=60s
@@ -85,7 +82,7 @@ for count in 3 2; do
     echo "[$(date -Is)] register $count GPUs"
     # A heartbeat before the first patch can already contain 2/2.
     start=$(( $(wc -l < "$log") + 1 ))
-    patch_gpu "$count" > "$run/patch-$count.json"
+    register_gpu "$worker2" "$count" -o json > "$run/patch-$count.json"
     await_log "kind=Node type=MODIFIED name=$worker2 .* capacity=$count allocatable=$count$" "$log" "$start"
     gate_kubectl get node "$worker2" -o json > "$run/gpu-$count.json"
 done
@@ -95,7 +92,8 @@ restore=false
 echo "[$(date -Is)] create $job"
 submitted=true
 gate_kubectl create -f "$run/job.yaml" -o json > "$run/created.json"
-for phase in Pending Running Succeeded; do
+await_log "kind=Pod type=ADDED name=$job-[^ ]+ .* phase=Pending "
+for phase in Running Succeeded; do
     await_log "kind=Pod .* name=$job-[^ ]+ .* phase=$phase "
     gate_kubectl get pods -l "$selector" -o json > "$run/$phase.json"
     if [[ $phase == Running ]]; then
@@ -103,6 +101,12 @@ for phase in Pending Running Succeeded; do
         gate_kubectl get job "$job" -o json > "$run/active.json"
     fi
 done
+# Pending may be over before kubectl starts. Read its exact API snapshot
+# after Succeeded so the experiment also exercises a delayed read.
+pending=$(grep -m1 "kind=Pod type=ADDED name=$job-" "$log")
+rv=${pending#*resourceVersion=}
+query=$(node -p 'new URLSearchParams({labelSelector:process.argv[1], resourceVersion:process.argv[2], resourceVersionMatch:"Exact"}).toString()' "$selector" "${rv%% *}")
+gate_kubectl get --raw "/api/v1/namespaces/$cluster/pods?$query" > "$run/Pending.json"
 await_log "kind=Job .* name=$job .* active=0 succeeded=1 failed=0"
 gate_kubectl get job "$job" -o json > "$run/succeeded.json"
 echo "[$(date -Is)] delete $job"

@@ -7,12 +7,6 @@ use_gate_credentials "$gate_tmp"
 
 readonly worker_gpu=4 worker2_gpu=2
 
-register_gpu() {
-    local node=$1 count=$2
-    gate_kubectl patch node "$node" --subresource=status --type=merge \
-        --patch '{"status":{"capacity":{"nvidia.com/gpu":"'"$count"'"}}}'
-}
-
 gpu_status() {
     gate_kubectl get node "$1" -o jsonpath='{.status.capacity.nvidia\.com/gpu}/{.status.allocatable.nvidia\.com/gpu}'
 }

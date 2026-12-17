@@ -16,15 +16,22 @@ for (const event of log) {
     assert.ok(event.name && event.resourceVersion);
 }
 
-// resourceVersion is opaque. Compare for equality, never sort by it.
-function sequence(kind, name) {
+// A heartbeat or status update can produce a new version with unchanged fields.
+// Check the entire observed state history, then match the sampled versions.
+function expectNotifications(kind, name, fields, allowedHistories) {
     const events = log.filter(e => e.kind === kind && e.name === name);
-    if (kind !== "Node") {
+    if (kind === "Node") {
+        for (const e of events) assert.equal(e.type, "MODIFIED", `Node ${e.resourceVersion}`);
+    } else {
         assert.equal(events[0]?.type, "ADDED", `missing initial ${kind} notification`);
         assert.equal(events.at(-1)?.type, "DELETED", `missing final ${kind} notification`);
         for (const e of events.slice(1, -1)) assert.equal(e.type, "MODIFIED", `${kind} ${e.resourceVersion}`);
-        if (kind === "Pod") assert.equal(events[0].phase, "Pending");
     }
+    const states = events.map(e => fields.map(key => e[key]).join("/"));
+    const history = states.filter((state, i) => state !== states[i - 1]).join(" ");
+    assert.ok(allowedHistories.includes(history), `unexpected ${kind} transitions: ${history}`);
+    assert.equal(new Set(events.map(e => e.resourceVersion)).size, events.length, `duplicate ${kind} version`);
+    // resourceVersion is opaque. Compare for equality, never sort by it.
     return fields => {
         const index = events.findIndex(e => Object.entries(fields).every(([key, value]) => e[key] === value));
         assert.ok(index >= 0, `missing or out of order: ${kind} ${name} ${JSON.stringify(fields)}`);
@@ -37,19 +44,22 @@ const gpu = "nvidia.com/gpu";
 const baseline = snapshot("before");
 assert.equal(baseline.status.capacity[gpu], "2");
 assert.equal(baseline.status.allocatable[gpu], "2");
-const node = sequence("Node", baseline.metadata.name);
+const expectNode = expectNotifications("Node", baseline.metadata.name, ["capacity", "allocatable"],
+    ["3/2 3/3 2/3 2/2", "2/2 3/2 3/3 2/3 2/2"]);
 for (const count of ["3", "2"]) {
     for (const stage of ["patch", "gpu"]) {
         const { metadata, status } = snapshot(`${stage}-${count}`);
         assert.equal(metadata.uid, baseline.metadata.uid);
         assert.equal(status.capacity[gpu], count);
         if (stage === "gpu") assert.equal(status.allocatable[gpu], count);
-        node({ type: "MODIFIED", resourceVersion: metadata.resourceVersion, capacity: count, allocatable: status.allocatable[gpu] });
+        expectNode({ resourceVersion: metadata.resourceVersion, capacity: count, allocatable: status.allocatable[gpu] });
     }
 }
 
 const created = snapshot("created").metadata;
-const job = sequence("Job", created.name);
+// A Job may clear active before it increments succeeded.
+const expectJob = expectNotifications("Job", created.name, ["active", "succeeded", "failed"],
+    ["0/0/0 1/0/0 0/0/0 0/1/0", "0/0/0 1/0/0 0/1/0"]);
 for (const [stage, expected] of Object.entries({ created: [0, 0, 0], active: [1, 0, 0], succeeded: [0, 1, 0] })) {
     const { metadata, status } = snapshot(stage);
     assert.equal(metadata.uid, created.uid);
@@ -58,13 +68,16 @@ for (const [stage, expected] of Object.entries({ created: [0, 0, 0], active: [1,
     if (stage === "succeeded") assert.ok(status.conditions.some(c => c.type === "Complete" && c.status === "True"));
     const [active, succeeded, failed] = counts.map(String);
     const type = stage === "created" ? "ADDED" : "MODIFIED";
-    job({ type, resourceVersion: metadata.resourceVersion, active, succeeded, failed });
+    expectJob({ type, resourceVersion: metadata.resourceVersion, active, succeeded, failed });
 }
-job({ type: "DELETED", active: "0", succeeded: "1", failed: "0" });
+expectJob({ type: "DELETED", active: "0", succeeded: "1", failed: "0" });
 
 const pending = snapshot("Pending").items[0];
 assert.ok(pending.metadata.ownerReferences.some(ref => ref.uid === created.uid));
-const pod = sequence("Pod", pending.metadata.name);
+const assigned = snapshot("Running").items[0].spec.nodeName;
+assert.ok(assigned);
+const expectPod = expectNotifications("Pod", pending.metadata.name, ["phase", "node"],
+    [`Pending/ Pending/${assigned} Running/${assigned} Succeeded/${assigned}`]);
 for (const phase of ["Pending", "Running", "Succeeded"]) {
     const { items } = snapshot(phase);
     assert.equal(items.length, 1);
@@ -72,8 +85,7 @@ for (const phase of ["Pending", "Running", "Succeeded"]) {
     assert.equal(metadata.uid, pending.metadata.uid);
     assert.equal(status.phase, phase);
     // The Pending read can match the initial ADDED or a later MODIFIED.
-    // sequence checks that only the first and last events aren't MODIFIED.
-    pod({ resourceVersion: metadata.resourceVersion, phase, node: spec.nodeName ?? "" });
+    expectPod({ resourceVersion: metadata.resourceVersion, phase, node: spec.nodeName ?? "" });
 }
-pod({ type: "DELETED", phase: "Succeeded" });
+expectPod({ type: "DELETED", phase: "Succeeded" });
 assert.deepEqual(snapshot("deleted").items, []);
