@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+platform=${1:?expected platform binary}
+web_dir=${2:?expected web directory}
 tmp=$(mktemp -d)
 log="$tmp/platform.log"
 pid=
@@ -18,7 +20,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 
-.local/bin/platform --addr 127.0.0.1:0 --db "$tmp/platform.db" --web-dir web/dist >"$log" 2>&1 &
+# Create the log before the parent starts polling it.
+: >"$log"
+"$platform" --addr 127.0.0.1:0 --db "$tmp/platform.db" --web-dir "$web_dir" >>"$log" 2>&1 &
 pid=$!
 
 # Read the port assigned to this listener without probing for a free port first.
@@ -50,7 +54,7 @@ node -e '
     }
 ' <"$tmp/body"
 get / text/html
-cmp web/dist/index.html "$tmp/body"
+cmp "$web_dir/index.html" "$tmp/body"
 if ! grep -q 'id="root"' "$tmp/body"; then
     echo "Missing app root in index.html" >&2
     exit 1

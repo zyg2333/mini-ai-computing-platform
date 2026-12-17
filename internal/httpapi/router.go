@@ -28,7 +28,7 @@ func NewHandler(store Store, version string, logger *slog.Logger, web fs.FS) htt
 		io.WriteString(w, `{"status":"ok"}`)
 	})
 	if web != nil {
-		nonAPI.Handle("GET /", http.FileServerFS(web))
+		nonAPI.Handle("GET /", staticFiles(web))
 	}
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/system", func(w http.ResponseWriter, r *http.Request) {

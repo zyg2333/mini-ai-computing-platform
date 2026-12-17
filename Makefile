@@ -1,6 +1,8 @@
 .PHONY: help deps dev-api dev-web build run gen fmt lint test check smoke db-reset clean
 
 GO_FMT_DIRS := ./cmd ./internal
+PLATFORM_BIN := .local/bin/platform
+WEB_DIST := web/dist
 
 help: ## 列出可用命令
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  make %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -9,8 +11,8 @@ deps: ## 按锁文件安装前端依赖
 	npm --prefix web ci
 
 dev-api: ## 启动后端 API
-	go build -o .local/bin/platform ./cmd/platform
-	.local/bin/platform
+	go build -o $(PLATFORM_BIN) ./cmd/platform
+	$(PLATFORM_BIN)
 
 dev-web: ## 启动 Vite 开发服务器
 	npm --prefix web run dev
@@ -18,10 +20,10 @@ dev-web: ## 启动 Vite 开发服务器
 build: ## 构建前端并将 Git 版本写入平台二进制
 	npm --prefix web run build
 	version=$$(git describe --tags --always --dirty) && \
-	go build -ldflags "-X main.version=$$version" -o .local/bin/platform ./cmd/platform
+	go build -ldflags "-X main.version=$$version" -o $(PLATFORM_BIN) ./cmd/platform
 
 run: build ## 在同一端口提供页面和 API
-	.local/bin/platform --web-dir web/dist
+	$(PLATFORM_BIN) --web-dir $(WEB_DIST)
 
 gen: ## 根据 OpenAPI 契约生成前端类型
 	npm --prefix web run gen
@@ -46,7 +48,7 @@ check: lint test ## 运行全部检查和测试，核对生成的前端类型
 	git diff --exit-code -- web/src/api/schema.d.ts
 
 smoke: build ## 在临时端口验证页面、API 和优雅退出
-	./scripts/smoke.sh
+	./scripts/smoke.sh $(PLATFORM_BIN) $(WEB_DIST)
 
 db-reset: ## 删除本地默认数据库和 WAL 相关文件（先停止平台）
 	rm -f .local/data/platform.db .local/data/platform.db-wal .local/data/platform.db-shm

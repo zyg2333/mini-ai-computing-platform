@@ -95,6 +95,8 @@ func TestStaticHosting(t *testing.T) {
 		{"/", 200, index},
 		{"/assets/app.css", 200, "body {}"},
 		{"/assets/missing.js", 404, "404 page not found\n"},
+		{"/assets/index.html", 404, "404 page not found\n"},
+		{"/assets/", 404, "404 page not found\n"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			res := httptest.NewRecorder()

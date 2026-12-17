@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -43,6 +44,31 @@ func TestPanicDetailsOnlyAppearInRequestLog(t *testing.T) {
 	if strings.Count(line, "\n") != 1 || !strings.Contains(line, "level=ERROR") ||
 		!strings.Contains(line, "status=500") || !strings.Contains(line, "private schema failure") {
 		t.Errorf("expected one error log with panic details, got %q", line)
+	}
+}
+
+func TestStaticFileErrorDetailsOnlyAppearInRequestLog(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := root.FS()
+	if err := root.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := openTestStore(t, store.Migrations())
+	var logs bytes.Buffer
+	handler := httpapi.NewHandler(s, "dev", slog.New(slog.NewTextHandler(&logs, nil)), web)
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/app.js", nil))
+
+	if res.Code != http.StatusInternalServerError || strings.Contains(res.Body.String(), os.ErrClosed.Error()) {
+		t.Fatalf("expected generic 500, got %d %q", res.Code, res.Body)
+	}
+	line := logs.String()
+	if strings.Count(line, "\n") != 1 || !strings.Contains(line, "level=ERROR") ||
+		!strings.Contains(line, "status=500") || !strings.Contains(line, os.ErrClosed.Error()) {
+		t.Errorf("expected one error log with filesystem details, got %q", line)
 	}
 }
 

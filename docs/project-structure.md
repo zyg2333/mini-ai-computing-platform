@@ -99,8 +99,9 @@ mini-ai-computing-platform/
 │   │       ├── 001_init.sql
 │   │       └── 002_k8s_sync.sql        [K] 如需扩表，编号接续实际迁移
 │   ├── httpapi/
-│   │   ├── router.go                   路由与可选的静态托管
+│   │   ├── router.go                   路由组装与 API 分流
 │   │   ├── middleware.go               请求日志和 panic 恢复
+│   │   ├── static.go                   同端口提供首页和静态资源
 │   │   ├── tasks.go                    任务请求与响应
 │   │   ├── cluster.go                  集群请求与响应
 │   │   ├── router_test.go              系统信息、健康检查与静态资源
