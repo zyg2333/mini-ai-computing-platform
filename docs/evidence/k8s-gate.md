@@ -153,6 +153,15 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 - 021 在首个 Job 创建后立即发送 TERM，复现了按名称登记前中断会漏清理的问题。核对 UID 后删除残留 Job，见 `021/cleanup.log`。改用本轮唯一标签后，022 在同一时点中断，脚本退出 1 且无残留。023 重做同前缀占用测试，已有 Job 仍被保留，见 `013/interrupt-022.log` 和 `013/foreign-023.log`。
 - 024 在 B 临时添加测试用 NoSchedule 污点，旧脚本在首个 Job 创建后报错。加入提交前轮询后，025 在污点存在时没有提交任何 Job，移除污点后自动继续，09:00:50 完成全部阶段并清理。见 `013/taint-025.log` 和 `025/run.log`。此检查模拟了 Ready 先于污点消退的窗口，012 实际观察到的是 NoExecute 污点。
 
+最终两轮均从提交 `a3077c13500c95aed9c0934c94d8f80dfb9b7c96` 运行。两轮的脚本和清单 SHA-256 均与该提交一致。逐阶段比对节点的 Allocated resources、Pod UID 和调度事件，结果与 018 一致，详见 `013/check-revisions.log` 和 `013/audit-final.log`。
+
+| 实际命令 | 时间 | 满载时等待、释放后在 A 运行的 Pod | 碎片场景中保持 Pending 的 Pod |
+|---|---|---|---|
+| `scripts/kind/test-scheduling.sh 026` | 09:01:53–09:02:30 | `gpu-1-pz7n6-zmvnq` | `gpu-4-524vp-nplgx` |
+| `scripts/kind/test-scheduling.sh 027` | 09:02:30–09:03:11 | `gpu-1-t4vpk-h6qfz` | `gpu-4-2hz6f-psgqk` |
+
+两轮的退出码均为 0，结束时实验命名空间内均无 Job 或 Pod。核对节点 UID 与 014 相同并再次通过 `scripts/kind/verify.sh` 后，单独执行 `scripts/kind/clean.sh`。09:03:36 仅剩原有的 `kind` 集群，默认 context 仍为 `kind-kind`，见 `013/cleanup.log`。
+
 ## 条件 3 · 确定名称与同名处理
 
 **未确认**。未运行创建与认领用例。
