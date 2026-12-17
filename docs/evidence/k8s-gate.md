@@ -8,17 +8,17 @@
 - WSL2，Linux 6.6.87.2，linux/amd64，24 核，约 15.5 GiB，cgroup v2。`fs.inotify.max_user_instances` 保持 128。
 - Docker 客户端和服务端 29.10.2，containerd 镜像存储。kind v0.33.0，节点镜像 `kindest/node:v1.37.0`，kubectl v1.37.4，Go 1.27.5，Node.js v24.14.1。
 - 在专用 kind 集群和同名命名空间 `mini-ai-gate` 上测试。仅向 Node 的 `status.capacity` 合并写入 `nvidia.com/gpu`，轮询等待 kubelet 同步 `allocatable`。没有使用真实 GPU 或设备插件。
-- 原始记录在本地 `.local/reports/k8s-gate/<运行编号>/`，不入 Git。
+- 原始记录在本地 `.local/reports/k8s-gate/<运行编号>/`，不入 Git。新实测使用未占用的至少三位数字，可用 `date +%Y%m%d%H%M%S` 按当前时间生成。复跑历史命令时替换原编号，离线核对和回放则沿用对应实测的编号。
 
 ## 条件 1 · 重建与模拟 GPU
 
-**条件 1 通过。** 实现者在 011、012 完成两轮重建，第二轮重复登记和重启工作节点后仍分别保持 4 和 2 个模拟 GPU。开发者在 101 从零复跑一轮，确认无需补手工命令，判定通过。
+**条件 1 通过。** 实现者在 `f512edd` 上完成 011、012 两轮重建，第二轮重复登记和重启后仍保持 4 和 2 个模拟 GPU。此后 `register_gpu` 从 `setup-gpu.sh` 移入 `gate.bash`。开发者在 `45b398c` 上完成 101，按工单 07 只复跑一轮。实现者随后在 `35b174c` 上[复测了两轮及重启](#清理日志和登记脚本复测)。
 
 ### 开发者复跑
 
 2026-12-17 12:30:26–12:31:35（UTC−06:00），开发者按[工单 07](../../.scratch/k8s-feasibility/issues/07-developer-rerun-cluster-setup.md) 在专用配置下执行 `scripts/kind/test-cluster.sh 101`。原始记录在 `.local/reports/k8s-gate/101/`。其中 `run.log` 记录的集群声明和脚本共 23 个文件的 SHA-256 均与提交 `45b398c4db4d300cc5e521cf0944ce9b442cf5bd` 一致。
 
-- `clean.sh` 删除旧集群的三个节点。脚本用 `kind get clusters` 确认 `mini-ai-gate` 已不存在后，于 12:30:29 开始建群。对照 029 和 101 的 `nodes-initial.json`，三个节点的 UID 均已改变。
+- `clean.sh` 删除旧集群的三个节点。101 的日志没有保存 `kind get clusters` 的输出。用 `git show 45b398c:scripts/kind/test-cluster.sh` 可核对当时的检查逻辑。查询失败或列表仍含 `mini-ai-gate` 都会终止复跑。日志显示 12:30:29 已开始建群，据此可知检查通过。对照 029 和 101 的 `nodes-initial.json`，三个节点的 UID 均已改变。
 - 首次导入 BusyBox 时缺少镜像内容，脚本自动[按平台重新导入](#镜像导入)。三个节点都能按指定 digest 查到镜像，实验命名空间为 Active。
 - `run.log` 中两个工作节点的 `capacity/allocatable` 从 `4/` 和 `2/` 同步为 `4/4` 和 `2/2`。只读校验输出三个 `OK`，日志末行显示 `Run 101 passed`。节点快照确认三个节点均 Ready，只有两个工作节点带平台 GPU 标签，控制面无 GPU 且带 NoSchedule 污点。
 - 开发者确认复跑完成，未补手工命令，**判定条件 1 通过**。随后单独执行下方清理命令，在终端确认看到 `Deleted nodes`。这次收尾输出不在 101 的 `run.log` 中。
@@ -27,7 +27,7 @@
 
 在 Git 仓库根目录用 Bash 执行。需要 Docker、kind、kubectl、Node.js、tar、sha256sum 和上述本地镜像。每次运行会删除并重建 `mini-ai-gate`，[建群脚本](../../scripts/kind/up.sh) 同时创建同名命名空间。以下命令只在子 Shell 中选择实验配置，不改默认配置。
 
-运行编号至少三位，须未被占用。101 已用于开发者复跑。下例用 `date +%Y%m%d%H%M%S` 按当前时间生成新编号，只跑一轮，保留集群供核对。
+开发者复跑只需执行下面一轮，保留集群供核对。
 
 ```bash
 (
@@ -41,9 +41,15 @@
 )
 ```
 
-[复测脚本](../../scripts/kind/test-cluster.sh) 在每次清理后确认集群已不存在，再在专用配置中设置建群所需的 context 名。复核完整条件 1 时，再执行一次上面的命令块，将脚本调用改为 `scripts/kind/test-cluster.sh "$(date +%Y%m%d%H%M%S)" --restart`。第二轮会在校验后重复登记并校验，核对两个容器的 kind 集群标签后重启它们，最后等待新心跳并再次校验。
+[复测脚本](../../scripts/kind/test-cluster.sh) 每轮先清理集群，在 `run.log` 中记录 `kind get clusters` 的结果，确认 `mini-ai-gate` 不存在后再建群。
 
-核对完成且无需继续使用集群时，在仓库根目录执行以下命令。它只为本次清理选择专用配置，删除实验集群及其 context，保留本地报告。
+复核完整条件 1 时，第一轮通过后接着执行下面的第二轮。它会再次从零建群，重复登记并校验，核对两个工作节点容器的集群标签后重启它们，最后等到新心跳再校验。
+
+```bash
+KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-cluster.sh "$(date +%Y%m%d%H%M%S)" --restart
+```
+
+核对完成且无需继续使用集群时，在仓库根目录执行以下命令。清理要求专用配置的当前 context 为 `kind-mini-ai-gate`。删除集群时 kind 会移除该 context，保留本地报告。此后再次清理会被脚本拒绝。
 
 ```bash
 KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/clean.sh
@@ -55,7 +61,7 @@ KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/clean.sh
 
 本机的 `busybox:latest` 匹配 `busybox@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5`。运行 002 调试时，`kind load docker-image busybox:latest --name mini-ai-gate` 尝试导入所有架构，报 `ctr: content digest sha256:f889ba6e…: not found`。单独按平台导出后，节点上只有 amd64 清单的 digest，按原索引 digest 查询失败。
 
-[建群脚本](../../scripts/kind/up.sh) 在两轮验收中都自动执行了同一回退步骤。用 `docker image save --platform linux/amd64` 导出本机平台的内容，从本地原镜像补回索引，逐节点用 `ctr -n k8s.io images import --local --platform linux/amd64 --base-name docker.io/library/busybox --digests -` 导入。三个节点内的 `crictl inspecti` 均能按完整的 `docker.io/library/busybox@sha256:850f8d5d…` 引用查询成功。没有手工补装或从网络拉取镜像。
+[建群脚本](../../scripts/kind/up.sh) 在首次验收 004、005 和开发者复跑 101 中均自动执行了同一回退步骤。用 `docker image save --platform linux/amd64` 导出本机平台的内容，从本地原镜像补回索引，逐节点用 `ctr -n k8s.io images import --local --platform linux/amd64 --base-name docker.io/library/busybox --digests -` 导入。三个节点内的 `crictl inspecti` 均能按完整的 `docker.io/library/busybox@sha256:850f8d5d…` 引用查询成功。没有手工补装或从网络拉取镜像。
 
 ### 首次验收记录
 
@@ -109,19 +115,37 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 
 012 的两个容器分别在 14:42:50.370 和 14:42:52.007 UTC 启动，通过校验时的 Ready 心跳为 14:43:03 和 14:42:54 UTC，GPU 为 4/4 和 2/2。首个工作节点恢复 Ready 时仍有临时 NoExecute 污点，随后只读复查时已消退。08:43:44 清理完成，默认 context 仍为 `kind-kind`，实验配置的当前 context 为空，见 `012/final-check.log` 和 `012/cleanup.log`。
 
+### 清理日志和登记脚本复测
+
+实现者用 `35b174cd761a55f2d85a93416150e5f01df47912` 复测。与 101 使用的 `45b398c` 相比，实验脚本只在 `test-cluster.sh` 增加了清理后查询命令和结果的输出。两份 `run.log` 中的 23 个文件摘要均与复测提交一致。两轮建群前的 `kind get clusters` 均只列出原有的 `kind`，两份 `nodes-initial.json` 中三个节点的 UID 均已改变。
+
+| 实际命令 | 时间（UTC−06:00） | 结果 |
+|---|---|---|
+| `timeout --kill-after=5s 135s scripts/kind/test-cluster.sh 20261217124756` | 12:47:56–12:49:03 | 从零重建通过，工作节点为 4/4 和 2/2 |
+| `timeout --kill-after=5s 150s scripts/kind/test-cluster.sh 20261217124903 --restart` | 12:49:03–12:50:29 | 重建通过，重复登记均返回 `patched (no change)`。容器重启后两个工作节点分别在 18:50:25 和 18:50:26 UTC 上报新心跳，仍为 4/4 和 2/2 |
+
+第二轮的 `nodes-before-restart.json` 和 `nodes-after-restart.json` 中节点 UID 一致。12:50:32 清理完成，`20261217124903/cleanup.log` 记录了 `Deleted nodes` 和清理后仅剩的 `kind`。
+
+以下离线检查针对本机原有的 `kind` 集群，验证日志确实保存了查询结果。两轮新记录均输出 `kind` 并退出 0。改用 `run=101` 时退出 1，可复现旧日志缺少列表的问题。
+
+```bash
+run=20261217124903
+sed -n '/] kind get clusters$/,/^\[/p' ".local/reports/k8s-gate/$run/run.log" | grep -Fx kind
+```
+
 ## 条件 2 · 扩展资源参与调度
 
 **实现者实测通过，待开发者判定。** [工单 08](../../.scratch/k8s-feasibility/issues/08-evidence-summary-and-handoff.md) 跟踪判定结果。集群按单节点可用 GPU 数筛选节点，不保证 Best Fit。
 
 ### 命令与复跑
 
-2026-12-17 用 `scripts/kind/test-cluster.sh 029` 重建并校验专用集群（09:15:05–09:16:12）。后续实验复用了该集群，运行 101 时已将其删除。若集群不存在，先按条件 1 的[从零复跑](#从零复跑)步骤执行一轮，保留集群。在仓库根目录选择专用配置，运行编号换成未占用的至少三位数字。
+2026-12-17 用 `scripts/kind/test-cluster.sh 029` 重建并校验专用集群（09:15:05–09:16:12）。后续实验复用了该集群，运行 101 时已将其删除。若集群不存在，先按条件 1 的[从零复跑](#从零复跑)步骤执行一轮，保留集群。然后在仓库根目录执行下面的命令。
 
 ```bash
 (
     set -euo pipefail
     export KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig"
-    scripts/kind/test-scheduling.sh 103
+    scripts/kind/test-scheduling.sh "$(date +%Y%m%d%H%M%S)"
 )
 ```
 
@@ -217,7 +241,7 @@ KUBECONFIG=/dev/null go test -count=1 -v -run 'Test(CreateOrClaim|ReleaseHold)' 
 
 **实现者实测通过，待开发者判定。** 复用 029 集群。运行 037（09:34:11–09:34:45）和评审修复后的 042（09:41:53–09:42:33）各收到 22 条通知。节点登记和可分配量先后改变，短 Job 完成后前台级联删除，同一 Pod 的 Pending、Running、Succeeded 和删除通知齐全。
 
-前置条件为条件 1 通过且 informer 在运行。实验时实现者已在 011、012 完成条件 1 实测，开发者随后在[运行 101](#开发者复跑) 复跑并判定通过。每轮先核验节点，再等三个 informer 同步完成。[工单 08](../../.scratch/k8s-feasibility/issues/08-evidence-summary-and-handoff.md)跟踪条件 4 的开发者判定。
+前置条件为条件 1 通过且 informer 在运行。实验时实现者已在 011、012 完成条件 1 实测。每轮先核验节点，再等三个 informer 同步完成。[工单 08](../../.scratch/k8s-feasibility/issues/08-evidence-summary-and-handoff.md)跟踪条件 4 的开发者判定。
 
 ### 命令与复跑
 

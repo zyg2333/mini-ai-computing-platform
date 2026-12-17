@@ -283,7 +283,7 @@ Status: ready-for-agent
 - **已有集群**：本机已有一个名为 `kind` 的单节点集群，没有平台标签和 GPU 登记，与本实验无关，不得复用或删除。
 - **已知风险**：`fs.inotify.max_user_instances` 为 128，kind 文档建议多节点集群设为 512。暂不修改；若建群出现 too many open files，记为环境问题，是否调整由开发者决定。
 - **镜像**：本机已有 `busybox:latest`（linux/amd64，构建于 2026-05-13），RepoDigest 为 `busybox@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5`，实验不需要联网拉取。这是本机唯一的 busybox 镜像。
-- **待验证：镜像装入**：Docker 使用 containerd 镜像存储（`io.containerd.snapshotter.v1`）。这种配置下，多架构镜像只拉了单一平台时，`kind load docker-image` 可能报内容 digest 找不到。建群脚本装入后，要在节点内确认镜像存在；若装入失败，改用按平台导出再导入的方式，并在证据中记录。
+- **[镜像装入已验证](../../docs/evidence/k8s-gate.md#镜像导入)**。Docker 使用 containerd 镜像存储（`io.containerd.snapshotter.v1`）。这种配置下，多架构镜像只拉了单一平台时，`kind load docker-image` 可能报内容 digest 找不到。建群脚本装入后，要在节点内确认镜像存在；若装入失败，改用按平台导出再导入的方式，并在证据中记录。
 - **Job 替换 Pod 的时机**：在 kind v1.37 上用 `kubectl explain job.spec.podReplacementPolicy` 确认，`TerminatingOrFailed` 会在 Pod 带上删除时间戳时就创建替换 Pod，`Failed` 则等旧 Pod 彻底结束。终止期实验若只删 Pod，替换 Pod 会参与竞争，干扰判断。
-- **待验证的事实**：status 子资源登记的扩展资源在节点容器重启后是否保留，由条件 1 的重启检查给出答案。
+- **[节点重启后登记保持](../../docs/evidence/k8s-gate.md#独立评审后的回归验证)**。本机实测中，两个工作节点容器重启后，kubelet 的新心跳和节点快照确认模拟 GPU 登记仍为 4 和 2。
 - 本规格中的决定来自一次需求访谈。实验期间不修改需求基线、架构文档和领域词表；路线判定后的文档同步另行处理。
