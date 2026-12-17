@@ -4,18 +4,29 @@ import type { components, paths } from "./schema";
 type ErrorBody = components["schemas"]["Error"];
 
 export class ApiError extends Error {
+  readonly kind: "api" | "connection";
   readonly code?: ErrorBody["code"];
   readonly details?: ErrorBody["details"];
 
   constructor(body?: ErrorBody, options?: ErrorOptions) {
-    super(body?.message || "无法连接到后端", options);
-    this.code = body?.code;
-    this.details = body?.details;
+    // 代理也可能返回 JSON，不能仅凭 message 把它当成 API 错误。
+    const isApiError =
+      typeof body?.code === "string" &&
+      body.code.length > 0 &&
+      typeof body.message === "string" &&
+      body.message.length > 0;
+    super(isApiError ? body.message : "无法连接到后端", options);
+    this.kind = isApiError ? "api" : "connection";
+    if (isApiError) {
+      this.code = body.code;
+      this.details = body.details;
+    }
   }
 }
 
 export function createApiClient(fetch?: ClientOptions["fetch"]) {
   const client = createClient<paths>({
+    // Node 的 Request 需要绝对 URL，用当前页面的源解析契约中的相对路径。
     baseUrl: window.location.origin,
     fetch,
   });

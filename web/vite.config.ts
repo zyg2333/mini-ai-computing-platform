@@ -9,5 +9,5 @@ export default defineConfig({
       "/healthz": "http://localhost:8080",
     },
   },
-  test: { environment: "jsdom" },
+  test: { environment: "jsdom", css: true },
 });

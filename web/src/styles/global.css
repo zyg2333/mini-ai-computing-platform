@@ -25,7 +25,7 @@ h1 {
   text-wrap: balance;
 }
 
-[role="status"] {
+.system-status {
   --accent: #5046cc;
   margin: 0;
   padding: 0.75rem 1.25rem;
@@ -38,20 +38,20 @@ h1 {
   box-shadow: 0 3px 12px #2627630a;
 }
 
-[data-state="success"] {
+.system-status[data-state="success"] {
   --accent: #047857;
 }
 
-[data-state="error"] {
+.system-status[data-state="error"] {
   --accent: #b42338;
 }
 
-[role="status"] span {
+.system-status span {
   font-weight: 600;
   color: var(--accent);
 }
 
-[role="status"] span::before {
+.system-status span::before {
   content: "";
   display: inline-block;
   width: 0.5rem;

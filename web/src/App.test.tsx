@@ -3,6 +3,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { createApiClient } from "./api/client";
 import App from "./App";
+import "./styles/global.css";
 
 afterEach(() => {
   cleanup();
@@ -17,12 +18,33 @@ function renderApp(fetch: (request: Request) => Promise<Response>) {
 }
 
 function nextPoll() {
-  return act(() => vi.advanceTimersByTimeAsync(5000));
+  return act(() => vi.advanceTimersToNextTimerAsync());
 }
 
 test("等待系统信息时显示加载中", () => {
   renderApp(() => new Promise(() => {}));
   expect(screen.getByRole("status").textContent).toContain("加载中");
+});
+
+test("同页其他状态提示不会套用系统状态的卡片和文字样式", () => {
+  renderApp(() => new Promise(() => {}));
+  render(
+    <>
+      <p role="status" data-state="success">
+        <span>操作完成</span>
+      </p>
+      <p>
+        <span>普通提示</span>
+      </p>
+    </>,
+  );
+
+  const notice = screen.getByText("操作完成");
+  const plain = screen.getByText("普通提示");
+  expect(getComputedStyle(notice.parentElement!).boxShadow).toBe(
+    getComputedStyle(plain.parentElement!).boxShadow,
+  );
+  expect(getComputedStyle(notice).color).toBe(getComputedStyle(plain).color);
 });
 
 test("从同源系统接口取得平台版本和 schema 版本后显示已连接", async () => {
@@ -48,6 +70,11 @@ test("从同源系统接口取得平台版本和 schema 版本后显示已连接
 test.each([
   ["网络不可达", () => Promise.reject(new TypeError("Failed to fetch"))],
   ["开发代理返回空错误响应", async () => new Response(null, { status: 502 })],
+  [
+    "代理错误响应只有 message、缺少 API 错误码",
+    async () =>
+      Response.json({ message: "Upstream unavailable" }, { status: 502 }),
+  ],
 ])("%s时提示无法连接到后端", async (_, fetch) => {
   renderApp(fetch);
   await screen.findByText("连接失败");
