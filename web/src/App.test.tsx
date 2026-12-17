@@ -16,6 +16,10 @@ function renderApp(fetch: (request: Request) => Promise<Response>) {
   render(<App api={createApiClient(fetch)} queryClient={queryClient} />);
 }
 
+function nextPoll() {
+  return act(() => vi.advanceTimersByTimeAsync(5000));
+}
+
 test("等待系统信息时显示加载中", () => {
   renderApp(() => new Promise(() => {}));
   expect(screen.getByRole("status").textContent).toContain("加载中");
@@ -41,16 +45,11 @@ test("从同源系统接口取得平台版本和 schema 版本后显示已连接
   expect(status).toContain("schema v7");
 });
 
-test("网络不可达时显示连接失败", async () => {
-  renderApp(async () => {
-    throw new TypeError("Failed to fetch");
-  });
-  await screen.findByText("连接失败");
-  expect(screen.getByRole("status").textContent).toContain("无法连接到后端");
-});
-
-test("开发代理返回空错误响应时仍然提示无法连接", async () => {
-  renderApp(async () => new Response(null, { status: 502 }));
+test.each([
+  ["网络不可达", () => Promise.reject(new TypeError("Failed to fetch"))],
+  ["开发代理返回空错误响应", async () => new Response(null, { status: 502 })],
+])("%s时提示无法连接到后端", async (_, fetch) => {
+  renderApp(fetch);
   await screen.findByText("连接失败");
   expect(screen.getByRole("status").textContent).toContain("无法连接到后端");
 });
@@ -81,9 +80,32 @@ test("连接中断时自动用后端错误提示替换旧版本信息", async ()
   expect(screen.getByRole("status").textContent).toContain("schema v0");
 
   available = false;
-  await act(() => vi.advanceTimersByTimeAsync(5000));
+  await nextPoll();
   await screen.findByText("连接失败");
   const status = screen.getByRole("status").textContent;
   expect(status).toContain("Internal Server Error");
   expect(status).not.toContain("schema v0");
+});
+
+test("浏览器报告离线时仍能检测本地后端断开和恢复", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let available = true;
+  renderApp(async () => {
+    if (!available) throw new TypeError("Failed to fetch");
+    return Response.json({ version: "dev", schemaVersion: 0 });
+  });
+  await screen.findByText("已连接");
+
+  window.dispatchEvent(new Event("offline"));
+  try {
+    available = false;
+    await nextPoll();
+    await screen.findByText("连接失败");
+
+    available = true;
+    await nextPoll();
+    await screen.findByText("已连接");
+  } finally {
+    window.dispatchEvent(new Event("online"));
+  }
 });

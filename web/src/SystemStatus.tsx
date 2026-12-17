@@ -5,6 +5,8 @@ function useSystem(api: ApiClient) {
   return useQuery({
     queryKey: ["system"],
     queryFn: ({ signal }) => api.getSystem(signal),
+    // 浏览器报告离线时，本机的后端仍可能可用。
+    networkMode: "always",
     refetchInterval: 5000,
     retry: false,
   });
