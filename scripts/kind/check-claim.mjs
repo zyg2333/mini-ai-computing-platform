@@ -1,6 +1,6 @@
 // Replay the gate's decisions against independent, name-filtered kubectl lists.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 const run = process.argv[2];
 const read = file => readFileSync(`${run}/${file}`, "utf8").trim();
@@ -26,6 +26,18 @@ function single(stage, round) {
     return metadata;
 }
 
+// Reports 053 and 054 predate the connection failure probe.
+if (existsSync(`${run}/network.before.json`) || existsSync(`${run}/network.log`)) {
+    assert.deepEqual(items("network.before"), []);
+    assert.deepEqual(items("network.after"), []);
+    const { reason, ...result } = decision("network");
+    assert.ok(["TransportError", "Timeout"].includes(reason), reason);
+    assert.deepEqual(result, {
+        outcome: "Unknown", statusCode: 0,
+        name: `mini-ai-t${task}-r1`, uid: "", resourceVersion: "",
+    });
+    console.log("OK network Unknown", reason);
+}
 assert.deepEqual(items("create.before"), []);
 for (const [stage, round, outcome] of [
     ["create", 1, "Created"],

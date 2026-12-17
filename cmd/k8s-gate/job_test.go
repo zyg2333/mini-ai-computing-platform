@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	batchv1 "k8s.io/api/batch/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/kubernetes/scheme"
 )
 
@@ -30,6 +32,28 @@ func TestWatchJobIdentity(t *testing.T) {
 	if job.Name != name || !id.Matches(job.Labels) || !id.Matches(job.Spec.Template.Labels) {
 		t.Fatalf("expected %s with labels %v on Job and Pod, got %s %v %v",
 			name, id.Labels(), job.Name, job.Labels, job.Spec.Template.Labels)
+	}
+
+	// Both experiments depend on the same preloaded image and GPU nodes.
+	// Their commands and durations may legitimately differ.
+	jobs := fake.NewSimpleClientset().BatchV1().Jobs(namespace)
+	if _, err := CreateOrClaim(t.Context(), jobs, id); err != nil {
+		t.Fatal(err)
+	}
+	created, err := jobs.Get(t.Context(), name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, want := created.Spec.Template.Spec, job.Spec.Template.Spec
+	if !maps.Equal(got.NodeSelector, want.NodeSelector) {
+		t.Errorf("claim node selector %v differs from watch %v", got.NodeSelector, want.NodeSelector)
+	}
+	if len(got.Containers) != 1 || len(want.Containers) != 1 {
+		t.Fatal("expected one container in each short Job")
+	}
+	a, b := got.Containers[0], want.Containers[0]
+	if a.Image != b.Image || a.ImagePullPolicy != b.ImagePullPolicy {
+		t.Errorf("claim image %s (%s) differs from watch %s (%s)", a.Image, a.ImagePullPolicy, b.Image, b.ImagePullPolicy)
 	}
 }
 

@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
+	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -13,6 +17,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
+	restfake "k8s.io/client-go/rest/fake"
 	ktesting "k8s.io/client-go/testing"
 )
 
@@ -32,6 +38,15 @@ func TestCreateOrClaim(t *testing.T) {
 	deleting := existing.DeepCopy()
 	deleting.DeletionTimestamp = new(metav1.Now())
 	deleting.Finalizers = []string{"mini-ai-platform.io/gate-hold"}
+	foreignDeleting := deleting.DeepCopy()
+	foreignDeleting.Labels[managedByLabel] = "someone-else"
+	duplicate := RequestStatus{StatusCode: 409, Reason: "AlreadyExists"}
+	observed := func(outcome ClaimOutcome) ClaimResult {
+		return ClaimResult{Outcome: outcome, Name: name, RequestStatus: duplicate, UID: "old", ResourceVersion: "75"}
+	}
+	failed := func(reason string) ClaimResult {
+		return ClaimResult{Outcome: "Unknown", Name: name, RequestStatus: RequestStatus{Reason: reason}}
+	}
 	cases := []struct {
 		description string
 		existing    *batchv1.Job
@@ -40,18 +55,28 @@ func TestCreateOrClaim(t *testing.T) {
 		want        ClaimResult
 	}{
 		// A fake client has no HTTP response. Only injected API errors carry a code.
-		{"absent", nil, nil, nil, ClaimResult{"Created", 0, "Created", name, "new", "101"}},
-		{"lost response", existing, alreadyExists, nil, ClaimResult{"Claimed", 409, "AlreadyExists", name, "old", "75"}},
-		{"different round", foreign, alreadyExists, nil, ClaimResult{"Conflict", 409, "AlreadyExists", name, "old", "75"}},
-		{"missing task ID", missing, alreadyExists, nil, ClaimResult{"Conflict", 409, "AlreadyExists", name, "old", "75"}},
-		{"different manager", unmanaged, alreadyExists, nil, ClaimResult{"Conflict", 409, "AlreadyExists", name, "old", "75"}},
-		{"deleting", deleting, alreadyExists, nil, ClaimResult{"Terminating", 409, "AlreadyExists", name, "old", "75"}},
-		{"network error", existing, io.ErrUnexpectedEOF, nil, ClaimResult{"Unknown", 0, "TransportError", name, "", ""}},
-		{"transient network error", nil, io.ErrUnexpectedEOF, nil, ClaimResult{"Unknown", 0, "TransportError", name, "", ""}},
-		{"timeout", nil, context.DeadlineExceeded, nil, ClaimResult{"Unknown", 0, "Timeout", name, "", ""}},
-		{"other 409", existing, apierrors.NewConflict(batchv1.Resource("jobs"), name, nil), nil, ClaimResult{"Unknown", 409, "Conflict", name, "", ""}},
-		{"gone before read", nil, alreadyExists, nil, ClaimResult{"Unknown", 404, "NotFound", name, "", ""}},
-		{"read failed", existing, alreadyExists, io.ErrUnexpectedEOF, ClaimResult{"Unknown", 0, "TransportError", name, "", ""}},
+		{"absent", nil, nil, nil, ClaimResult{
+			Outcome: "Created", Name: name, RequestStatus: RequestStatus{Reason: "Created"}, UID: "new", ResourceVersion: "101",
+		}},
+		{"lost response", existing, alreadyExists, nil, observed("Claimed")},
+		{"different round", foreign, alreadyExists, nil, observed("Conflict")},
+		{"missing task ID", missing, alreadyExists, nil, observed("Conflict")},
+		{"different manager", unmanaged, alreadyExists, nil, observed("Conflict")},
+		{"deleting", deleting, alreadyExists, nil, observed("Terminating")},
+		{"foreign deleting", foreignDeleting, alreadyExists, nil, observed("Terminating")},
+		{"network error", existing, io.ErrUnexpectedEOF, nil, failed("TransportError")},
+		{"transient network error", nil, io.ErrUnexpectedEOF, nil, failed("TransportError")},
+		{"timeout", nil, context.DeadlineExceeded, nil, failed("Timeout")},
+		{"canceled", nil, context.Canceled, nil, failed("Canceled")},
+		{"other 409", existing, apierrors.NewConflict(batchv1.Resource("jobs"), name, nil), nil, ClaimResult{
+			Outcome: "Unknown", Name: name, RequestStatus: RequestStatus{StatusCode: 409, Reason: "Conflict"},
+		}},
+		{"gone before read", nil, alreadyExists, nil, ClaimResult{
+			Outcome: "Unknown", Name: name, RequestStatus: duplicate, ReadError: &RequestStatus{StatusCode: 404, Reason: "NotFound"},
+		}},
+		{"read failed", existing, alreadyExists, io.ErrUnexpectedEOF, ClaimResult{
+			Outcome: "Unknown", Name: name, RequestStatus: duplicate, ReadError: &RequestStatus{Reason: "TransportError"},
+		}},
 	}
 	covered := make(map[ClaimOutcome]bool)
 	for _, tc := range cases {
@@ -84,8 +109,12 @@ func TestCreateOrClaim(t *testing.T) {
 			}
 			jobs := client.BatchV1().Jobs(namespace)
 			got, err := CreateOrClaim(t.Context(), jobs, id)
-			t.Logf("%+v, err=%v", got, err)
-			if (err != nil) != (tc.want.Outcome == "Unknown") || got != tc.want {
+			log, errLog := json.Marshal(got)
+			if errLog != nil {
+				t.Fatal(errLog)
+			}
+			t.Logf("%s, err=%v", log, err)
+			if (err != nil) != (tc.want.Outcome == claimUnknown) || !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("got %+v, %v, want %+v", got, err, tc.want)
 			}
 			list, err := jobs.List(t.Context(), metav1.ListOptions{})
@@ -108,10 +137,72 @@ func TestCreateOrClaim(t *testing.T) {
 			}
 		})
 	}
-	for _, outcome := range []ClaimOutcome{"Created", "Claimed", "Conflict", "Terminating", "Unknown"} {
+	for _, outcome := range []ClaimOutcome{jobCreated, jobClaimed, claimConflict, jobTerminating, claimUnknown} {
 		if !covered[outcome] {
 			t.Errorf("missing case for %s", outcome)
 		}
+	}
+}
+
+// Exercise the command's JSON via client-go and an in-memory HTTP transport.
+func TestCreateOrClaimHTTP(t *testing.T) {
+	const job = `{"kind":"Job","apiVersion":"batch/v1","metadata":{"name":"mini-ai-t42-r7","uid":"old","resourceVersion":"75"}}`
+	const exists = `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"AlreadyExists","code":409}`
+	const missing = `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404,"message":"Job disappeared"}`
+	const forbidden = `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403,"message":"Create forbidden"}`
+	for _, tc := range []struct {
+		name    string
+		post    int
+		body    string
+		get     int
+		outcome string
+		reason  string
+	}{
+		{"created", 201, job, 0, "Created", "Created"},
+		{"forbidden", 403, forbidden, 0, "Unknown", "Forbidden"},
+		{"truncated response", 201, job[:20], 0, "Unknown", "ResponseError"},
+		{"foreign", 409, exists, 200, "Conflict", "AlreadyExists"},
+		{"gone", 409, exists, 404, "Unknown", "AlreadyExists"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posts := 0
+			httpClient := restfake.CreateHTTPClient(func(req *http.Request) (*http.Response, error) {
+				code, body := tc.post, tc.body
+				switch req.Method {
+				case http.MethodPost:
+					posts++
+				case http.MethodGet:
+					if tc.get == 0 {
+						t.Fatal("unexpected lookup without AlreadyExists")
+					}
+					code, body = tc.get, job
+					if code == 404 {
+						body = missing
+					}
+				default:
+					t.Fatalf("unexpected write to %s: %s", req.URL.Path, req.Method)
+				}
+				return &http.Response{
+					StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}},
+					Body: io.NopCloser(strings.NewReader(body)),
+				}, nil
+			})
+			cfg := &rest.Config{Host: "https://gate.test", Transport: httpClient.Transport}
+			var out bytes.Buffer
+			err := RunClaim(t.Context(), cfg, JobIdentity{TaskID: "42", Round: 7}, &out)
+			t.Logf("%s%v", out.String(), err)
+			var got ClaimResult
+			if decodeErr := json.Unmarshal(out.Bytes(), &got); decodeErr != nil {
+				t.Fatal(decodeErr)
+			}
+			if posts != 1 || (err == nil) != (tc.outcome == "Created") || string(got.Outcome) != tc.outcome ||
+				got.StatusCode != int32(tc.post) || got.Reason != tc.reason {
+				t.Fatalf("unexpected claim response after %d POSTs: %s", posts, out.String())
+			}
+			if tc.get == 404 && (got.ReadError == nil || got.ReadError.StatusCode != 404 || got.ReadError.Reason != "NotFound") {
+				t.Fatal("missing read failure")
+			}
+		})
 	}
 }
 

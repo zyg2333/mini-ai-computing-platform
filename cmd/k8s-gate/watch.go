@@ -62,7 +62,7 @@ func WatchResources(parent context.Context, client kubernetes.Interface, out io.
 		resource, namespace, selector string
 		object                        runtime.Object
 	}{
-		{core, "nodes", "", "mini-ai-platform.io/gpu-node=true", &corev1.Node{}},
+		{core, "nodes", "", gpuNodeLabel + "=true", &corev1.Node{}},
 		{client.BatchV1().RESTClient(), "jobs", namespace, managedSelector, &batchv1.Job{}},
 		{core, "pods", namespace, managedSelector, &corev1.Pod{}},
 	} {

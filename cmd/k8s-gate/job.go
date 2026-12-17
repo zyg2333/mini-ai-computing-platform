@@ -11,6 +11,7 @@ const (
 	managedSelector = managedByLabel + "=" + managedByValue
 	taskIDLabel     = "mini-ai-platform.io/task-id"
 	roundLabel      = "mini-ai-platform.io/round"
+	gpuNodeLabel    = "mini-ai-platform.io/gpu-node"
 )
 
 // JobIdentity identifies one execution of a task in the gate experiments.

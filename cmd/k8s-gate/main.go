@@ -4,16 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
-	"sync/atomic"
 	"syscall"
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	batchclient "k8s.io/client-go/kubernetes/typed/batch/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -46,17 +47,11 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	var postCode atomic.Int32
-	if claim {
-		config.Wrap(func(next http.RoundTripper) http.RoundTripper {
-			return createTransport{next, &postCode}
-		})
-	}
-	client, err := kubernetes.NewForConfig(config)
-	if err != nil {
-		return err
-	}
 	if watch {
+		client, err := kubernetes.NewForConfig(config)
+		if err != nil {
+			return err
+		}
 		return WatchResources(ctx, client, os.Stdout)
 	}
 
@@ -67,42 +62,39 @@ func run(ctx context.Context, args []string) error {
 	id := JobIdentity{TaskID: args[1], Round: round}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	jobs := client.BatchV1().Jobs(namespace)
 	if release {
-		return ReleaseHold(ctx, jobs, id, types.UID(args[3]))
+		client, err := batchclient.NewForConfig(config)
+		if err != nil {
+			return err
+		}
+		return ReleaseHold(ctx, client.Jobs(namespace), id, types.UID(args[3]))
 	}
-	result, err := CreateOrClaim(ctx, jobs, id)
+	return RunClaim(ctx, config, id, os.Stdout)
+}
+
+func RunClaim(ctx context.Context, config *rest.Config, id JobIdentity, out io.Writer) error {
+	config = rest.CopyConfig(config)
+	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
+		return statusTransport{next}
+	})
+	client, err := batchclient.NewForConfig(config)
+	if err != nil {
+		return err
+	}
+	result, err := CreateOrClaim(ctx, client.Jobs(namespace), id)
 	if result.Outcome == "" {
 		return err
 	}
-	if err == nil {
-		result.StatusCode = postCode.Load()
-	}
-	if writeErr := json.NewEncoder(os.Stdout).Encode(result); writeErr != nil {
+	if writeErr := json.NewEncoder(out).Encode(result); writeErr != nil {
 		return writeErr
 	}
 	if err != nil {
 		return err
 	}
-	if result.Outcome != created && result.Outcome != claimed {
+	if result.Outcome != jobCreated && result.Outcome != jobClaimed {
 		return fmt.Errorf("cannot claim %s: %s", result.Name, result.Outcome)
 	}
 	return nil
-}
-
-// The typed client returns a Job without the HTTP status. Record the actual
-// POST response for this claim, independently of a subsequent GET.
-type createTransport struct {
-	http.RoundTripper
-	code *atomic.Int32
-}
-
-func (t createTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.RoundTripper.RoundTrip(req)
-	if req.Method == http.MethodPost && resp != nil {
-		t.code.Store(int32(resp.StatusCode))
-	}
-	return resp, err
 }
 
 func gateConfig() (*rest.Config, error) {

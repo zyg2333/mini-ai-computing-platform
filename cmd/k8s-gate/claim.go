@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"slices"
+	"sync/atomic"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -19,20 +21,25 @@ import (
 type ClaimOutcome string
 
 const (
-	created     ClaimOutcome = "Created"
-	claimed     ClaimOutcome = "Claimed"
-	conflict    ClaimOutcome = "Conflict"
-	terminating ClaimOutcome = "Terminating"
-	unknown     ClaimOutcome = "Unknown"
+	jobCreated     ClaimOutcome = "Created"
+	jobClaimed     ClaimOutcome = "Claimed"
+	claimConflict  ClaimOutcome = "Conflict"
+	jobTerminating ClaimOutcome = "Terminating"
+	claimUnknown   ClaimOutcome = "Unknown"
 )
 
+type RequestStatus struct {
+	StatusCode int32  `json:"statusCode"`
+	Reason     string `json:"reason"`
+}
+
 type ClaimResult struct {
-	Outcome         ClaimOutcome `json:"outcome"`
-	StatusCode      int32        `json:"statusCode"`
-	Reason          string       `json:"reason"`
-	Name            string       `json:"name"`
-	UID             types.UID    `json:"uid"`
-	ResourceVersion string       `json:"resourceVersion"`
+	Outcome         ClaimOutcome   `json:"outcome"`
+	RequestStatus                  // Always describes the create attempt.
+	ReadError       *RequestStatus `json:"readError,omitempty"`
+	Name            string         `json:"name"`
+	UID             types.UID      `json:"uid"`
+	ResourceVersion string         `json:"resourceVersion"`
 }
 
 // CreateOrClaim makes a single create attempt. Only AlreadyExists permits
@@ -42,43 +49,76 @@ func CreateOrClaim(ctx context.Context, jobs batchclient.JobInterface, id JobIde
 	if err != nil {
 		return ClaimResult{}, err
 	}
-	job, err := jobs.Create(ctx, shortJob(name, id), metav1.CreateOptions{})
+	var postCode atomic.Int32
+	postCtx := context.WithValue(ctx, statusKey{}, &postCode)
+	job, err := jobs.Create(postCtx, shortJob(name, id), metav1.CreateOptions{})
+	result := ClaimResult{Outcome: claimUnknown, Name: name, RequestStatus: requestStatus(ctx, postCode.Load(), err)}
 	if err == nil {
-		return ClaimResult{
-			Outcome: created, Reason: "Created", Name: name,
-			UID: job.UID, ResourceVersion: job.ResourceVersion,
-		}, nil
+		result.Outcome = jobCreated
+		result.UID, result.ResourceVersion = job.UID, job.ResourceVersion
+		return result, nil
 	}
-	result := claimError(name, err)
 	if !apierrors.IsAlreadyExists(err) {
 		return result, err
 	}
-	job, err = jobs.Get(ctx, name, metav1.GetOptions{})
+	var getCode atomic.Int32
+	getCtx := context.WithValue(ctx, statusKey{}, &getCode)
+	job, err = jobs.Get(getCtx, name, metav1.GetOptions{})
 	if err != nil {
-		return claimError(name, err), fmt.Errorf("read %s after AlreadyExists: %w", name, err)
+		result.ReadError = new(requestStatus(ctx, getCode.Load(), err))
+		return result, fmt.Errorf("read %s after AlreadyExists: %w", name, err)
 	}
 	result.UID, result.ResourceVersion = job.UID, job.ResourceVersion
 	switch {
 	case job.DeletionTimestamp != nil:
-		result.Outcome = terminating
+		result.Outcome = jobTerminating
 	case !id.Matches(job.Labels):
-		result.Outcome = conflict
+		result.Outcome = claimConflict
 	default:
-		result.Outcome = claimed
+		result.Outcome = jobClaimed
 	}
 	return result, nil
 }
 
-func claimError(name string, err error) ClaimResult {
-	result := ClaimResult{Outcome: unknown, Name: name, Reason: "TransportError"}
+// The typed client drops the HTTP code. Keep each response scoped to its
+// own request, including when decoding the body fails.
+type statusKey struct{}
+type statusTransport struct{ http.RoundTripper }
+
+func (t statusTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.RoundTripper.RoundTrip(req)
+	if code, ok := req.Context().Value(statusKey{}).(*atomic.Int32); ok {
+		if resp == nil {
+			code.Store(0)
+		} else {
+			code.Store(int32(resp.StatusCode))
+		}
+	}
+	return resp, err
+}
+
+func requestStatus(ctx context.Context, code int32, err error) RequestStatus {
+	if err == nil {
+		return RequestStatus{StatusCode: code, Reason: "Created"}
+	}
 	var status apierrors.APIStatus
 	if errors.As(err, &status) {
-		result.StatusCode = status.Status().Code
-		result.Reason = string(status.Status().Reason)
-	} else if e, ok := errors.AsType[net.Error](err); ok && e.Timeout() {
-		result.Reason = "Timeout"
+		s := status.Status()
+		if code == 0 {
+			code = s.Code // A fake client has no HTTP response.
+		}
+		return RequestStatus{StatusCode: code, Reason: string(s.Reason)}
 	}
-	return result
+	if errors.Is(err, context.Canceled) || (ctx.Err() == context.Canceled && errors.Is(err, context.Cause(ctx))) {
+		return RequestStatus{StatusCode: code, Reason: "Canceled"}
+	}
+	if e, ok := errors.AsType[net.Error](err); ok && e.Timeout() {
+		return RequestStatus{StatusCode: code, Reason: "Timeout"}
+	}
+	if code != 0 {
+		return RequestStatus{StatusCode: code, Reason: "ResponseError"}
+	}
+	return RequestStatus{Reason: "TransportError"}
 }
 
 // ReleaseHold is a separate fixture cleanup step. A normal claim never writes
@@ -115,7 +155,7 @@ func shortJob(name string, id JobIdentity) *batchv1.Job {
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: id.Labels()},
 				Spec: corev1.PodSpec{
-					NodeSelector:  map[string]string{"mini-ai-platform.io/gpu-node": "true"},
+					NodeSelector:  map[string]string{gpuNodeLabel: "true"},
 					RestartPolicy: corev1.RestartPolicyNever,
 					Containers: []corev1.Container{{
 						Name:            "short",

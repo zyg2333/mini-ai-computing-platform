@@ -65,7 +65,7 @@ probe() {
     local stage=$1 round=$2 expected_exit=$3 result=0
     snapshot "$round" "$stage.before"
     echo "[$(date -Is)] $stage: claim $task $round"
-    "$gate" claim "$task" "$round" > "$run/$stage.log" || result=$?
+    KUBECONFIG="${4:-$KUBECONFIG}" "$gate" claim "$task" "$round" > "$run/$stage.log" || result=$?
     cat "$run/$stage.log"
     snapshot "$round" "$stage.after"
     [[ $result == "$expected_exit" ]]
@@ -83,6 +83,10 @@ fixture() {
 
 trap 'cleanup >&2' EXIT
 trap 'exit 1' INT TERM
+# Fail only the gate's connection. Both snapshots still use the live API.
+cp "$KUBECONFIG" "$gate_tmp/offline"
+kubectl --kubeconfig "$gate_tmp/offline" config set-cluster "$context" --proxy-url=http://127.0.0.1:0
+probe network 1 1 "$gate_tmp/offline"
 probe create 1 0
 # Leave the first Job in place and retry without passing its UID to the gate.
 probe retry 1 0
