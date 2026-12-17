@@ -2,7 +2,7 @@
 
 ## 条件 1–5 实测汇总
 
-[工单 08](../../.scratch/k8s-feasibility/issues/08-evidence-summary-and-handoff.md) 记录条件 2–5 的开发者判定与复核，2026-12-17 已全部收到。本记录不作 K/S 路线判定。
+[工单 08](../../.scratch/k8s-feasibility/issues/08-evidence-summary-and-handoff.md) 记录条件 2–5 的开发者判定与复核，2026-12-17 已全部收到。本记录不作 K/S 路线判定，判定结果见[系统架构](../architecture.md#6-kubernetes-边界与路线选择) §6。
 
 | 条件 | 实测结果 | 一句话依据 | 缺失的实验条件 | 开发者判定或复核意见 | 运行编号 |
 |---|---|---|---|---|---|
