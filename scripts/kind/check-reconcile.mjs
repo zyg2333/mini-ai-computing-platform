@@ -13,19 +13,34 @@ assert.deepEqual(expected, [1, 2, 3, 4].map(round => ({
     taskID, round, name: name(round), state: round === 4 ? "Succeeded" : "Running",
 })));
 
-const operations = read("operations.log").split("\n").map(line => line.split(" "));
+const operations = new Map();
 let previous = 0;
-for (const [time] of operations) {
+for (const line of read("operations.log").split("\n")) {
+    const [time, ...args] = line.split(" ");
+    const action = args.join(" ");
     // GNU date -Ins separates fractional seconds with a comma.
     const timestamp = Date.parse(time.replace(",", "."));
-    assert.ok(timestamp >= previous, time);
+    assert.ok(timestamp >= previous && !operations.has(action), line);
+    operations.set(action, timestamp);
     previous = timestamp;
 }
-assert.deepEqual(operations.map(([, ...args]) => args.join(" ")), [
+assert.deepEqual([...operations.keys()], [
     "watch ready", "watch stopped", "finish r1", "completed r1", "delete r2",
     "create r5", "keep r3", "restart", "inject failure", "restore",
 ]);
 assert.match(read("watch.err"), /watch ready/);
+const watch = read("watch.log");
+assert.ok(watch.includes(`kind=Job type=ADDED name=${name(1)} `));
+for (const line of watch.split("\n")) {
+    const time = line.match(/^time=(\S+)/)?.[1];
+    assert.ok(time && Date.parse(time) <= operations.get("watch stopped"), line);
+}
+
+// Kubernetes timestamps on these objects have only second precision.
+function during(time, start, end) {
+    const second = Date.parse(time);
+    assert.ok(second + 1000 > operations.get(start) && second <= operations.get(end), time);
+}
 
 function snapshot(stage, rounds) {
     const items = json(stage).items;
@@ -45,6 +60,8 @@ function snapshot(stage, rounds) {
         assert.equal(status.succeeded ?? 0, complete ? 1 : 0);
         assert.equal(status.failed ?? 0, 0);
         assert.equal(status.conditions?.some(c => c.type === "Complete" && c.status === "True") ?? false, complete);
+        if (round === 1 && complete) during(status.completionTime, "finish r1", "completed r1");
+        if (round === 5) during(metadata.creationTimestamp, "create r5", "restart");
         jobs.set(round, { uid: metadata.uid, resourceVersion: metadata.resourceVersion });
     }
     return jobs;
@@ -72,6 +89,7 @@ for (const stage of ["restart", "recovered"]) {
 }
 
 assert.deepEqual(json("initial").items, []);
+assert.deepEqual(json("cleanup").items, []);
 assert.ok(json("empty").listResourceVersion);
 assert.match(read("offline.err"), /Get .*\/jobs\?.*(refused|timeout|deadline exceeded)/i);
 const unknown = expected.map(({ name, state }) => ({ name, expected: state, outcome: "Unknown" }));

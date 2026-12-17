@@ -17,21 +17,33 @@ type JobLister interface {
 	List(context.Context, metav1.ListOptions) (*batchv1.JobList, error)
 }
 
-type expectedJob struct {
-	TaskID string `json:"taskID"`
-	Round  *int   `json:"round"`
-	Name   string `json:"name"`
-	State  string `json:"state"`
-}
+type JobState string
+
+const (
+	jobRunning   JobState = "Running"
+	jobSucceeded JobState = "Succeeded"
+	jobFailed    JobState = "Failed"
+	jobInactive  JobState = "Inactive"
+)
+
+type ReconcileOutcome string
+
+const (
+	jobMatch         ReconcileOutcome = "Match"
+	jobMissing       ReconcileOutcome = "Missing"
+	jobExtra         ReconcileOutcome = "Extra"
+	jobMismatch      ReconcileOutcome = "Mismatch"
+	reconcileUnknown ReconcileOutcome = "Unknown"
+)
 
 type ReconcileResult struct {
-	OwnershipMismatch bool      `json:"ownershipMismatch,omitempty"`
-	Name              string    `json:"name"`
-	Expected          string    `json:"expected,omitempty"`
-	Actual            string    `json:"actual,omitempty"`
-	Outcome           string    `json:"outcome"`
-	UID               types.UID `json:"uid,omitempty"`
-	ResourceVersion   string    `json:"resourceVersion,omitempty"`
+	Name              string           `json:"name"`
+	Expected          JobState         `json:"expected,omitempty"`
+	Actual            JobState         `json:"actual,omitempty"`
+	Outcome           ReconcileOutcome `json:"outcome"`
+	OwnershipMismatch bool             `json:"ownershipMismatch,omitempty"`
+	UID               types.UID        `json:"uid,omitempty"`
+	ResourceVersion   string           `json:"resourceVersion,omitempty"`
 }
 
 type ReconcileReport struct {
@@ -39,90 +51,111 @@ type ReconcileReport struct {
 	Results             []ReconcileResult `json:"results"`
 }
 
+type expectation struct {
+	id    JobIdentity
+	index int
+}
+
+// Reconcile takes a fresh snapshot and writes one report even on a failed LIST.
 func Reconcile(ctx context.Context, jobs JobLister, data []byte, out io.Writer) error {
-	var expected []expectedJob
-	if err := json.Unmarshal(data, &expected); err != nil {
+	var report ReconcileReport
+	byName, err := report.loadExpected(data)
+	if err != nil {
 		return err
 	}
-	if expected == nil {
-		return errors.New("expected a JSON array of Jobs")
-	}
-	report := ReconcileReport{Results: make([]ReconcileResult, len(expected))}
-	byName := make(map[string]int, len(expected))
-	for i, want := range expected {
-		if want.TaskID == "" || want.Round == nil || *want.Round < 0 {
-			return fmt.Errorf("expected Job %d requires a task ID and a non-negative round", i+1)
-		}
-		id := JobIdentity{TaskID: want.TaskID, Round: *want.Round}
-		name, err := id.Name()
-		if err != nil {
-			return err
-		}
-		if want.Name != name {
-			return fmt.Errorf("expected Job name %q, got %q", name, want.Name)
-		}
-		if want.State != "Running" && want.State != "Succeeded" && want.State != "Failed" {
-			return fmt.Errorf("invalid state %q for %s", want.State, name)
-		}
-		if _, exists := byName[name]; exists {
-			return fmt.Errorf("duplicate expected Job %s", name)
-		}
-		byName[name] = i
-		report.Results[i] = ReconcileResult{Name: want.Name, Expected: want.State, Outcome: "Unknown"}
-	}
-
 	list, err := jobs.List(ctx, metav1.ListOptions{LabelSelector: managedSelector})
 	if err == nil && list.Continue != "" {
 		err = errors.New("incomplete Job list")
 	}
 	if err == nil {
 		report.ListResourceVersion = list.ResourceVersion
-	}
-	// An empty snapshot is insufficient evidence that every Job is missing.
-	if err == nil && len(list.Items) != 0 {
-		for i := range report.Results {
-			report.Results[i].Outcome = "Missing"
-		}
-		for i := range list.Items {
-			job := &list.Items[i]
-			result := ReconcileResult{Name: job.Name, Actual: jobState(job.Status), Outcome: "Extra",
-				UID: job.UID, ResourceVersion: job.ResourceVersion}
-			index, found := byName[job.Name]
-			if !found {
-				report.Results = append(report.Results, result)
-				continue
-			}
-			want := expected[index]
-			id := JobIdentity{TaskID: want.TaskID, Round: *want.Round}
-			result.OwnershipMismatch = !id.Matches(job.Labels)
-			result.Expected = want.State
-			result.Outcome = "Mismatch"
-			if !result.OwnershipMismatch && result.Expected == result.Actual {
-				result.Outcome = "Match"
-			}
-			report.Results[index] = result
+		// An empty snapshot is insufficient evidence that every Job is missing.
+		if len(list.Items) != 0 {
+			report.compare(byName, list.Items)
 		}
 	}
-	if writeErr := json.NewEncoder(out).Encode(report); writeErr != nil {
-		return writeErr
-	}
-	return err
+	return errors.Join(err, json.NewEncoder(out).Encode(report))
 }
 
-func jobState(status batchv1.JobStatus) string {
+func (r *ReconcileReport) loadExpected(data []byte) (map[string]expectation, error) {
+	var expected []struct {
+		TaskID string   `json:"taskID"`
+		Round  *int     `json:"round"` // Zero is valid, omission isn't.
+		Name   string   `json:"name"`
+		State  JobState `json:"state"`
+	}
+	if err := json.Unmarshal(data, &expected); err != nil {
+		return nil, err
+	}
+	if expected == nil {
+		return nil, errors.New("expected a JSON array of Jobs")
+	}
+	r.Results = make([]ReconcileResult, len(expected))
+	byName := make(map[string]expectation, len(expected))
+	for i, want := range expected {
+		if want.TaskID == "" || want.Round == nil || *want.Round < 0 {
+			return nil, fmt.Errorf("expected Job %d requires a task ID and a non-negative round", i+1)
+		}
+		id := JobIdentity{TaskID: want.TaskID, Round: *want.Round}
+		name, err := id.Name()
+		if err != nil {
+			return nil, err
+		}
+		if want.Name != name {
+			return nil, fmt.Errorf("expected Job name %q, got %q", name, want.Name)
+		}
+		if want.State != jobRunning && want.State != jobSucceeded && want.State != jobFailed {
+			return nil, fmt.Errorf("invalid state %q for %s", want.State, name)
+		}
+		if _, exists := byName[name]; exists {
+			return nil, fmt.Errorf("duplicate expected Job %s", name)
+		}
+		byName[name] = expectation{id: id, index: i}
+		r.Results[i] = ReconcileResult{Name: name, Expected: want.State, Outcome: reconcileUnknown}
+	}
+	return byName, nil
+}
+
+func (r *ReconcileReport) compare(byName map[string]expectation, jobs []batchv1.Job) {
+	for i := range r.Results {
+		r.Results[i].Outcome = jobMissing
+	}
+	for i := range jobs {
+		job := &jobs[i]
+		result := ReconcileResult{
+			Name: job.Name, Actual: jobState(job.Status), UID: job.UID, ResourceVersion: job.ResourceVersion,
+		}
+		want, found := byName[job.Name]
+		if !found || !want.id.Matches(job.Labels) {
+			// A namesake with different labels leaves the expected identity missing.
+			result.Outcome = jobExtra
+			result.OwnershipMismatch = found
+			r.Results = append(r.Results, result)
+			continue
+		}
+		result.Expected = r.Results[want.index].Expected
+		result.Outcome = jobMismatch
+		if result.Expected == result.Actual {
+			result.Outcome = jobMatch
+		}
+		r.Results[want.index] = result
+	}
+}
+
+func jobState(status batchv1.JobStatus) JobState {
 	for _, condition := range status.Conditions {
 		if condition.Status != corev1.ConditionTrue {
 			continue
 		}
 		switch condition.Type {
 		case batchv1.JobComplete:
-			return "Succeeded"
+			return jobSucceeded
 		case batchv1.JobFailed:
-			return "Failed"
+			return jobFailed
 		}
 	}
 	if status.Active > 0 {
-		return "Running"
+		return jobRunning
 	}
-	return "Inactive"
+	return jobInactive
 }

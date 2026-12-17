@@ -3,7 +3,12 @@
 set -euo pipefail
 source "$(dirname "$0")/gate.bash"
 
-open_gate_report "$@"
+if [[ $# != 1 && ! ( $# == 2 && $2 == --kubectl ) ]]; then
+    echo "Usage: $0 RUN_NUMBER [--kubectl]" >&2
+    exit 1
+fi
+open_gate_report "$1"
+echo "Seed r4 with ${2:-claim}"
 template=deploy/kind/manifests/reconcile.yaml.tmpl
 sha256sum cmd/k8s-gate/*.go go.mod go.sum scripts/kind/{test-reconcile.sh,check-reconcile.mjs,gate.bash} "$template"
 scripts/kind/verify.sh
@@ -34,6 +39,11 @@ snapshot() {
     gate_kubectl get jobs -l "$manager" -o json > "$run/$1.json"
 }
 
+assert_empty() {
+    node -e 'require("node:assert/strict").deepEqual(JSON.parse(require("node:fs").readFileSync(0)).items, [])' \
+        < "$run/$1.json"
+}
+
 probe() {
     local stage=$1 result=0
     KUBECONFIG="${2:-$KUBECONFIG}" "$gate" reconcile "$run/expected.json" \
@@ -45,8 +55,7 @@ probe() {
 
 create_running() {
     local round=$1
-    sed -e "s/__TASK_ID__/$task/g" -e "s/__ROUND__/$round/g" "$template" > "$run/r$round.yaml"
-    gate_kubectl create -f "$run/r$round.yaml"
+    sed -e "s/__TASK_ID__/$task/g" -e "s/__ROUND__/$round/g" "$template" | gate_kubectl create -f -
     gate_kubectl wait --timeout=60s --for='jsonpath={.status.ready}=1' "job/$prefix$round"
 }
 
@@ -70,8 +79,10 @@ cleanup() {
         delete_job "$round" || result=1
     done
     gate_kubectl get jobs,pods -l "$selector" -o json > "$run/cleanup.json" || result=1
-    node -e 'require("node:assert/strict").deepEqual(JSON.parse(require("node:fs").readFileSync(0)).items, [])' \
-        < "$run/cleanup.json" || result=1
+    assert_empty cleanup || result=1
+    if (( result == 0 )); then
+        node scripts/kind/check-reconcile.mjs "$run" || result=1
+    fi
     rm -rf "$gate_tmp"
     echo "[$(date -Is)] Run ${run##*/} exit $result"
     exit "$result"
@@ -79,8 +90,7 @@ cleanup() {
 
 # An empty, successful list is a separate negative control before seeding.
 snapshot initial
-node -e 'require("node:assert/strict").deepEqual(JSON.parse(require("node:fs").readFileSync(0)).items, [])' \
-    < "$run/initial.json"
+assert_empty initial
 probe empty
 trap 'cleanup >&2' EXIT
 trap 'exit 1' INT TERM
@@ -95,7 +105,13 @@ until grep -qx 'watch ready' "$run/watch.err"; do
     sleep 0.1
 done
 mark watch ready
-"$gate" claim "$task" 4 | tee "$run/claim.log"
+if [[ ${2:-} == --kubectl ]]; then
+    # Independent of condition 3. Only use this run as route S evidence.
+    create_running 4
+    gate_kubectl exec "job/${prefix}4" -- touch /tmp/finish
+else
+    "$gate" claim "$task" 4 | tee "$run/claim.log"
+fi
 for round in 1 2 3; do create_running "$round"; done
 gate_kubectl wait --timeout=60s --for=condition=Complete "job/${prefix}4"
 snapshot baseline
@@ -127,4 +143,3 @@ mark restore
 probe recovered
 snapshot restored
 scripts/kind/verify.sh
-node scripts/kind/check-reconcile.mjs "$run"

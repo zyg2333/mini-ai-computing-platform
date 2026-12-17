@@ -21,6 +21,21 @@ const expectedJobs = `[
 	{"taskID":"42","round":3,"name":"mini-ai-t42-r3","state":"Running"}
 ]`
 
+func reconcileReport(t *testing.T, client *fake.Clientset, input string, wantError bool) ReconcileReport {
+	t.Helper()
+	var out bytes.Buffer
+	err := Reconcile(t.Context(), client.BatchV1().Jobs(namespace), []byte(input), &out)
+	t.Logf("%s err=%v", out.String(), err)
+	if (err != nil) != wantError {
+		t.Fatalf("got error %v, wantError %v", err, wantError)
+	}
+	var report ReconcileReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	return report
+}
+
 func TestReconcile(t *testing.T) {
 	running := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
@@ -63,7 +78,7 @@ func TestReconcile(t *testing.T) {
 			{Name: "mini-ai-t42-r3", Expected: "Running", Outcome: "Unknown"},
 		}},
 	}
-	covered := make(map[string]bool)
+	covered := make(map[ReconcileOutcome]bool)
 	for _, tc := range cases {
 		for _, row := range tc.want {
 			covered[row.Outcome] = true
@@ -75,18 +90,9 @@ func TestReconcile(t *testing.T) {
 					return true, nil, tc.listErr
 				})
 			}
-			var out bytes.Buffer
-			err := Reconcile(t.Context(), client.BatchV1().Jobs(namespace), []byte(expectedJobs), &out)
-			t.Logf("%s err=%v", out.String(), err)
-			if (err != nil) != (tc.listErr != nil) {
-				t.Fatalf("got error %v, want %v", err, tc.listErr)
-			}
-			var report ReconcileReport
-			if err := json.Unmarshal(out.Bytes(), &report); err != nil {
-				t.Fatal(err)
-			}
+			report := reconcileReport(t, client, expectedJobs, tc.listErr != nil)
 			if !slices.Equal(report.Results, tc.want) {
-				t.Fatalf("got %s, want %+v", out.String(), tc.want)
+				t.Fatalf("got %+v, want %+v", report.Results, tc.want)
 			}
 			actions := client.Actions()
 			if len(actions) != 1 || !actions[0].Matches("list", "jobs") || actions[0].GetNamespace() != namespace {
@@ -98,7 +104,7 @@ func TestReconcile(t *testing.T) {
 			}
 		})
 	}
-	for _, outcome := range []string{"Match", "Missing", "Extra", "Mismatch", "Unknown"} {
+	for _, outcome := range []ReconcileOutcome{jobMatch, jobMissing, jobExtra, jobMismatch, reconcileUnknown} {
 		if !covered[outcome] {
 			t.Errorf("missing case for %s", outcome)
 		}
@@ -120,17 +126,9 @@ func TestReconcileInconclusiveList(t *testing.T) {
 			client.PrependReactor("list", "jobs", func(ktesting.Action) (bool, runtime.Object, error) {
 				return true, tc.list, nil
 			})
-			var out bytes.Buffer
-			err := Reconcile(t.Context(), client.BatchV1().Jobs(namespace), []byte(expectedJobs), &out)
-			if (err != nil) != tc.wantError {
-				t.Errorf("got error %v, wantError %v", err, tc.wantError)
-			}
-			var report ReconcileReport
-			if err := json.Unmarshal(out.Bytes(), &report); err != nil {
-				t.Fatal(err)
-			}
+			report := reconcileReport(t, client, expectedJobs, tc.wantError)
 			if len(report.Results) != 3 || report.ListResourceVersion != tc.list.ResourceVersion {
-				t.Fatalf("unexpected report %s", out.String())
+				t.Fatalf("unexpected report %+v", report)
 			}
 			for _, row := range report.Results {
 				if row.Outcome != "Unknown" {
@@ -163,33 +161,41 @@ func TestReconcileRejectsInvalidExpectations(t *testing.T) {
 
 func TestReconcileJobState(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		status     batchv1.JobStatus
-		roundLabel string
-		actual     string
-		outcome    string
+		name    string
+		status  batchv1.JobStatus
+		actual  JobState
+		outcome ReconcileOutcome
 	}{
-		{"retrying", batchv1.JobStatus{Active: 1, Failed: 1}, "0", "Running", "Match"},
-		{"inactive", batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionFalse}}}, "0", "Inactive", "Mismatch"},
-		{"different owner", batchv1.JobStatus{Active: 1}, "1", "Running", "Mismatch"},
+		{"retrying", batchv1.JobStatus{Active: 1, Failed: 1}, "Running", "Match"},
+		{"inactive", batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionFalse}}}, "Inactive", "Mismatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			labels := JobIdentity{TaskID: "42", Round: 0}.Labels()
-			labels[roundLabel] = tc.roundLabel
 			job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "mini-ai-t42-r0", Namespace: namespace, Labels: labels}, Status: tc.status}
-			jobs := fake.NewSimpleClientset(job).BatchV1().Jobs(namespace)
-			input := []byte(`[{"taskID":"42","round":0,"name":"mini-ai-t42-r0","state":"Running"}]`)
-			var out bytes.Buffer
-			if err := Reconcile(t.Context(), jobs, input, &out); err != nil {
-				t.Fatal(err)
-			}
-			var report ReconcileReport
-			if err := json.Unmarshal(out.Bytes(), &report); err != nil {
-				t.Fatal(err)
-			}
-			if len(report.Results) != 1 || report.Results[0].Outcome != tc.outcome || report.Results[0].Actual != tc.actual || report.Results[0].OwnershipMismatch != (tc.roundLabel != "0") {
-				t.Fatalf("got %s, want %s %s", out.String(), tc.actual, tc.outcome)
+			const input = `[{"taskID":"42","round":0,"name":"mini-ai-t42-r0","state":"Running"}]`
+			report := reconcileReport(t, fake.NewSimpleClientset(job), input, false)
+			if len(report.Results) != 1 || report.Results[0].Outcome != tc.outcome || report.Results[0].Actual != tc.actual {
+				t.Fatalf("got %+v, want %s %s", report.Results, tc.actual, tc.outcome)
 			}
 		})
+	}
+}
+
+func TestReconcileDifferentOwner(t *testing.T) {
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "mini-ai-t42-r1", Namespace: namespace, UID: "other",
+			Labels: JobIdentity{TaskID: "42", Round: 2}.Labels(),
+		},
+		Status: batchv1.JobStatus{Active: 1},
+	}
+	const input = `[{"taskID":"42","round":1,"name":"mini-ai-t42-r1","state":"Running"}]`
+	report := reconcileReport(t, fake.NewSimpleClientset(job), input, false)
+	want := []ReconcileResult{
+		{Name: job.Name, Expected: "Running", Outcome: "Missing"},
+		{Name: job.Name, Actual: "Running", Outcome: "Extra", OwnershipMismatch: true, UID: "other"},
+	}
+	if !slices.Equal(report.Results, want) {
+		t.Fatalf("different identity with same state: got %+v, want %+v", report.Results, want)
 	}
 }
