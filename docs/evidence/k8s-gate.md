@@ -155,7 +155,7 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 
 ## 条件 4 · 观察变化
 
-**实现者实测通过，待开发者判定。** 复用 029 集群。运行 037（09:34:11–09:34:45）收到 22 条通知。节点登记和可分配量先后改变，短 Job 完成后前台级联删除，同一 Pod 的 Pending、Running、Succeeded 和删除通知齐全。
+**实现者实测通过，待开发者判定。** 复用 029 集群。运行 037（09:34:11–09:34:45）和评审修复后的 042（09:41:53–09:42:33）各收到 22 条通知。节点登记和可分配量先后改变，短 Job 完成后前台级联删除，同一 Pod 的 Pending、Running、Succeeded 和删除通知齐全。
 
 ### 命令与复跑
 
@@ -163,7 +163,7 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 
 ```bash
 KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" go run ./cmd/k8s-gate watch
-KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-watch.sh 037
+KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-watch.sh 042
 ```
 
 [门禁程序](../../cmd/k8s-gate/)使用 client-go v0.37.4，要求当前 context 及其引用的集群名均为 `kind-mini-ai-gate`。三个 informer 分别按 `mini-ai-platform.io/gpu-node=true` 监听 Node，按 `mini-ai-platform.io/managed-by=mini-ai-gate` 监听实验命名空间的 Job 和 Pod。stdout 只记录 watch 通知，跳过初始同步，不周期性重同步。时间为客户端记录通知的 UTC 时间。各资源流独立到达，跨流顺序按客户端记录时间解释。
@@ -197,6 +197,21 @@ KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-watch.sh 037
 - 门禁程序未读取 Event 对象，未轮询对象状态。脚本仅读取本地日志等待通知，单步限时 60 秒。未使用 `kubectl -w`。036 回放时分别删去 GPU 生效、Job 运行、Pod Pending、Running 或任一删除通知，或篡改 Running 节点，核对均失败。
 - 036 用临时配置验证，空 context、其他 context、同名 context 指向其他集群名均退出 1。初始同步未把已有节点记成新增。
 - 038（09:35:44–09:35:49）在同一命名空间运行两个不带任务 ID 和轮次标签的对照 Job。两者都完成并删除。只有托管者为 `mini-ai-gate` 的 Job、Pod 产生通知，托管者为 `other` 的两者均未出现。详见 `038/filters.log` 和 `038/watch.log`。监听筛选仅要求托管者匹配，认领需核对三个标签。
+
+### 评审修复与复测
+
+- 039、040 分别在写入 3 个 GPU 后和 Job 运行时向实验进程组发送 SIGINT。两轮均退出 1，恢复 4/4 和 2/2，命名空间内无残留 Job、Pod。见 `036/interrupt.log`。
+- 早期脚本按托管者和任务 ID 清理，可能选中同一任务的其他轮次。现在从[短 Job 模板](../../deploy/kind/manifests/watch.yaml.tmpl)生成本轮清单，用全部三个标签选取对象。041 另建同任务第 2 轮 Job，第 1 轮清理后第 2 轮仍在，随后单独清除，见 `036/rounds-041.log`。
+- 旧核对器在删除 Pod 新增通知、把 Running 通知改成 DELETED、篡改 Job 初始运行数时仍会通过。修复后执行 `scripts/kind/test-watch-replay.sh 042`，原始记录通过，上述三种情况以及缺少 3/3 通知、缺少 Pod 删除通知均被拒绝。见 `036/review-red.log` 和 `042/replay.log`。
+- 042 从提交 `2208468365ddb7baeb66a0ed4bfc3d9a012eeb03` 执行。下列数字为同一对象各次通知的 resourceVersion。037、042 的各份 `run.log` 所列文件 SHA-256 已分别与 `6d8611e`、`2208468` 核对，见 `036/final-tests.log`。
+
+| 042 对象 | 状态与版本 |
+|---|---|
+| `mini-ai-gate-worker2` | 3/2（3980）→ 3/3（3989）→ 2/3（3992）→ 2/2（4009） |
+| `mini-ai-t6681de48-9bf7-4fb4-a16c-6be2c2ed9eab-r1` | 新增（4016）→ active=1（4028）→ succeeded=1 且快照 Complete=True（4047）→ 删除（4052） |
+| 同一 Job 的 Pod，后缀 `-grcm4` | Pending（4017）→ 已绑定 worker2，仍 Pending（4022）→ Running（4027）→ Succeeded（4044）→ 删除（4051） |
+
+`042/final-check.log` 确认节点校验通过，实验命名空间的 Job 和 Pod 合集为空。保留 029 集群供后续条件使用，默认 context 仍为 `kind-kind`。
 
 ## 条件 5 · 重新列举与最小对账
 
