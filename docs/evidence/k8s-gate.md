@@ -1,6 +1,6 @@
 # Kubernetes 可行性实验
 
-[规格与判定口径](../../.scratch/k8s-feasibility/spec.md) · [工单 01](../../.scratch/k8s-feasibility/issues/01-gate-cluster-and-simulated-gpu.md) · [工单 02](../../.scratch/k8s-feasibility/issues/02-extended-resource-scheduling.md) · [工单 03](../../.scratch/k8s-feasibility/issues/03-gate-program-and-watch.md) · [工单 04](../../.scratch/k8s-feasibility/issues/04-deterministic-name-create-and-claim.md) · [工单 05](../../.scratch/k8s-feasibility/issues/05-relist-and-minimal-reconcile.md) · [工单 06](../../.scratch/k8s-feasibility/issues/06-optional-terminating-pod-scheduling.md)
+[规格与判定口径](../../.scratch/k8s-feasibility/spec.md) · [工单 01](../../.scratch/k8s-feasibility/issues/01-gate-cluster-and-simulated-gpu.md) · [工单 02](../../.scratch/k8s-feasibility/issues/02-extended-resource-scheduling.md) · [工单 03](../../.scratch/k8s-feasibility/issues/03-gate-program-and-watch.md) · [工单 04](../../.scratch/k8s-feasibility/issues/04-deterministic-name-create-and-claim.md) · [工单 05](../../.scratch/k8s-feasibility/issues/05-relist-and-minimal-reconcile.md) · [工单 06](../../.scratch/k8s-feasibility/issues/06-optional-terminating-pod-scheduling.md) · [工单 07](../../.scratch/k8s-feasibility/issues/07-developer-rerun-cluster-setup.md)
 
 ## 环境与计时
 
@@ -12,13 +12,22 @@
 
 ## 条件 1 · 重建与模拟 GPU
 
-**实现者实测通过，待开发者按[工单 07](../../.scratch/k8s-feasibility/issues/07-developer-rerun-cluster-setup.md) 复跑判定。** 最新两轮为 011 和 012。重复登记没有改变数量，重启两个工作节点后分别保持 4 和 2 个模拟 GPU。
+**条件 1 通过。** 实现者在 011、012 完成两轮重建，第二轮重复登记和重启工作节点后仍分别保持 4 和 2 个模拟 GPU。开发者在 101 从零复跑一轮，确认无需补手工命令，判定通过。
+
+### 开发者复跑
+
+2026-12-17 12:30:26–12:31:35（UTC−06:00），开发者按[工单 07](../../.scratch/k8s-feasibility/issues/07-developer-rerun-cluster-setup.md) 在专用配置下执行 `scripts/kind/test-cluster.sh 101`。原始记录在 `.local/reports/k8s-gate/101/`。其中 `run.log` 记录的集群声明和脚本共 23 个文件的 SHA-256 均与提交 `45b398c4db4d300cc5e521cf0944ce9b442cf5bd` 一致。
+
+- `clean.sh` 删除旧集群的三个节点。脚本用 `kind get clusters` 确认 `mini-ai-gate` 已不存在后，于 12:30:29 开始建群。对照 029 和 101 的 `nodes-initial.json`，三个节点的 UID 均已改变。
+- 首次导入 BusyBox 时缺少镜像内容，脚本自动[按平台重新导入](#镜像导入)。三个节点都能按指定 digest 查到镜像，实验命名空间为 Active。
+- `run.log` 中两个工作节点的 `capacity/allocatable` 从 `4/` 和 `2/` 同步为 `4/4` 和 `2/2`。只读校验输出三个 `OK`，日志末行显示 `Run 101 passed`。节点快照确认三个节点均 Ready，只有两个工作节点带平台 GPU 标签，控制面无 GPU 且带 NoSchedule 污点。
+- 开发者确认复跑完成，未补手工命令，**判定条件 1 通过**。随后单独执行下方清理命令，在终端确认看到 `Deleted nodes`。这次收尾输出不在 101 的 `run.log` 中。
 
 ### 从零复跑
 
 在 Git 仓库根目录用 Bash 执行。需要 Docker、kind、kubectl、Node.js、tar、sha256sum 和上述本地镜像。每次运行会删除并重建 `mini-ai-gate`，[建群脚本](../../scripts/kind/up.sh) 同时创建同名命名空间。以下命令只在子 Shell 中选择实验配置，不改默认配置。
 
-运行编号至少三位，须未被占用。开发者复跑一轮执行 101 即可。复核完整条件 1 时再执行 102，第二轮的 `--restart` 会重复登记并校验，核对两个容器的 kind 集群标签后重启它们，最后等待新心跳并再次校验。
+运行编号至少三位，须未被占用。101 已用于开发者复跑。下例用 `date +%Y%m%d%H%M%S` 按当前时间生成新编号，只跑一轮，保留集群供核对。
 
 ```bash
 (
@@ -28,13 +37,17 @@
     if ! kubectl config current-context >/dev/null 2>&1; then
         kubectl config set current-context kind-mini-ai-gate
     fi
-    scripts/kind/test-cluster.sh 101
-    scripts/kind/test-cluster.sh 102 --restart
-    scripts/kind/clean.sh
+    scripts/kind/test-cluster.sh "$(date +%Y%m%d%H%M%S)"
 )
 ```
 
-[复测脚本](../../scripts/kind/test-cluster.sh) 在每次清理后确认集群已不存在，再在专用配置中设置建群所需的 context 名。`clean.sh` 单独运行时仅执行 kind 删除，保留 kind 移除实验 context 的行为。需要继续在实验集群上操作时，省略最后的清理，在后续 Shell 中选择相同的 `KUBECONFIG`。
+[复测脚本](../../scripts/kind/test-cluster.sh) 在每次清理后确认集群已不存在，再在专用配置中设置建群所需的 context 名。复核完整条件 1 时，再执行一次上面的命令块，将脚本调用改为 `scripts/kind/test-cluster.sh "$(date +%Y%m%d%H%M%S)" --restart`。第二轮会在校验后重复登记并校验，核对两个容器的 kind 集群标签后重启它们，最后等待新心跳并再次校验。
+
+核对完成且无需继续使用集群时，在仓库根目录执行以下命令。它只为本次清理选择专用配置，删除实验集群及其 context，保留本地报告。
+
+```bash
+KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/clean.sh
+```
 
 每次运行目录包含 `run.log` 和 `nodes-initial.json`。重启轮另有 `nodes-before-restart.json`、`nodes-after-restart.json`。日志记录 HEAD、脚本和声明的工作区状态及 SHA-256。只读校验对照每个工作节点的容器启动时间与 Ready 心跳时间。工作节点未就绪或心跳过旧时返回 2，重启步骤最多轮询 360 秒。心跳已更新但 GPU 数量不符时返回 1，保留失败现场。
 
@@ -102,7 +115,7 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 
 ### 命令与复跑
 
-2026-12-17 用 `scripts/kind/test-cluster.sh 029` 重建并校验专用集群（09:15:05–09:16:12）。后续实验可直接复用。若集群不存在，先按条件 1 的[从零复跑](#从零复跑)步骤执行到 101，保留集群。在仓库根目录选择专用配置，运行编号换成未占用的至少三位数字。
+2026-12-17 用 `scripts/kind/test-cluster.sh 029` 重建并校验专用集群（09:15:05–09:16:12）。后续实验复用了该集群，运行 101 时已将其删除。若集群不存在，先按条件 1 的[从零复跑](#从零复跑)步骤执行一轮，保留集群。在仓库根目录选择专用配置，运行编号换成未占用的至少三位数字。
 
 ```bash
 (
@@ -151,7 +164,7 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 
 ## 条件 3 · 确定名称与同名处理
 
-**实现者实测通过，待开发者复核。** 复用 029 集群，实验开始时 `scripts/kind/verify.sh` 确认节点就绪，两个工作节点为 4/4 和 2/2。条件 1 的独立复跑由[工单 07](../../.scratch/k8s-feasibility/issues/07-developer-rerun-cluster-setup.md)跟踪。
+**实现者实测通过，待开发者复核。** 复用 029 集群，实验开始时 `scripts/kind/verify.sh` 确认节点就绪，两个工作节点为 4/4 和 2/2。
 
 ### 命令与复跑
 
@@ -204,7 +217,7 @@ KUBECONFIG=/dev/null go test -count=1 -v -run 'Test(CreateOrClaim|ReleaseHold)' 
 
 **实现者实测通过，待开发者判定。** 复用 029 集群。运行 037（09:34:11–09:34:45）和评审修复后的 042（09:41:53–09:42:33）各收到 22 条通知。节点登记和可分配量先后改变，短 Job 完成后前台级联删除，同一 Pod 的 Pending、Running、Succeeded 和删除通知齐全。
 
-前置条件为条件 1 通过且 informer 在运行。条件 1 已由实现者在 011、012 完成实测，开发者独立复跑和判定仍由[工单 07](../../.scratch/k8s-feasibility/issues/07-developer-rerun-cluster-setup.md)跟踪。每轮先核验节点，再等三个 informer 同步完成。[工单 08](../../.scratch/k8s-feasibility/issues/08-evidence-summary-and-handoff.md)跟踪条件 4 的开发者判定。
+前置条件为条件 1 通过且 informer 在运行。实验时实现者已在 011、012 完成条件 1 实测，开发者随后在[运行 101](#开发者复跑) 复跑并判定通过。每轮先核验节点，再等三个 informer 同步完成。[工单 08](../../.scratch/k8s-feasibility/issues/08-evidence-summary-and-handoff.md)跟踪条件 4 的开发者判定。
 
 ### 命令与复跑
 
@@ -402,4 +415,4 @@ KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-terminating-repla
 
 ## 未验证项
 
-开发者独立复跑见工单 07，尚未执行。设备分配、真实 GPU 和平台集成均未验证。本记录不作 K/S 路线判定。
+设备分配、真实 GPU 和平台集成均未验证。本记录不作 K/S 路线判定。
