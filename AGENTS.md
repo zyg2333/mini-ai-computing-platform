@@ -38,6 +38,12 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - 默认开发与测试不依赖 Kubernetes 集群或真实 GPU。
 - 需求、模块职责或架构决策发生变化时，同步更新相关文档。
 
+## Experiment artifacts
+
+- 禁止将 `.local/reports/` 用作临时工作目录。
+- 一次性实验文件使用临时目录，正式复现流程不得依赖临时文件。
+- 任务结束前检查本次新增的文件，包括 Git 忽略的文件。清理临时产物，保留原始证据，并核验证据引用和复现入口。
+
 ## Commit messages
 
 遵循 Conventional Commits 1.0.0，格式为 `type(scope): 摘要`。
