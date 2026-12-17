@@ -1,0 +1,96 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"path"
+	"strings"
+)
+
+type Store interface {
+	Ping(context.Context) error
+	SchemaVersion(context.Context) (int, error)
+}
+
+// NewHandler serves the API and health check. A nil web disables static hosting.
+func NewHandler(store Store, version string, logger *slog.Logger, web fs.FS) http.Handler {
+	nonAPI := http.NewServeMux()
+	nonAPI.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if err := store.Ping(r.Context()); err != nil {
+			recordError(r, err)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"status":"ok"}`)
+	})
+	if web != nil {
+		nonAPI.Handle("GET /", staticFiles(web))
+	}
+	api := http.NewServeMux()
+	api.HandleFunc("GET /api/system", func(w http.ResponseWriter, r *http.Request) {
+		schemaVersion, err := store.SchemaVersion(r.Context())
+		if err != nil {
+			recordError(r, err)
+			writeError(w, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(struct {
+			Version       string `json:"version"`
+			SchemaVersion int    `json:"schemaVersion"`
+		}{version, schemaVersion})
+	})
+	return assembleHandler(api, nonAPI, logger)
+}
+
+func assembleHandler(api *http.ServeMux, nonAPI http.Handler, logger *slog.Logger) http.Handler {
+	return logRequests(logger, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !isAPIPath(r.URL.Path) {
+			nonAPI.ServeHTTP(w, r)
+			return
+		}
+		// Reject dot segments and repeated slashes, but let ServeMux match a trailing slash.
+		if path.Clean(r.URL.Path) != strings.TrimSuffix(r.URL.Path, "/") {
+			writeError(w, http.StatusNotFound)
+			return
+		}
+		if fallback, pattern := api.Handler(r); pattern == "" {
+			fallback.ServeHTTP(routingErrorWriter{w}, r)
+			return
+		}
+		api.ServeHTTP(w, r)
+	}))
+}
+
+func isAPIPath(p string) bool {
+	return p == "/api" || strings.HasPrefix(p, "/api/")
+}
+
+// Keep ServeMux's status and Allow header, replacing its plain-text error body.
+type routingErrorWriter struct{ http.ResponseWriter }
+
+func (w routingErrorWriter) WriteHeader(status int)      { writeError(w.ResponseWriter, status) }
+func (w routingErrorWriter) Write(p []byte) (int, error) { return len(p), nil }
+
+func writeError(w http.ResponseWriter, status int) {
+	var code string
+	switch status {
+	case http.StatusNotFound:
+		code = "NOT_FOUND"
+	case http.StatusMethodNotAllowed:
+		code = "METHOD_NOT_ALLOWED"
+	default:
+		status, code = http.StatusInternalServerError, "INTERNAL"
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}{code, http.StatusText(status)})
+}

@@ -21,20 +21,22 @@
 ```text
 mini-ai-computing-platform/
 ├── AGENTS.md                           [初] 按需查阅文档与协作约定
-├── README.md                           [初] 当前状态，随后补启动与复现
+├── README.md                           [初] 当前状态、环境、启动与验证
 ├── GLOSSARY.md                         [初] 统一领域含义
 ├── .gitignore                          [初] 排除本地数据，保留规格与票
 ├── .dockerignore                       [初] 控制构建上下文
-├── go.mod                              根模块，路径确定后初始化
+├── .nvmrc                              本地开发与 CI 共用的 Node.js 版本
+├── go.mod                              根模块、CI 使用的 Go 版本与工具依赖
 ├── go.sum                              Go 依赖校验
 ├── Makefile                            本地和 CI 共用命令
 ├── Dockerfile                          多阶段构建
 ├── .github/
-│   ├── pull_request_template.md         [初] 变更范围与实测结果
+│   ├── pull_request_template.md         变更范围、关联需求或票据、验证与局限
 │   └── workflows/
 │       ├── ci.yml                      无集群基线
 │       └── kind.yml                    [选] 单独触发的集群验证
-├── .scratch/                           [初] 初始为空，审定后跟踪
+├── .scratch/                           按功能跟踪规格与工单
+│   ├── platform-bootstrap/             工程基线
 │   ├── task-lifecycle/                 功能名示例
 │   │   ├── spec.md
 │   │   └── issues/
@@ -53,7 +55,7 @@ mini-ai-computing-platform/
 │   │   ├── domain.md                   [初] 词表与决策约定
 │   │   ├── issue-tracker.md            [初] 规格与票据的本地工作流
 │   │   └── triage-labels.md            [初] 任务分流
-│   ├── adr/                            [初] 初始为空，按需记录决策
+│   ├── adr/                            [选] 记录首条架构决策时创建
 │   │   └── 0001-slot-ledger.md         [选] 编号示例
 │   ├── verification.md                 需求、命令、结果和缺口
 │   ├── k8s-design.md                   五项设计问题与示例清单
@@ -62,11 +64,11 @@ mini-ai-computing-platform/
 ├── api/
 │   └── openapi.yaml                    对外 HTTP 契约
 ├── cmd/
-│   ├── platform/main.go                平台进程与 K 的后台组件接线
+│   ├── platform/main.go                平台进程、命令行参数解析与依赖组装
 │   ├── bench-sched/main.go             离线调度基准
 │   └── k8s-observer/main.go            [S] 环境允许时的只读观察器
 ├── internal/
-│   ├── config/
+│   ├── config/                         REQ-012 引入拓扑配置时建立
 │   │   ├── config.go                   参数、模式与默认值
 │   │   ├── topology.go                 拓扑输入与校验
 │   │   └── k8s.go                      [选] 集群连接参数
@@ -91,18 +93,21 @@ mini-ai-computing-platform/
 │   │   ├── tasks_test.go
 │   │   └── reconcile_test.go           [K] 重启和竞争窗口
 │   ├── store/
-│   │   ├── sqlite.go                   连接与事务
+│   │   ├── sqlite.go                   连接配置与 schema 版本读取
+│   │   ├── migrate.go                  嵌入迁移目录，按版本执行迁移
 │   │   ├── tasks.go                    持久化任务与历史
 │   │   ├── topology.go                 模拟拓扑对账
 │   │   └── migrations/
-│   │       ├── 001_init.sql
+│   │       ├── README.md               迁移约定
+│   │       ├── 001_init.sql            首个业务迁移示例
 │   │       └── 002_k8s_sync.sql        [K] 如需扩表，编号接续实际迁移
 │   ├── httpapi/
-│   │   ├── router.go                   路由与中间件
+│   │   ├── router.go                   路由组装与 API 分流
+│   │   ├── middleware.go               请求日志和 panic 恢复
+│   │   ├── static.go                   同端口提供首页和静态资源
 │   │   ├── tasks.go                    任务请求与响应
 │   │   ├── cluster.go                  集群请求与响应
-│   │   ├── static.go                   静态目录及按需启用的页面回退
-│   │   ├── static_test.go
+│   │   ├── router_test.go              系统信息、健康检查与静态资源
 │   │   └── contract_test.go            真实路由与 HTTP 契约
 │   ├── bench/
 │   │   ├── simulation.go               事件队列与虚拟时钟
@@ -132,6 +137,7 @@ mini-ai-computing-platform/
 │   ├── src/
 │   │   ├── main.tsx                    应用挂载
 │   │   ├── App.tsx                     全局 Provider 与页面装配
+│   │   ├── SystemStatus.tsx            后端连接状态、平台与数据库版本
 │   │   ├── router.tsx                  [选] 独立 URL 出现后引入
 │   │   ├── layouts/
 │   │   │   └── MainLayout.tsx          [选] 多页共用导航与布局
@@ -168,6 +174,7 @@ mini-ai-computing-platform/
 │   │   └── cluster.spec.ts
 │   └── dist/                           [产] 正式构建产物
 ├── scripts/
+│   ├── smoke.sh                        用构建产物验证同端口托管和优雅退出
 │   ├── demo.sh                         六项 API 演示
 │   ├── check-architecture.sh           可自动检查的架构约束
 │   └── kind/                           仅对指定的测试集群执行
@@ -191,11 +198,13 @@ mini-ai-computing-platform/
     └── notes/                          [本地] 私人草稿
 ```
 
-Git 不跟踪空目录。克隆后缺少 `.scratch/` 或 `docs/adr/` 属正常现象，第一次写入内容时连同父目录创建即可。测试默认放在被测代码旁，表中只列部分示例。
+Git 不跟踪空目录。`docs/adr/` 在记录首条决策时创建。测试默认放在被测代码旁，表中只列部分示例。
 
 按用户能单独验收的行为划分 `.scratch/<feature>/`。一次释放后重新放行可以跨调度、存储和界面。一个模块也可以对应多份规格。可选参考里的 M 编号只用于查找讨论材料，不决定目录名、票数或开发顺序。
 
 ## 3. 文件归属判断
+
+当前由 `cmd/platform/main.go` 解析命令行参数。等 REQ-012 需要拓扑配置时，再建立 `internal/config` 并将参数解析迁入该模块。
 
 | 这张票改变什么 | 首先查看 | 联动检查 |
 |---|---|---|
