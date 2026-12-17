@@ -6,8 +6,11 @@ import (
 )
 
 const (
-	managerLabel = "mini-ai-platform.io/managed-by"
-	manager      = "mini-ai-gate"
+	managedByLabel  = "mini-ai-platform.io/managed-by"
+	managedByValue  = "mini-ai-gate"
+	managedSelector = managedByLabel + "=" + managedByValue
+	taskIDLabel     = "mini-ai-platform.io/task-id"
+	roundLabel      = "mini-ai-platform.io/round"
 )
 
 // JobIdentity identifies one execution of a task in the gate experiments.
@@ -26,9 +29,9 @@ func (id JobIdentity) Name() (string, error) {
 
 func (id JobIdentity) Labels() map[string]string {
 	return map[string]string{
-		managerLabel:                  manager,
-		"mini-ai-platform.io/task-id": id.TaskID,
-		"mini-ai-platform.io/round":   strconv.Itoa(id.Round),
+		managedByLabel: managedByValue,
+		taskIDLabel:    id.TaskID,
+		roundLabel:     strconv.Itoa(id.Round),
 	}
 }
 

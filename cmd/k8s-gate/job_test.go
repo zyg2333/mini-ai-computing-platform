@@ -1,10 +1,37 @@
 package main
 
 import (
+	"bytes"
 	"maps"
+	"os"
 	"strings"
 	"testing"
+
+	batchv1 "k8s.io/api/batch/v1"
+	"k8s.io/client-go/kubernetes/scheme"
 )
+
+// The independent kubectl fixture must exercise the same identity as the gate.
+func TestWatchJobIdentity(t *testing.T) {
+	template, err := os.ReadFile("../../deploy/kind/manifests/watch.yaml.tmpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := JobIdentity{TaskID: "6681de48-9bf7-4fb4-a16c-6be2c2ed9eab", Round: 1}
+	name, err := id.Name()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var job batchv1.Job
+	manifest := bytes.ReplaceAll(template, []byte("__TASK_ID__"), []byte(id.TaskID))
+	if _, _, err := scheme.Codecs.UniversalDeserializer().Decode(manifest, nil, &job); err != nil {
+		t.Fatal(err)
+	}
+	if job.Name != name || !id.Matches(job.Labels) || !id.Matches(job.Spec.Template.Labels) {
+		t.Fatalf("expected %s with labels %v on Job and Pod, got %s %v %v",
+			name, id.Labels(), job.Name, job.Labels, job.Spec.Template.Labels)
+	}
+}
 
 func TestJobName(t *testing.T) {
 	id := JobIdentity{TaskID: "42", Round: 7}

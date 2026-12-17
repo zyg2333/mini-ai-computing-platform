@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"sync"
 	"time"
@@ -16,11 +17,21 @@ import (
 	"k8s.io/client-go/tools/cache"
 )
 
-func watchResources(parent context.Context, client kubernetes.Interface) error {
-	ctx, cancel := context.WithCancelCause(parent)
+// WatchResources writes one line per notification until canceled or a watch gap occurs.
+func WatchResources(parent context.Context, client kubernetes.Interface, out io.Writer) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
 	var wg sync.WaitGroup
-	defer wg.Wait()
-	defer cancel(nil)
+	// A signal can cancel the parent while a handler is reporting a failure.
+	// Keep the first failure independently and join the handlers before returning.
+	var firstFailure sync.Once
+	var watchErr error
+	fail := func(err error) {
+		firstFailure.Do(func() {
+			watchErr = err
+			cancel()
+		})
+	}
 
 	// Timestamp and write under the same lock across the three streams.
 	var mu sync.Mutex
@@ -30,8 +41,8 @@ func watchResources(parent context.Context, client kubernetes.Interface) error {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := writeNotification(event, obj); err != nil {
-			cancel(err)
+		if err := writeNotification(out, event, obj); err != nil {
+			fail(err)
 		}
 	}
 	handler := cache.ResourceEventHandlerDetailedFuncs{
@@ -44,7 +55,6 @@ func watchResources(parent context.Context, client kubernetes.Interface) error {
 		DeleteFunc: func(obj any) { emit(watch.Deleted, obj) },
 	}
 
-	const managed = managerLabel + "=" + manager
 	core := client.CoreV1().RESTClient()
 	var ready []cache.DoneChecker
 	for _, target := range []struct {
@@ -53,8 +63,8 @@ func watchResources(parent context.Context, client kubernetes.Interface) error {
 		object                        runtime.Object
 	}{
 		{core, "nodes", "", "mini-ai-platform.io/gpu-node=true", &corev1.Node{}},
-		{client.BatchV1().RESTClient(), "jobs", namespace, managed, &batchv1.Job{}},
-		{core, "pods", namespace, managed, &corev1.Pod{}},
+		{client.BatchV1().RESTClient(), "jobs", namespace, managedSelector, &batchv1.Job{}},
+		{core, "pods", namespace, managedSelector, &corev1.Pod{}},
 	} {
 		var informer cache.SharedInformer
 		lw := cache.NewFilteredListWatchFromClient(target.client, target.resource, target.namespace, func(opts *metav1.ListOptions) {
@@ -62,13 +72,14 @@ func watchResources(parent context.Context, client kubernetes.Interface) error {
 			// A fresh LIST or streaming LIST can synthesize callbacks after a
 			// watch gap. Only allow reconnecting from the last resourceVersion.
 			if informer.HasSynced() && (!opts.Watch || (opts.SendInitialEvents != nil && *opts.SendInitialEvents)) {
-				cancel(fmt.Errorf("%s watch lost continuity: relist required", target.resource))
+				fail(fmt.Errorf("%s watch lost continuity: relist required", target.resource))
 			}
 		})
 		informer = cache.NewSharedInformer(lw, target.object, 0)
 		handle, err := informer.AddEventHandler(handler)
 		if err != nil {
-			return err
+			fail(err)
+			break
 		}
 		ready = append(ready, handle.HasSyncedChecker())
 		wg.Go(func() { informer.RunWithContext(ctx) })
@@ -78,19 +89,17 @@ func watchResources(parent context.Context, client kubernetes.Interface) error {
 	synced := cache.WaitFor(startup, "", ready...)
 	stop()
 	if !synced && ctx.Err() == nil {
-		return fmt.Errorf("timed out syncing Node, Job and Pod informers after 30s")
+		fail(fmt.Errorf("timed out syncing Node, Job and Pod informers after 30s"))
 	}
-	if synced {
+	if synced && ctx.Err() == nil {
 		fmt.Fprintln(os.Stderr, "watch ready")
 		<-ctx.Done()
 	}
-	if parent.Err() != nil {
-		return nil
-	}
-	return context.Cause(ctx)
+	wg.Wait()
+	return watchErr
 }
 
-func writeNotification(event watch.EventType, obj any) error {
+func writeNotification(out io.Writer, event watch.EventType, obj any) error {
 	var kind, fields string
 	switch o := obj.(type) {
 	case *corev1.Node:
@@ -107,7 +116,7 @@ func writeNotification(event watch.EventType, obj any) error {
 		return fmt.Errorf("unexpected informer object %T", obj)
 	}
 	meta := obj.(metav1.Object)
-	_, err := fmt.Printf("time=%s kind=%s type=%s name=%s resourceVersion=%s %s\n",
+	_, err := fmt.Fprintf(out, "time=%s kind=%s type=%s name=%s resourceVersion=%s %s\n",
 		time.Now().UTC().Format(time.RFC3339Nano), kind, event, meta.GetName(), meta.GetResourceVersion(), fields)
 	return err
 }

@@ -12,8 +12,10 @@ import (
 )
 
 const (
-	namespace   = "mini-ai-gate"
-	gateContext = "kind-mini-ai-gate"
+	namespace = "mini-ai-gate"
+	// kind gives its kubeconfig cluster entry and context the same name.
+	gateCluster = "kind-mini-ai-gate"
+	gateContext = gateCluster
 )
 
 func main() {
@@ -34,7 +36,7 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return watchResources(ctx, client)
+	return WatchResources(ctx, client, os.Stdout)
 }
 
 func gateClient() (*kubernetes.Clientset, error) {
@@ -44,8 +46,11 @@ func gateClient() (*kubernetes.Clientset, error) {
 		return nil, err
 	}
 	current := cfg.Contexts[cfg.CurrentContext]
-	if cfg.CurrentContext != gateContext || current == nil || current.Cluster != gateContext {
-		return nil, fmt.Errorf("refusing to run: expected context and cluster %q, current context %q", gateContext, cfg.CurrentContext)
+	if cfg.CurrentContext != gateContext || current == nil {
+		return nil, fmt.Errorf("refusing to run: expected context %q, got %q", gateContext, cfg.CurrentContext)
+	}
+	if current.Cluster != gateCluster {
+		return nil, fmt.Errorf("refusing to run: expected cluster %q, got %q", gateCluster, current.Cluster)
 	}
 	config, err := clientcmd.NewDefaultClientConfig(*cfg, &clientcmd.ConfigOverrides{}).ClientConfig()
 	if err != nil {
