@@ -19,6 +19,12 @@ for (const event of log) {
 // resourceVersion is opaque. Compare for equality, never sort by it.
 function sequence(kind, name) {
     const events = log.filter(e => e.kind === kind && e.name === name);
+    if (kind !== "Node") {
+        assert.equal(events[0]?.type, "ADDED", `missing initial ${kind} notification`);
+        assert.equal(events.at(-1)?.type, "DELETED", `missing final ${kind} notification`);
+        for (const e of events.slice(1, -1)) assert.equal(e.type, "MODIFIED", `${kind} ${e.resourceVersion}`);
+        if (kind === "Pod") assert.equal(events[0].phase, "Pending");
+    }
     return fields => {
         const index = events.findIndex(e => Object.entries(fields).every(([key, value]) => e[key] === value));
         assert.ok(index >= 0, `missing or out of order: ${kind} ${name} ${JSON.stringify(fields)}`);
@@ -44,16 +50,17 @@ for (const count of ["3", "2"]) {
 
 const created = snapshot("created").metadata;
 const job = sequence("Job", created.name);
-job({ type: "ADDED", resourceVersion: created.resourceVersion });
-for (const stage of ["active", "succeeded"]) {
+for (const [stage, expected] of Object.entries({ created: [0, 0, 0], active: [1, 0, 0], succeeded: [0, 1, 0] })) {
     const { metadata, status } = snapshot(stage);
     assert.equal(metadata.uid, created.uid);
     const counts = [status.active ?? 0, status.succeeded ?? 0, status.failed ?? 0];
-    assert.deepEqual(counts, stage === "active" ? [1, 0, 0] : [0, 1, 0]);
+    assert.deepEqual(counts, expected);
+    if (stage === "succeeded") assert.ok(status.conditions.some(c => c.type === "Complete" && c.status === "True"));
     const [active, succeeded, failed] = counts.map(String);
-    job({ type: "MODIFIED", resourceVersion: metadata.resourceVersion, active, succeeded, failed });
+    const type = stage === "created" ? "ADDED" : "MODIFIED";
+    job({ type, resourceVersion: metadata.resourceVersion, active, succeeded, failed });
 }
-job({ type: "DELETED" });
+job({ type: "DELETED", active: "0", succeeded: "1", failed: "0" });
 
 const pending = snapshot("Pending").items[0];
 assert.ok(pending.metadata.ownerReferences.some(ref => ref.uid === created.uid));
@@ -64,6 +71,8 @@ for (const phase of ["Pending", "Running", "Succeeded"]) {
     const { metadata, spec, status } = items[0];
     assert.equal(metadata.uid, pending.metadata.uid);
     assert.equal(status.phase, phase);
+    // The Pending read can match the initial ADDED or a later MODIFIED.
+    // sequence checks that only the first and last events aren't MODIFIED.
     pod({ resourceVersion: metadata.resourceVersion, phase, node: spec.nodeName ?? "" });
 }
 pod({ type: "DELETED", phase: "Succeeded" });
