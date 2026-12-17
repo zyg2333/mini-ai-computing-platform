@@ -27,7 +27,10 @@ pid=$!
 
 # Read the port assigned to this listener without probing for a free port first.
 for ((i = 0; i < 100; i++)); do
-    kill -0 "$pid" 2>/dev/null
+    if ! kill -0 "$pid" 2>/dev/null; then
+        echo "Platform exited before reporting its address" >&2
+        exit 1
+    fi
     addr=$(sed -nE 's/.* addr=(127\.0\.0\.1:[0-9]+) .*/\1/p' "$log")
     [[ -n $addr ]] && break
     sleep 0.05
@@ -37,7 +40,7 @@ if [[ -z $addr ]]; then
     exit 1
 fi
 
-get() {
+assert_get() {
     local path=$1 type=$2 response
     response=$(curl -q --noproxy '*' --max-time 5 -sS -o "$tmp/body" \
         -w '%{http_code} %{content_type}' "http://$addr$path")
@@ -45,15 +48,15 @@ get() {
     [[ ${response%%;*} == "200 $type" ]]
 }
 
-get /healthz application/json
-get /api/system application/json
+assert_get /healthz application/json
+assert_get /api/system application/json
 node -e '
     const { version, schemaVersion } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
     if (!version || typeof version !== "string" || !Number.isInteger(schemaVersion)) {
         throw new Error("Invalid system information");
     }
 ' <"$tmp/body"
-get / text/html
+assert_get / text/html
 cmp "$web_dir/index.html" "$tmp/body"
 if ! grep -q 'id="root"' "$tmp/body"; then
     echo "Missing app root in index.html" >&2

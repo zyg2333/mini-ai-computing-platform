@@ -19,8 +19,12 @@ dev-web: ## 启动 Vite 开发服务器
 
 build: ## 构建前端并将 Git 版本写入平台二进制
 	npm --prefix web run build
-	version=$$(git describe --tags --always --dirty) && \
-	go build -ldflags "-X main.version=$$version" -o $(PLATFORM_BIN) ./cmd/platform
+	ldflags=; \
+	if [ -e .git ] && command -v git >/dev/null; then \
+		version=$$(git describe --tags --always --dirty) || exit 1; \
+		ldflags="-X main.version=$$version"; \
+	fi; \
+	go build -ldflags "$$ldflags" -o $(PLATFORM_BIN) ./cmd/platform
 
 run: build ## 在同一端口提供页面和 API
 	$(PLATFORM_BIN) --web-dir $(WEB_DIST)
