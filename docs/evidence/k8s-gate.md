@@ -344,34 +344,61 @@ KUBECONFIG=/dev/null go test -count=1 -v -run TestReconcile ./cmd/k8s-gate
 
 **补充实验未通过。** 旧 Pod 在终止期间仍为 Running 时，新 Pod 因 GPU 不足无法调度。旧 Pod 进入 Failed 后，新 Pod 在旧 Pod 的 DELETED 通知之前就绑定了节点，触发规格中的反例。条件 5 仍以工单 05 的重新列举与最小对账为准。
 
-11:45:00 核对预算，距截止还有 68 分 28 秒。复用 029 集群，节点校验通过，实验命名空间为空。在仓库根目录执行下列命令。实测用未占用的编号，回放用已完成的编号。
+开始前在终端核对预算，11:45:00 距截止还有 68 分 28 秒。该读数未单独保存。可从首轮 `065/run.log` 复核，11:49:04 启动时还剩 64 分 24 秒。复用 029 集群，节点校验通过，实验命名空间为空。
+
+在仓库根目录用 Bash 复跑，按当前时间生成新编号。确认提前绑定时实测和离线核对均退出 2。若只复核已有记录，可直接设置 `run=068` 并跳过实测命令。
 
 ```bash
-KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-terminating.sh 067
-node scripts/kind/check-terminating.mjs .local/reports/k8s-gate/067
-KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-terminating-replay.sh 067
+run=$(date +%Y%m%d%H%M%S)
+KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-terminating.sh "$run"
+node scripts/kind/check-terminating.mjs ".local/reports/k8s-gate/$run"
+KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-terminating-replay.sh "$run"
 ```
 
 [实测脚本](../../scripts/kind/test-terminating.sh)从[同一清单](../../deploy/kind/manifests/terminating.yaml.tmpl)创建两轮 Job，均申请 4 个模拟 GPU。旧 Pod 运行后，脚本用 `--cascade=foreground --wait=false` 删除整个旧 Job，门禁首次观察到旧 Pod 带删除时间戳就提交第二轮。容器捕获 SIGTERM 后继续运行，只有第二轮在取证完成后收到结束标记。两轮 Job 均按本次名称和归属标签清理。
 
 以下为 2026-12-17 的本地时间（UTC−06:00）。Pod 行按同一 informer 的 `watch.log` 接收顺序列出，括号内为 resourceVersion。提交时间取自 `run.log`，信号时间取自 `old.log`。
 
-| 观察 | 065（11:49:04–11:50:23） | 066（11:52:20–11:53:36） | 067（11:59:10–12:00:26） |
-|---|---|---|---|
-| 旧 Pod 首次带删除时间戳，仍为 Running | 11:49:16.876（17620） | 11:52:29.760（17982） | 11:59:19.458（18690） |
-| 提交新 Job | 11:49:16.971 | 11:52:29.856 | 11:59:19.551 |
-| 新 Pod Pending，PodScheduled=False | 11:49:17.187（17626） | 11:52:30.130（17990） | 11:59:19.732（18699） |
-| 旧容器记录 SIGTERM | 11:49:17.476 | 11:52:30.185 | 11:59:20.104 |
-| 旧 Pod 进入 Failed | 11:50:18.247（17732） | 11:53:31.304（18090） | 12:00:21.321（18798） |
-| 新 Pod 首次绑定，PodScheduled=True | 11:50:18.251（17733） | 11:53:31.308（18091） | 12:00:21.325（18799） |
-| 新 Pod 进入 Running | 11:50:18.910（17741） | 11:53:31.963（18099） | 12:00:22.034（18807） |
-| 门禁收到旧 Pod 的 DELETED | 11:50:19.160（17743） | 11:53:32.126（18102） | 12:00:22.130（18809） |
+| 观察 | 065（11:49:04–11:50:23） | 066（11:52:20–11:53:36） | 067（11:59:10–12:00:26） | 068（12:14:08–12:15:21） |
+|---|---|---|---|---|
+| 旧 Pod 首次带删除时间戳，仍为 Running | 11:49:16.876（17620） | 11:52:29.760（17982） | 11:59:19.458（18690） | 12:14:16.608（20190） |
+| 提交新 Job | 11:49:16.971 | 11:52:29.856 | 11:59:19.551 | 12:14:16.705 |
+| 新 Pod Pending，PodScheduled=False | 11:49:17.187（17626） | 11:52:30.130（17990） | 11:59:19.732（18699） | 12:14:16.886（20197） |
+| 旧容器记录 SIGTERM | 11:49:17.476 | 11:52:30.185 | 11:59:20.104 | 12:14:17.245 |
+| 旧 Pod 进入 Failed | 11:50:18.247（17732） | 11:53:31.304（18090） | 12:00:21.321（18798） | 12:15:18.318（20297） |
+| 新 Pod 首次绑定，PodScheduled=True | 11:50:18.251（17733） | 11:53:31.308（18091） | 12:00:21.325（18799） | 12:15:18.321（20298） |
+| 新 Pod 进入 Running | 11:50:18.910（17741） | 11:53:31.963（18099） | 12:00:22.034（18807） | 12:15:19.023（20306） |
+| 门禁收到旧 Pod 的 DELETED | 11:50:19.160（17743） | 11:53:32.126（18102） | 12:00:22.130（18809） | 12:15:19.032（20308） |
 
-- **终止宽限期**。首次观察到的 `deletionTimestamp` 值是宽限期截止时间，分别为 11:50:16、11:53:29、12:00:19。`blocked.json` 中旧 Pod 的删除宽限期均为 60 秒。`terminal.json` 按首个 Failed 版本回读，容器分别在 11:50:18、11:53:31、12:00:21 结束，退出码均为 137。
-- **失败原因**。`failure.json` 保存了新 Pod 的 FailedScheduling Event。随后读取的 `blocked.json` 同时包含仍在 Running 的旧 Pod 和尚未绑定的新 Pod。新 Pod 的 Unschedulable 条件和 Event 均含 `2 Insufficient nvidia.com/gpu`，另一个节点为带污点的控制面。`events.json` 中同一 Pod UID 的 FailedScheduling → Scheduled 时间分别为 11:49:17 → 11:50:18、11:52:30 → 11:53:31、11:59:19 → 12:00:21。Event 只解释原因，状态取自 Pod。
-- **反例**。新 Pod 首次绑定到 `mini-ai-gate-worker`，分别早于旧 Pod 删除通知约 0.91、0.82、0.80 秒。`binding.json` 用 `resourceVersionMatch=Exact` 回读首次绑定版本，三次均同时看到已 Failed 的旧 Pod 和已绑定的新 Pod。`running.json` 中新 Pod 的 UID 与失败时相同，未出现替换 Pod。`cleanup.json` 均为空列表，保留 029 集群供后续实验使用。
-- **复核**。065 原脚本因顺序断言失败退出 1，11:51:48 另按版本 17733 补取 `binding.json`。066、067 自动取证。[离线核对](../../scripts/kind/check-terminating.mjs)对三次原始记录均输出 `FAIL` 并退出 2，表示已确认提前绑定。符合规格顺序时输出 `PASS` 并退出 0。证据缺失或矛盾时核对报错，不能据此判为通过。
-- **回放测试**。[回放脚本](../../scripts/kind/test-terminating-replay.sh)在每轮的临时副本上拒绝了 13 种损坏记录，包括 watch 断流、缺少删除通知、失败原因错误、条件时间异常及同版本快照矛盾。另外模拟了未先观察到调度失败就直接绑定的情形，仍判为提前绑定。该情形仅用于测试核对脚本。
+- **终止宽限期**。首次观察到的 `deletionTimestamp` 值是宽限期截止时间，分别为 11:50:16、11:53:29、12:00:19、12:15:16。`blocked.json` 中旧 Pod 的删除宽限期均为 60 秒。`terminal.json` 按首个 Failed 版本回读，容器分别在 11:50:18、11:53:31、12:00:21、12:15:18 结束，退出码均为 137。
+- **失败原因**。`failure.json` 保存了新 Pod 的 FailedScheduling Event。随后读取的 `blocked.json` 同时包含仍在 Running 的旧 Pod 和尚未绑定的新 Pod。新 Pod 的 Unschedulable 条件和 Event 均含 `2 Insufficient nvidia.com/gpu`，另一个节点为带污点的控制面。`events.json` 中同一 Pod UID 的 FailedScheduling → Scheduled 时间分别为 11:49:17 → 11:50:18、11:52:30 → 11:53:31、11:59:19 → 12:00:21、12:14:16 → 12:15:18。Event 只解释原因，状态取自 Pod。
+- **反例**。新 Pod 首次绑定到 `mini-ai-gate-worker`，分别早于旧 Pod 删除通知约 0.91、0.82、0.80、0.71 秒。`binding.json` 用 `resourceVersionMatch=Exact` 回读首次绑定版本，四次均同时看到已 Failed 的旧 Pod 和已绑定的新 Pod。`running.json` 中新 Pod 的 UID 与失败时相同，未出现替换 Pod。`cleanup.json` 均为空列表，保留 029 集群供后续实验使用。
+- **复核**。[离线核对](../../scripts/kind/check-terminating.mjs)对四次原始记录均输出 `FAIL` 并退出 2，表示已确认提前绑定。符合规格顺序时输出 `PASS` 并退出 0。证据缺失或矛盾时核对报错，不能据此判为通过。
+- **回放测试**。[回放脚本](../../scripts/kind/test-terminating-replay.sh)对每轮记录的临时副本均拒绝了 13 种损坏记录。另模拟了两种顺序，直接绑定且旧 Pod 仍存在时判为提前绑定，先删除旧 Pod 再绑定时判为通过。两种模拟仅用于测试核对脚本。
+
+#### 实测版本与 065 的历史查询
+
+每轮 `run.log` 都保存了 16 个输入文件的 SHA-256。065–067 使用提交前的工作区，当时未记录 Git 状态和二进制摘要。以下按文件摘要与仓库历史逐项比对，提交标题可用 `git log --format=%s -- scripts/kind/test-terminating.sh` 查找。
+
+- 065 的实测脚本及核对脚本未找到对应的已提交版本，另外 14 个输入与 066 相同。原脚本因顺序断言失败退出 1。
+- 066 和 067 均由脚本自动取证。全部输入分别匹配 `feat(gate): 验证终止期 GPU 调度并记录旧 Pod 删除前绑定的反例` 和 `fix(gate): 捕获直接绑定并核对终止期通知与同版本快照`。
+- 068 从 `fix(gate): 补测终止期调度通过路径并完善运行溯源与超时诊断` 提交后的干净工作区执行。`git status --porcelain` 对输入文件无输出，16 份摘要全部匹配。另用 `go build -buildvcs=false` 重建门禁，二进制 SHA-256 与 `068/run.log` 一致。
+
+065 在 11:51:48 按首个绑定版本 17733 补取 `065/binding.json`。下列命令还原当时的只读查询。该历史版本现已返回 `Expired`，复核 065 请使用保留的快照和上面的离线命令。新实验自动读取当轮版本。
+
+```bash
+(
+    set -eu
+    export KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig"
+    source scripts/kind/gate.bash
+    gate_tmp=$(mktemp -d)
+    trap 'rm -rf "$gate_tmp"' EXIT
+    use_gate_credentials "$gate_tmp"
+    selector='mini-ai-platform.io/managed-by=mini-ai-gate,mini-ai-platform.io/task-id=27570f68-73a6-41bc-9e33-2c83157511b2'
+    query=$(node -p 'new URLSearchParams({labelSelector:process.argv[1],resourceVersion:"17733",resourceVersionMatch:"Exact"}).toString()' "$selector")
+    gate_kubectl get --raw "/api/v1/namespaces/$cluster/pods?$query"
+)
+```
 
 ## 未验证项
 
