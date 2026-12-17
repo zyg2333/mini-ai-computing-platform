@@ -18,18 +18,13 @@ use_gate_credentials
 gate_kubectl create namespace "$cluster"
 
 nodes=("$cluster-control-plane" "$cluster-worker" "$cluster-worker2")
-deadline=$((SECONDS + 120))
-while true; do
+nodes_ready() {
+    local ready
     ready=$(gate_kubectl get nodes "${nodes[@]}" --ignore-not-found \
-        -o jsonpath='{.items[*].status.conditions[?(@.type=="Ready")].status}')
-    [[ $ready == "True True True" ]] && break
-    if (( SECONDS >= deadline )); then
-        echo "Timed out waiting for three Ready nodes" >&2
-        gate_kubectl get nodes >&2
-        exit 1
-    fi
-    sleep 1
-done
+        -o jsonpath='{.items[*].status.conditions[?(@.type=="Ready")].status}') || exit 1
+    [[ $ready == "True True True" ]]
+}
+wait_for 120 nodes_ready "three Ready nodes"
 
 check_image() {
     local node

@@ -12,7 +12,7 @@
 
 ## 条件 1 · 重建与模拟 GPU
 
-**通过**。两轮重建均符合预期。重复登记没有改变数量，重启两个工作节点后分别保持 4 和 2 个模拟 GPU。
+**通过**。首次验收和评审后的复测各完成两轮重建。重复登记没有改变数量，重启两个工作节点后分别保持 4 和 2 个模拟 GPU。
 
 ### 从零复跑一轮
 
@@ -45,7 +45,7 @@
 
 ### 运行记录
 
-两轮均依次执行 `scripts/kind/clean.sh`、`scripts/kind/up.sh`、`scripts/kind/setup-gpu.sh`、`scripts/kind/verify.sh`。运行目录中的 `run.log` 保存完整命令输出，`nodes-*.log` 保存 `kubectl --context kind-mini-ai-gate get nodes -o json` 的快照。
+每轮均依次执行 `scripts/kind/clean.sh`、`scripts/kind/up.sh`、`scripts/kind/setup-gpu.sh`、`scripts/kind/verify.sh`。运行目录中的 `run.log` 保存完整命令输出，`nodes-*.log` 保存 `kubectl --context kind-mini-ai-gate get nodes -o json` 的快照。
 
 | 运行 | 时间 | 结果 |
 |---|---|---|
@@ -75,6 +75,12 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 - 004 和 005 的两个工作节点分别为 `node-a`、`node-b`，只有这两个节点带 `mini-ai-platform.io/gpu-node=true`。两轮均无需手工补命令，未出现仅有 capacity 就判成功、两轮不一致或重启后静默清零。
 - 在单独的运行 003 中故意设置错误的平台标签、移除控制面 NoSchedule 污点、将第二个工作节点的 GPU 清零。校验逐项输出 FAIL 并以 1 退出。恢复 capacity 的短暂窗口内，`capacity=2 allocatable=0` 同样被拒绝。同步后再次通过，见 `003/negative.log`。
 - 空 context 和 `kind-unrelated` 下四个脚本都拒绝运行，见 `000/guard.log`。实验前后默认 context 均为 `kind-kind`。
+
+### 评审后复测与清理
+
+合并轮询逻辑后，运行 006（07:04:45–07:05:51）和 007（07:05:53–07:07:16）分别重复了 004 和 005 的步骤。两次都自动回退到按平台导入，三个节点均能按指定 digest 找到镜像。007 重复登记均返回 `patched (no change)`，两个工作节点在重启后分别于 13:07:12 和 13:07:13 UTC 上报新心跳，仍为 4/4 和 2/2。
+
+对照 004–007 的十份快照，重建时三个节点的 UID 都改变，重启容器时 UID 不变。就绪状态、标签、污点和 GPU 数量一致，见 `000/snapshot-checks.log`。运行 008 于 07:07:29 清理完成，`kind get clusters` 只列出原有的 `kind`。
 
 ## 条件 2 · 扩展资源参与调度
 
