@@ -158,8 +158,8 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 在仓库根目录执行。复跑需换用未占用的运行编号，离线核对使用同一编号。
 
 ```bash
-KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-claim.sh 053
-node scripts/kind/check-claim.mjs .local/reports/k8s-gate/053
+KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-claim.sh 054
+node scripts/kind/check-claim.mjs .local/reports/k8s-gate/054
 KUBECONFIG=/dev/null go test -count=1 -v -run 'Test(CreateOrClaim|ReleaseHold)' ./cmd/k8s-gate
 ```
 
@@ -167,20 +167,26 @@ KUBECONFIG=/dev/null go test -count=1 -v -run 'Test(CreateOrClaim|ReleaseHold)' 
 
 ### 实测与反例检查
 
-053（10:19:16–10:19:35）的任务 ID 为 `e706615a-1dca-4673-b5e9-8f9a89cf7518`，名称为 `mini-ai-t<任务ID>-r<轮次>`。下表摘录门禁输出与对应快照。状态码和原因表示创建结果，认领判定使用随后读取的对象。控制器可在创建响应与下一次读取间更新版本。
+054（10:24:48–10:25:05）从提交 `2a78e827359549efb5eddb1890c8cf77ab566fef` 执行。任务 ID 为 `9d58a71a-76d6-49c9-8144-74a9054e33b6`，名称为 `mini-ai-t<任务ID>-r<轮次>`。下表摘录门禁输出与对应快照。状态码取自实际 POST 响应，AlreadyExists 取自 API 错误原因，认领判定使用随后读取的对象。控制器可在创建响应与下一次读取间更新版本。
 
 | 用例 / 轮次 | outcome | statusCode / reason | UID | 日志 resourceVersion | 调用前 → 后版本 |
 |---|---|---|---|---|---|
-| 不存在 / 1 | Created | 201 Created | `612754d1-dc4d-44d7-b3f5-52db06265cb0` | 8119 | 空 → 8121 |
-| 响应丢失后重试 / 1 | Claimed | 409 AlreadyExists | `612754d1-dc4d-44d7-b3f5-52db06265cb0` | 8121 | 8121 → 8121 |
-| 归属不符 / 2 | Conflict | 409 AlreadyExists | `00e34c79-acc9-412e-8d0d-d5dd31f011f7` | 8134 | 8134 → 8134 |
-| 终止中 / 3 | Terminating | 409 AlreadyExists | `d0345bb6-27f9-4bab-8f8f-9a2960e813ba` | 8143 | 8143 → 8143 |
+| 不存在 / 1 | Created | 201 Created | `7c42b129-5464-4c5f-8310-db79a6184e37` | 8690 | 空 → 8692 |
+| 响应丢失后重试 / 1 | Claimed | 409 AlreadyExists | `7c42b129-5464-4c5f-8310-db79a6184e37` | 8692 | 8692 → 8692 |
+| 归属不符 / 2 | Conflict | 409 AlreadyExists | `1c30e3bd-5a6f-4dcf-a207-8c86bbafdad7` | 8707 | 8707 → 8707 |
+| 终止中 / 3 | Terminating | 409 AlreadyExists | `6842b034-bf94-4834-9a7f-0eab6aaec473` | 8717 | 8717 → 8717 |
 
 - 首次创建使用预装的 BusyBox digest。保留这个 Job，再次只传相同任务 ID 与轮次模拟响应丢失。每次调用后均只有一个同名 Job，认领前后三个标签吻合、UID 不变。未主动丢弃网络数据包。
 - 第 2、3 轮用 `kubectl create -f` 预置暂停的 Job，等待 Suspended 条件成立。第 2 轮托管者为 `claim-control`，其余归属标签正确。门禁没有认领、修改或删除该对象。取证结束后由脚本单独清理对照对象。
-- 第 3 轮用 `kubectl patch` 加入 `mini-ai-platform.io/gate-hold` 后执行 `kubectl delete --wait=false --cascade=background`。调用前后均有该标记和 `deletionTimestamp=2026-12-17T16:19:31Z`，即使归属吻合也未认领。随后 `k8s-gate release-hold TASK_ID 3 UID` 核对 UID、归属和删除状态后仅移除测试标记。`kubectl wait --for=delete` 成功，`released.json` 与本轮清理后的 `cleanup.json` 均为空列表。
-- `053/fake.log` 中三种单标签不符或缺失均为 Conflict。网络中断、超时、非 AlreadyExists 的 409、同名读取失败（含 404）均为 Unknown，未据此重新创建。无 HTTP 响应时状态码记 0，UID 和版本留空。清理测试另验证拒绝替换对象、归属不符或未开始删除的对象，保留其他 finalizer。
+- 第 3 轮用 `kubectl patch` 加入 `mini-ai-platform.io/gate-hold` 后执行 `kubectl delete --wait=false --cascade=background`。调用前后均有该标记和 `deletionTimestamp=2026-12-17T16:25:01Z`，即使归属吻合也未认领。随后 `k8s-gate release-hold TASK_ID 3 UID` 核对 UID、归属和删除状态后仅移除测试标记。`kubectl wait --for=delete` 成功，`released.json` 与本轮清理后的 `cleanup.json` 均为空列表。
+- `054/fake.log` 中三种单标签不符或缺失均为 Conflict。网络中断、超时、非 AlreadyExists 的 409、同名读取失败（含 404）均为 Unknown，未据此重新创建。没有 HTTP 响应或 API 状态码时记 0，包括 fake 创建成功。无法确定时 UID 和版本留空。清理测试另验证拒绝替换对象、归属不符或未开始删除的对象，保留其他 finalizer。
 - 原始记录包括 `run.log` 中的源码和二进制 SHA-256、各用例的 `*.log`、`*.before.json`、`*.after.json`、对照清单及创建响应、`held.json` 和清理结果。
+
+### 评审与中断检查
+
+- 初验 `scripts/kind/test-claim.sh 053`（10:19:16–10:19:35）四项分类与快照一致，但代码预设了 201、409。上表采用修复后的 054。两轮的源码哈希分别与 `40208e8`、`2a78e82` 一致，见 `052/source-audit.log`。
+- 逐类移除表驱动用例，五次均报告对应类别缺失。用 Go overlay 模拟网络错误后再次创建，瞬时错误和超时用例均检测到多余 Job。对 054 的副本篡改对象数、UID、版本、结果、状态码、删除标记或清理结果，九次均被拒绝。见 `052/mutations.log` 和 `052/replay-054.log`。
+- `scripts/kind/test-claim.sh 055`（10:26:00–10:26:18）在第 3 轮删除受阻时向该实验进程组发送 SIGINT。被中断的 POST 报告 `Unknown`、`0`、`TransportError`，脚本退出 1。退出处理调用门禁程序释放标记，随后确认实验命名空间没有 Job 或 Pod，节点校验仍通过。见 `055/terminating.log`、`055/cleanup.json` 和 `052/interrupt.log`。保留 029 集群供后续条件使用，默认 context 仍为 `kind-kind`。
 
 ## 条件 4 · 观察变化
 
