@@ -114,7 +114,7 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 )
 ```
 
-[调度脚本](../../scripts/kind/test-scheduling.sh) 先校验集群，按顺序用 `kubectl create -f` 提交[固定清单](../../deploy/kind/manifests/)。全部使用条件 1 预装的 BusyBox digest 和 `imagePullPolicy: Never`，放置约束只有 `mini-ai-platform.io/gpu-node=true`。每个阶段最多轮询 90 秒。按本轮创建的名称删除整个 Job，前台级联删除限时 60 秒。
+[调度脚本](../../scripts/kind/test-scheduling.sh) 先校验集群，等待两个工作节点的污点消退，再按顺序用 `kubectl create -f` 提交[固定清单](../../deploy/kind/manifests/)。全部使用条件 1 预装的 BusyBox digest 和 `imagePullPolicy: Never`，放置约束只有 `mini-ai-platform.io/gpu-node=true`。提交前用 `kubectl label --local` 在 Job 元数据上标记本轮 UUID 和用例，退出时按本轮标签清理。每个观测阶段最多轮询 90 秒，前台级联删除整个 Job 后最多轮询 60 秒。
 
 ### 运行 018 的关键输出
 
@@ -145,6 +145,13 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 - 逐阶段汇总所有命名空间中已绑定、未终止 Pod 的 GPU 请求，与上表一致，无超额，控制面没有 GPU Pod。释放前后 1-GPU Pod 的 UID 均为 `16413079-1b0c-4202-8bcb-6463fbf5fa9a`。退出后实验命名空间无 Job 或 Pod。
 - `.local/reports/k8s-gate/018/` 保存 `run.log`、提交的清单与创建响应、各阶段的 `*.pods.json`、`*.pods.txt`（含所在节点）、`*.events.json`、`*.nodes.json` 和 `*.nodes.txt`。014 的日志记录工具版本。018 使用工作区版本，脚本和清单的 SHA-256 见日志开头。
 - 空 context 和错误 context 均在创建报告前被拒绝。另在 019 中预置同前缀 Job 占用 4 个 GPU，脚本发现额外请求后退出 1，仅清理本轮创建的 Job。预置 Job 的 UID 和 Pod 归属不变，检查后单独删除。见 `013/guard.log`、`013/foreign.log` 和 `019/run.log`。
+
+### 评审后复测
+
+运行 020（08:56:42–08:57:17）从提交 `428c89e` 复跑了完整实验。018 与 020 的清单和脚本哈希一致，八个阶段的放置与分配量相同。以下两项检查单独验证了异常退出和启动时机。
+
+- 021 在首个 Job 创建后立即发送 TERM，复现了按名称登记前中断会漏清理的问题。核对 UID 后删除残留 Job，见 `021/cleanup.log`。改用本轮唯一标签后，022 在同一时点中断，脚本退出 1 且无残留。023 重做同前缀占用测试，已有 Job 仍被保留，见 `013/interrupt-022.log` 和 `013/foreign-023.log`。
+- 024 在 B 临时添加测试用 NoSchedule 污点，旧脚本在首个 Job 创建后报错。加入提交前轮询后，025 在污点存在时没有提交任何 Job，移除污点后自动继续，09:00:50 完成全部阶段并清理。见 `013/taint-025.log` 和 `025/run.log`。此检查模拟了 Ready 先于污点消退的窗口，012 实际观察到的是 NoExecute 污点。
 
 ## 条件 3 · 确定名称与同名处理
 

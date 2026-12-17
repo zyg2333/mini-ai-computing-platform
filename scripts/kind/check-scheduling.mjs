@@ -9,6 +9,13 @@ const gpu = "nvidia.com/gpu";
 const workers = new Map([["mini-ai-gate-worker", 4], ["mini-ai-gate-worker2", 2]]);
 const expectedUsage = new Map();
 
+function parseExpectation(value) {
+    const fields = /^([a-z]+):(\d+):(worker2?|either|pending)$/.exec(value);
+    assert.ok(fields, `Expected JOB:GPU:TARGET, got ${value}`);
+    const [, key, count, target] = fields;
+    return { key, count, target };
+}
+
 function checkAllocation() {
     const nodes = read(`${stage}.nodes`).items;
     assert.equal(nodes.length, 3);
@@ -41,18 +48,17 @@ function gpuBlocked({ metadata, spec, status }) {
     const failures = read(`${stage}.events`).items.filter(e =>
         e.involvedObject.uid === metadata.uid && e.reason === "FailedScheduling");
     if (!failures.length) return false;
-    const { message } = failures.at(-1);
-    console.log(metadata.name, "FailedScheduling:", message);
+    const messages = failures.map(event => event.message);
+    console.log(metadata.name, "FailedScheduling:", ...messages);
     // Both workers must reject the request. The control plane has its own taint.
-    for (const reason of [scheduled.message, message]) {
+    for (const reason of [scheduled.message, ...messages]) {
         assert.match(reason, /\b2 Insufficient nvidia\.com\/gpu\b/);
         assert.doesNotMatch(reason, /Insufficient (cpu|memory)|image/i);
     }
     return true;
 }
 
-for (const spec of expected) {
-    const [key, count, target] = spec.split(":");
+for (const { key, count, target } of expected.map(parseExpectation)) {
     const job = read(`${key}.job`).metadata;
     const belongsToJob = p => p.metadata.ownerReferences?.some(ref => ref.uid === job.uid);
     const owned = pods.filter(belongsToJob);

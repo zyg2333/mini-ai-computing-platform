@@ -18,33 +18,59 @@ git status --short -- deploy/kind scripts/kind
 sha256sum deploy/kind/manifests/*.yaml scripts/kind/*
 scripts/kind/verify.sh
 
-gate_tmp=$(mktemp -d)
-declare -A jobs=()
+# Identify the run before creation so cleanup also covers lost create responses.
+run_label="mini-ai-platform.io/scheduling-run=$(node -p 'crypto.randomUUID()')"
+case_key=mini-ai-platform.io/scheduling-case
+echo "$run_label"
+
 delete_jobs() {
-    gate_kubectl delete job "$@" --ignore-not-found --cascade=foreground --wait --timeout=60s
+    local selector=$run_label remaining deadline=$((SECONDS + 60))
+    if (( $# )); then selector+=",$case_key=$1"; fi
+    gate_kubectl delete jobs -l "$selector" --cascade=foreground --wait=false || return 1
+    while true; do
+        remaining=$(gate_kubectl get jobs -l "$selector" -o name) || return 1
+        [[ -n $remaining ]] || return 0
+        if (( SECONDS >= deadline )); then
+            echo "Timed out deleting $remaining" >&2
+            gate_kubectl get jobs,pods -o wide >&2
+            return 1
+        fi
+        sleep 1
+    done
 }
 
 cleanup() {
     local result=$?
-    if (( ${#jobs[@]} )); then
-        delete_jobs "${jobs[@]}" || result=1
-        gate_kubectl get jobs,pods -o wide || result=1
-    fi
+    trap '' INT TERM
+    delete_jobs || result=1
+    gate_kubectl get jobs,pods -o wide || result=1
     rm -rf "$gate_tmp"
     echo "[$(date -Is)] Run ${run##*/} exit $result"
     exit "$result"
 }
-trap cleanup EXIT
-trap 'exit 1' INT TERM
+gate_tmp=$(mktemp -d)
+trap 'rm -rf "$gate_tmp"' EXIT
 use_gate_credentials "$gate_tmp"
+
+# Immediately after a restart, Ready can precede removal of NoExecute.
+workers_untainted() {
+    local taints
+    taints=$(gate_kubectl get nodes "${workers[@]}" -o jsonpath='{.items[*].spec.taints[*].key}') || exit 1
+    [[ -n $taints ]] || return 0
+    echo "Waiting for worker taints to clear: $taints"
+    return 1
+}
+wait_for_nodes 90 workers_untainted "untainted workers"
+
+trap 'cleanup >&2' EXIT
+trap 'exit 1' INT TERM
 
 submit() {
     local key=$1 manifest=$2
     echo "[$(date -Is)] create $key from $manifest.yaml"
-    cp "deploy/kind/manifests/$manifest.yaml" "$run/$key.yaml"
+    gate_kubectl label --local -f "deploy/kind/manifests/$manifest.yaml" \
+        "$run_label" "$case_key=$key" -o yaml > "$run/$key.yaml"
     gate_kubectl create -f "$run/$key.yaml" -o json > "$run/$key.job.json"
-    jobs[$key]=$(node -p 'require("./" + process.argv[1]).metadata.name' "$run/$key.job.json")
-    echo "Created job/${jobs[$key]}"
 }
 
 observe() {
@@ -78,17 +104,14 @@ observe full four:4:worker two:2:worker2 one:1:pending
 submit control control
 observe control four:4:worker two:2:worker2 one:1:pending control:0:either
 
-delete_jobs "${jobs[four]}"
-unset 'jobs[four]'
+delete_jobs four
 observe released two:2:worker2 one:1:worker control:0:either
 
 # Keep the rescheduled Pod on the first worker. Free the second worker.
-delete_jobs "${jobs[two]}"
-unset 'jobs[two]'
+delete_jobs two
 observe free one:1:worker control:0:either
 submit fragment gpu-4
 observe fragmented one:1:worker control:0:either fragment:4:pending
 # Check again after another Pod has gone, without freeing any GPUs.
-delete_jobs "${jobs[control]}"
-unset 'jobs[control]'
+delete_jobs control
 observe rechecked one:1:worker fragment:4:pending
