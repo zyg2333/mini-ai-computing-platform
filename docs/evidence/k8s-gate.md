@@ -1,14 +1,33 @@
 # Kubernetes 可行性实验
 
+## 条件 1–5 实测汇总
+
+按[工单 08](../../.scratch/k8s-feasibility/issues/08-evidence-summary-and-handoff.md)移交实测证据。开发者已判定条件 1 通过。本记录不作 K/S 路线判定。
+
+| 条件 | 实测结果 | 一句话依据 | 缺失的实验条件 | 开发者判定或复核意见 | 运行编号 |
+|---|---|---|---|---|---|
+| [1 重建](#条件-1--重建与模拟-gpu) | 通过 | 两轮从零建群均通过校验，重复登记和重启后两个工作节点的容量与可分配量仍为 4/4、2/2。 | 无 | 通过，[独立复跑](#开发者复跑)无需补手工命令 | 011、012、101 |
+| [2 调度](#条件-2--扩展资源参与调度) | 通过 | 满载和碎片场景均因单节点 GPU 不足而阻塞，释放 4 个 GPU 后原先等待的 1-GPU Pod 获调度。 | 无 | 待开发者判定 | 034、035 |
+| [3 同名处理](#条件-3--确定名称与同名处理) | 通过 | 创建后重试认领同一 UID，冲突对象版本不变，删除中的对象未被认领，连接超时返回 `Unknown`。 | 无 | 待开发者复核 | 054、058 |
+| [4 观察](#条件-4--观察变化) | 通过 | informer 记录的可分配 GPU 数 2 → 3 → 2、Job 从运行到成功及 Pod 各阶段直至删除均与快照相符。 | 无 | 待开发者判定 | 042、045 |
+| [5 重启对账](#条件-5--重新列举与最小对账) | 通过 | 重启后的只读对账正确识别了停机期间的变化，空列表和列举失败时四个预期对象均为 `Unknown`。 | 无 | 待开发者判定 | 063、064 |
+
+- **未通过**的只有[工单 06 的补充实验](#补充证据--终止期调度失败)。实验条件齐全，但 065–068 的 `watch.log` 和 `binding.json` 均显示新 Pod 绑定时旧 Pod 已 Failed、尚未删除。条件 5 以重启对账为准。
+- **未确认**的实测项为零。待判定、待复核表示尚未收到开发者反馈，收到后在表中记录结论和依据。
+
+按表中编号查阅本地 `.local/reports/k8s-gate/<运行编号>/` 下的 `run.log` 和同目录的原始输出。点击条件名称可查看对应的命令、快照文件名和反例检查。
+
 [规格与判定口径](../../.scratch/k8s-feasibility/spec.md) · [工单 01](../../.scratch/k8s-feasibility/issues/01-gate-cluster-and-simulated-gpu.md) · [工单 02](../../.scratch/k8s-feasibility/issues/02-extended-resource-scheduling.md) · [工单 03](../../.scratch/k8s-feasibility/issues/03-gate-program-and-watch.md) · [工单 04](../../.scratch/k8s-feasibility/issues/04-deterministic-name-create-and-claim.md) · [工单 05](../../.scratch/k8s-feasibility/issues/05-relist-and-minimal-reconcile.md) · [工单 06](../../.scratch/k8s-feasibility/issues/06-optional-terminating-pod-scheduling.md) · [工单 07](../../.scratch/k8s-feasibility/issues/07-developer-rerun-cluster-setup.md)
 
 ## 环境与计时
 
-- 2026-12-17，UTC−06:00。首次执行 `kind create` 为 06:53:28（运行 002）。按开发者要求顺延两小时，**四小时预算从 08:53:28 开始，12:53:28 截止**。日志使用实际时间，重建不重置预算。
-- WSL2，Linux 6.6.87.2，linux/amd64，24 核，约 15.5 GiB，cgroup v2。`fs.inotify.max_user_instances` 保持 128。
+- 2026-12-17，UTC−06:00。首次执行 `kind create` 为 06:53:28（`002/run.log`）。按开发者要求顺延两小时，**四小时预算从 08:53:28 开始，12:53:28 截止**。窗口前的实测保留实际时间，不扣减预算。复测不重置截止时间。
+- 最后两轮[重建复测](#清理日志和登记脚本复测)为 20261217124756 和 20261217124903。12:50:29 完成重启校验，**12:50:32 已清理实验集群**，仅剩原有的 `kind`，见 `20261217124903/cleanup.log`。没有因预算到期而中断的项目。
+- 预算内的运行日志未记录 WSL 或 Docker 服务中断，**两者故障占时各计 0 分钟**。029、101 和最后两轮的 `run.log` 显示，BusyBox 多架构[镜像导入](#镜像导入)失败后，脚本自动按平台导入成功。回退耗时计入建群，未单独计时。
+- 环境和工具版本见 `002/run.log`。WSL2，Linux 6.6.87.2，linux/amd64，24 核，约 15.5 GiB，cgroup v2。`fs.inotify.max_user_instances` 保持 128。
 - Docker 客户端和服务端 29.10.2，containerd 镜像存储。kind v0.33.0，节点镜像 `kindest/node:v1.37.0`，kubectl v1.37.4，Go 1.27.5，Node.js v24.14.1。
-- 在专用 kind 集群和同名命名空间 `mini-ai-gate` 上测试。仅向 Node 的 `status.capacity` 合并写入 `nvidia.com/gpu`，轮询等待 kubelet 同步 `allocatable`。没有使用真实 GPU 或设备插件。
-- 原始记录在本地 `.local/reports/k8s-gate/<运行编号>/`，不入 Git。新实测使用未占用的至少三位数字，可用 `date +%Y%m%d%H%M%S` 按当前时间生成。复跑历史命令时替换原编号，离线核对和回放则沿用对应实测的编号。
+- 在专用 kind 集群和同名命名空间 `mini-ai-gate` 上测试。通过 Node 的 `status` 子资源登记 `nvidia.com/gpu` 的 `capacity`，轮询等待 kubelet 同步 `allocatable`。这种模拟方式不覆盖设备分配。
+- 原始记录不入 Git。新实测使用未占用的至少三位数字，可用 `date +%Y%m%d%H%M%S` 按当前时间生成。复跑历史命令时替换原编号，离线核对和回放则沿用对应实测的编号。
 
 ## 条件 1 · 重建与模拟 GPU
 
@@ -135,7 +154,7 @@ sed -n '/] kind get clusters$/,/^\[/p' ".local/reports/k8s-gate/$run/run.log" | 
 
 ## 条件 2 · 扩展资源参与调度
 
-**实现者实测通过，待开发者判定。** [工单 08](../../.scratch/k8s-feasibility/issues/08-evidence-summary-and-handoff.md) 跟踪判定结果。集群按单节点可用 GPU 数筛选节点，不保证 Best Fit。
+**实现者实测通过。** 集群按单节点可用 GPU 数筛选节点，不保证 Best Fit。
 
 ### 命令与复跑
 
@@ -188,7 +207,7 @@ sed -n '/] kind get clusters$/,/^\[/p' ".local/reports/k8s-gate/$run/run.log" | 
 
 ## 条件 3 · 确定名称与同名处理
 
-**实现者实测通过，待开发者复核。** 复用 029 集群，实验开始时 `scripts/kind/verify.sh` 确认节点就绪，两个工作节点为 4/4 和 2/2。
+**实现者实测通过。** 复用 029 集群，实验开始时 `scripts/kind/verify.sh` 确认节点就绪，两个工作节点为 4/4 和 2/2。
 
 ### 命令与复跑
 
@@ -239,9 +258,9 @@ KUBECONFIG=/dev/null go test -count=1 -v -run 'Test(CreateOrClaim|ReleaseHold)' 
 
 ## 条件 4 · 观察变化
 
-**实现者实测通过，待开发者判定。** 复用 029 集群。运行 037（09:34:11–09:34:45）和评审修复后的 042（09:41:53–09:42:33）各收到 22 条通知。节点登记和可分配量先后改变，短 Job 完成后前台级联删除，同一 Pod 的 Pending、Running、Succeeded 和删除通知齐全。
+**实现者实测通过。** 复用 029 集群。运行 037（09:34:11–09:34:45）和评审修复后的 042（09:41:53–09:42:33）各收到 22 条通知。节点登记和可分配量先后改变，短 Job 完成后前台级联删除，同一 Pod 的 Pending、Running、Succeeded 和删除通知齐全。
 
-前置条件为条件 1 通过且 informer 在运行。实验时实现者已在 011、012 完成条件 1 实测。每轮先核验节点，再等三个 informer 同步完成。[工单 08](../../.scratch/k8s-feasibility/issues/08-evidence-summary-and-handoff.md)跟踪条件 4 的开发者判定。
+前置条件为条件 1 通过且 informer 在运行。实验时实现者已在 011、012 完成条件 1 实测。每轮先核验节点，再等三个 informer 同步完成。
 
 ### 命令与复跑
 
@@ -327,7 +346,7 @@ KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-watch.sh 042
 
 ## 条件 5 · 重新列举与最小对账
 
-**实现者实测通过，待开发者判定。** 复用 029 集群，条件 3、4 已实测。运行 063（11:26:28–11:27:13）中，重启后的门禁程序识别了全部停机变化。空列表和连接超时都只得到四条 `Unknown`，恢复连接后分类与首次对账相同。
+**实现者实测通过。** 复用 029 集群，条件 3、4 已实测。运行 063（11:26:28–11:27:13）中，重启后的门禁程序识别了全部停机变化。空列表和连接超时都只得到四条 `Unknown`，恢复连接后分类与首次对账相同。
 
 ### 命令与复跑
 
@@ -439,4 +458,7 @@ KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-terminating-repla
 
 ## 未验证项
 
-设备分配、真实 GPU 和平台集成均未验证。本记录不作 K/S 路线判定。
+本实验使用独立门禁程序和模拟 GPU，未使用设备插件或真实 GPU。按[需求 §5](../requirements.md#5-深入方向--optional)，还缺以下验证。
+
+- **REQ-021** 的平台集成尚未验证，包括区分平台放行与 Pod 运行、结果回写、取消或失败后的状态收敛、重启后的写侧对账和额度只归还一次。条件 5 只验证只读分类。
+- **REQ-022** 的参数扫描尚未验证，包括不同负载下保护节点对平均等待、最大等待的影响及代价。集群调度实验不保证 Best Fit。
