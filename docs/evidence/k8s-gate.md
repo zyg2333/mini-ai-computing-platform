@@ -1,6 +1,6 @@
 # Kubernetes 可行性实验
 
-[规格与判定口径](../../.scratch/k8s-feasibility/spec.md) · [工单 01](../../.scratch/k8s-feasibility/issues/01-gate-cluster-and-simulated-gpu.md) · [工单 02](../../.scratch/k8s-feasibility/issues/02-extended-resource-scheduling.md)
+[规格与判定口径](../../.scratch/k8s-feasibility/spec.md) · [工单 01](../../.scratch/k8s-feasibility/issues/01-gate-cluster-and-simulated-gpu.md) · [工单 02](../../.scratch/k8s-feasibility/issues/02-extended-resource-scheduling.md) · [工单 03](../../.scratch/k8s-feasibility/issues/03-gate-program-and-watch.md)
 
 ## 环境与计时
 
@@ -155,7 +155,48 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 
 ## 条件 4 · 观察变化
 
-**未确认**。未采集 informer 的 watch 通知。
+**实现者实测通过，待开发者判定。** 复用 029 集群。运行 037（09:34:11–09:34:45）收到 22 条通知。节点登记和可分配量先后改变，短 Job 完成后前台级联删除，同一 Pod 的 Pending、Running、Succeeded 和删除通知齐全。
+
+### 命令与复跑
+
+在已有的实验集群上，从仓库根目录运行。单独观察时等待 stderr 显示 `watch ready`，以 Ctrl+C 停止。自动复跑时只需运行第二个命令，换用未占用的运行编号。
+
+```bash
+KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" go run ./cmd/k8s-gate watch
+KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-watch.sh 037
+```
+
+[门禁程序](../../cmd/k8s-gate/)使用 client-go v0.37.4，要求当前 context 及其引用的集群名均为 `kind-mini-ai-gate`。三个 informer 分别按 `mini-ai-platform.io/gpu-node=true` 监听 Node，按 `mini-ai-platform.io/managed-by=mini-ai-gate` 监听实验命名空间的 Job 和 Pod。stdout 只记录 watch 通知，跳过初始同步，不周期性重同步。时间为客户端记录通知的 UTC 时间。各资源流独立到达，跨流顺序按客户端记录时间解释。
+
+[实测脚本](../../scripts/kind/test-watch.sh)构建并启动 `k8s-gate watch`，执行 `kubectl patch node mini-ai-gate-worker2 --subresource=status --type=merge` 两次，分别只将 GPU capacity 写为 3 和 2。每次看到对应的 allocatable 修改通知后再用 `kubectl get node` 取快照。随后用 `kubectl create -f` 提交带三项归属标签的短 Job，Pod 模板带相同标签，使用预装镜像执行 `sleep 5`。按日志触发 `kubectl get pods` 和 `kubectl get job`，成功后按本轮标签执行 `kubectl delete jobs --cascade=foreground`，删除后 `kubectl get jobs,pods` 确认本轮对象为空。
+
+### 通知与快照
+
+037 的 Job 为 `mini-ai-t6042ac07-d9ff-47ca-aa93-13413c1456c1-r1`，Pod 在该名称末尾加 `-cdfxq`。下表摘录 `watch.log`，时间保留毫秒。中间状态的 Node 版本取自补丁响应，稳定状态取自独立读取。Job 和 Pod 分别按 UID 核对，Pod 的属主 UID 指向所创建的 Job。
+
+| UTC | 对象 | 通知 | resourceVersion | 关键字段 | 对照文件 |
+|---|---|---|---|---|---|
+| 15:34:19.567 | worker2 | MODIFIED | 3041 | capacity=3 allocatable=2 | patch-3.json |
+| 15:34:21.104 | worker2 | MODIFIED | 3046 | capacity=3 allocatable=3 | gpu-3.json |
+| 15:34:21.994 | worker2 | MODIFIED | 3048 | capacity=2 allocatable=3 | patch-2.json |
+| 15:34:31.222 | worker2 | MODIFIED | 3064 | capacity=2 allocatable=2 | gpu-2.json |
+| 15:34:36.109 | Job | ADDED | 3071 | active=0 succeeded=0 failed=0 | created.json |
+| 15:34:36.115 | Pod | ADDED | 3072 | Pending，未绑定 | 初次通知 |
+| 15:34:36.126 | Pod | MODIFIED | 3077 | Pending，worker2 | Pending.json |
+| 15:34:36.824 | Pod | MODIFIED | 3083 | Running，worker2 | Running.json |
+| 15:34:37.120 | Job | MODIFIED | 3084 | active=1 succeeded=0 failed=0 | active.json |
+| 15:34:43.945 | Pod | MODIFIED | 3099 | Succeeded，worker2 | Succeeded.json |
+| 15:34:44.804 | Job | MODIFIED | 3104 | active=0 succeeded=1 failed=0 | succeeded.json |
+| 15:34:45.361 | Pod | DELETED | 3108 | Succeeded，worker2 | deleted.json 为空列表 |
+| 15:34:45.367 | Job | DELETED | 3109 | active=0 succeeded=1 failed=0 | deleted.json 为空列表 |
+
+原始报告目录包含命令输出、源文件 SHA-256、`job.yaml`、`watch.log`、`watch.err` 和 JSON 快照。可用 `node scripts/kind/check-watch.mjs .local/reports/k8s-gate/037` 离线[核对](../../scripts/kind/check-watch.mjs)同一资源的通知顺序、版本和字段。删除后的空列表只证明对象已消失，删除版本来自 watch。
+
+### 反例检查
+
+- 门禁程序未读取 Event 对象，未轮询对象状态。脚本仅读取本地日志等待通知，单步限时 60 秒。未使用 `kubectl -w`。036 回放时分别删去 GPU 生效、Job 运行、Pod Pending、Running 或任一删除通知，或篡改 Running 节点，核对均失败。
+- 036 用临时配置验证，空 context、其他 context、同名 context 指向其他集群名均退出 1。初始同步未把已有节点记成新增。
+- 038（09:35:44–09:35:49）在同一命名空间运行两个不带任务 ID 和轮次标签的对照 Job。两者都完成并删除。只有托管者为 `mini-ai-gate` 的 Job、Pod 产生通知，托管者为 `other` 的两者均未出现。详见 `038/filters.log` 和 `038/watch.log`。监听筛选仅要求托管者匹配，认领需核对三个标签。
 
 ## 条件 5 · 重新列举与最小对账
 
