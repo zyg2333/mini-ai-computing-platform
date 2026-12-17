@@ -33,7 +33,9 @@ if [[ ! -e $KUBECONFIG ]]; then
     kubectl config set current-context "$context"
 fi
 step scripts/kind/clean.sh
+echo "[$(date -Is)] kind get clusters"
 clusters=$(kind get clusters)
+printf '%s\n' "$clusters"
 if grep -Fxq "$cluster" <<<"$clusters"; then
     echo "$cluster still exists after cleanup" >&2
     exit 1
