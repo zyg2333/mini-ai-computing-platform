@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
+	"time"
 
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -29,14 +33,45 @@ func main() {
 }
 
 func run(ctx context.Context, args []string) error {
-	if len(args) != 1 || args[0] != "watch" {
-		return fmt.Errorf("usage: k8s-gate watch")
+	watch := len(args) == 1 && args[0] == "watch"
+	claim := len(args) == 3 && args[0] == "claim"
+	release := len(args) == 4 && args[0] == "release-hold"
+	if !watch && !claim && !release {
+		return fmt.Errorf("usage: k8s-gate watch | claim TASK_ID ROUND | release-hold TASK_ID ROUND UID")
 	}
 	client, err := gateClient()
 	if err != nil {
 		return err
 	}
-	return WatchResources(ctx, client, os.Stdout)
+	if watch {
+		return WatchResources(ctx, client, os.Stdout)
+	}
+
+	round, err := strconv.Atoi(args[2])
+	if err != nil || round < 0 || args[1] == "" {
+		return fmt.Errorf("expected a task ID and a non-negative round")
+	}
+	id := JobIdentity{TaskID: args[1], Round: round}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	jobs := client.BatchV1().Jobs(namespace)
+	if release {
+		return ReleaseHold(ctx, jobs, id, types.UID(args[3]))
+	}
+	result, err := CreateOrClaim(ctx, jobs, id)
+	if result.Outcome == "" {
+		return err
+	}
+	if writeErr := json.NewEncoder(os.Stdout).Encode(result); writeErr != nil {
+		return writeErr
+	}
+	if err != nil {
+		return err
+	}
+	if result.Outcome != "Created" && result.Outcome != "Claimed" {
+		return fmt.Errorf("cannot claim %s: %s", result.Name, result.Outcome)
+	}
+	return nil
 }
 
 func gateClient() (*kubernetes.Clientset, error) {
