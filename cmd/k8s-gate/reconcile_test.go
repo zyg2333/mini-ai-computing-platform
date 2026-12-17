@@ -108,7 +108,7 @@ func TestReconcile(t *testing.T) {
 			}
 		})
 	}
-	for _, outcome := range []ReconcileOutcome{jobMatch, jobMissing, jobExtra, jobMismatch, reconcileUnknown} {
+	for _, outcome := range []ReconcileOutcome{reconcileMatch, reconcileMissing, reconcileExtra, reconcileMismatch, reconcileUnknown} {
 		if !covered[outcome] {
 			t.Errorf("missing case for %s", outcome)
 		}

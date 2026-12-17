@@ -30,11 +30,11 @@ const (
 type ReconcileOutcome string
 
 const (
-	jobMatch         ReconcileOutcome = "Match"
-	jobMissing       ReconcileOutcome = "Missing"
-	jobExtra         ReconcileOutcome = "Extra"
-	jobMismatch      ReconcileOutcome = "Mismatch"
-	reconcileUnknown ReconcileOutcome = "Unknown"
+	reconcileMatch    ReconcileOutcome = "Match"
+	reconcileMissing  ReconcileOutcome = "Missing"
+	reconcileExtra    ReconcileOutcome = "Extra"
+	reconcileMismatch ReconcileOutcome = "Mismatch"
+	reconcileUnknown  ReconcileOutcome = "Unknown"
 )
 
 type ReconcileResult struct {
@@ -54,13 +54,13 @@ type ReconcileReport struct {
 
 type expectation struct {
 	id    JobIdentity
-	index int
+	index int // Position in the report, preserving the order in the expected file.
 }
 
 // Reconcile takes a fresh snapshot and writes one report even on a failed LIST.
-func Reconcile(ctx context.Context, jobs JobLister, data []byte, out io.Writer) error {
+func Reconcile(ctx context.Context, jobs JobLister, expectedJSON []byte, out io.Writer) error {
 	var report ReconcileReport
-	byName, err := report.loadExpected(data)
+	byName, err := report.loadExpected(expectedJSON)
 	if err != nil {
 		return err
 	}
@@ -78,14 +78,14 @@ func Reconcile(ctx context.Context, jobs JobLister, data []byte, out io.Writer) 
 	return errors.Join(err, json.NewEncoder(out).Encode(report))
 }
 
-func (r *ReconcileReport) loadExpected(data []byte) (map[string]expectation, error) {
+func (r *ReconcileReport) loadExpected(expectedJSON []byte) (map[string]expectation, error) {
 	var expected []struct {
 		TaskID string   `json:"taskID"`
 		Round  *int     `json:"round"` // Zero is valid, omission isn't.
 		Name   string   `json:"name"`
 		State  JobState `json:"state"`
 	}
-	if err := json.Unmarshal(data, &expected); err != nil {
+	if err := json.Unmarshal(expectedJSON, &expected); err != nil {
 		return nil, err
 	}
 	if expected == nil {
@@ -119,7 +119,7 @@ func (r *ReconcileReport) loadExpected(data []byte) (map[string]expectation, err
 
 func (r *ReconcileReport) compare(byName map[string]expectation, jobs []batchv1.Job) {
 	for i := range r.Results {
-		r.Results[i].Outcome = jobMissing
+		r.Results[i].Outcome = reconcileMissing
 	}
 	for i := range jobs {
 		job := &jobs[i]
@@ -128,7 +128,7 @@ func (r *ReconcileReport) compare(byName map[string]expectation, jobs []batchv1.
 		}
 		want, found := byName[job.Name]
 		if !found || !want.id.Matches(job.Labels) {
-			result.Outcome = jobExtra
+			result.Outcome = reconcileExtra
 			if found {
 				// The expected identity is missing, but the name is occupied.
 				r.Results[want.index].OwnershipMismatch = true
@@ -138,9 +138,9 @@ func (r *ReconcileReport) compare(byName map[string]expectation, jobs []batchv1.
 			continue
 		}
 		result.Expected = r.Results[want.index].Expected
-		result.Outcome = jobMismatch
+		result.Outcome = reconcileMismatch
 		if result.Expected == result.Actual {
-			result.Outcome = jobMatch
+			result.Outcome = reconcileMatch
 		}
 		r.Results[want.index] = result
 	}
