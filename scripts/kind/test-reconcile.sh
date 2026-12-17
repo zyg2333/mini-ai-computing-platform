@@ -10,17 +10,20 @@ fi
 open_gate_report "$1"
 echo "Seed r4 with ${2:-claim}"
 template=deploy/kind/manifests/reconcile.yaml.tmpl
-sha256sum cmd/k8s-gate/*.go go.mod go.sum scripts/kind/{test-reconcile.sh,check-reconcile.mjs,gate.bash} "$template"
+sources=(cmd/k8s-gate/*.go go.mod go.sum scripts/kind/{test-reconcile.sh,check-reconcile.mjs,gate.bash,verify.sh} "$template")
+git status --porcelain -- "${sources[@]}"
+sha256sum "${sources[@]}"
 scripts/kind/verify.sh
 gate_tmp=$(mktemp -d)
 trap 'rm -rf "$gate_tmp"' EXIT
 gate=$gate_tmp/k8s-gate
 KUBECONFIG=/dev/null go test -count=1 -v -run TestReconcile ./cmd/k8s-gate | tee "$run/fake.log"
 go build -buildvcs=false -o "$gate" ./cmd/k8s-gate
+sha256sum "$gate" | awk '{print "k8s-gate SHA-256", $1}'
 use_gate_credentials "$gate_tmp"
 task=$(node -p 'crypto.randomUUID()')
 prefix="mini-ai-t$task-r"
-manager="mini-ai-platform.io/managed-by=$cluster"
+manager="mini-ai-platform.io/managed-by=mini-ai-gate"
 selector="$manager,mini-ai-platform.io/task-id=$task"
 cat > "$run/expected.json" <<JSON
 [

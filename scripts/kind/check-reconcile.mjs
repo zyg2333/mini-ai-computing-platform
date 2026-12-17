@@ -8,9 +8,9 @@ const json = stage => JSON.parse(read(stage + ".json"));
 const expected = json("expected");
 const taskID = expected[0].taskID;
 assert.ok(taskID);
-const name = round => `mini-ai-t${taskID}-r${round}`;
+const jobName = round => `mini-ai-t${taskID}-r${round}`;
 assert.deepEqual(expected, [1, 2, 3, 4].map(round => ({
-    taskID, round, name: name(round), state: round === 4 ? "Succeeded" : "Running",
+    taskID, round, name: jobName(round), state: round === 4 ? "Succeeded" : "Running",
 })));
 
 const operations = new Map();
@@ -29,11 +29,15 @@ assert.deepEqual([...operations.keys()], [
     "create r5", "keep r3", "restart", "inject failure", "restore",
 ]);
 assert.match(read("watch.err"), /watch ready/);
-const watch = read("watch.log");
-assert.ok(watch.includes(`kind=Job type=ADDED name=${name(1)} `));
-for (const line of watch.split("\n")) {
+const added = new Set();
+for (const line of read("watch.log").split("\n")) {
     const time = line.match(/^time=(\S+)/)?.[1];
     assert.ok(time && Date.parse(time) <= operations.get("watch stopped"), line);
+    const job = line.match(/^time=\S+ kind=Job type=ADDED name=(\S+) /)?.[1];
+    if (job && Date.parse(time) >= operations.get("watch ready")) added.add(job);
+}
+for (const { name } of expected) {
+    assert.ok(added.has(name), `missing Job ADDED for ${name} before shutdown`);
 }
 
 // Kubernetes timestamps on these objects have only second precision.
@@ -47,7 +51,7 @@ function snapshot(stage, rounds) {
     assert.equal(items.length, rounds.length, stage);
     const jobs = new Map();
     for (const round of rounds) {
-        const job = items.find(j => j.metadata.name === name(round));
+        const job = items.find(j => j.metadata.name === jobName(round));
         assert.ok(job, `${stage} r${round}`);
         const { metadata, status } = job;
         assert.equal(metadata.namespace, "mini-ai-gate");
@@ -75,11 +79,11 @@ for (const stage of ["after", "restored"]) {
     assert.deepEqual(snapshot(stage, [1, 3, 4, 5]), current, stage);
 }
 const rows = [
-    { name: name(1), expected: "Running", actual: "Succeeded", outcome: "Mismatch", ...current.get(1) },
-    { name: name(2), expected: "Running", outcome: "Missing" },
-    { name: name(3), expected: "Running", actual: "Running", outcome: "Match", ...current.get(3) },
-    { name: name(4), expected: "Succeeded", actual: "Succeeded", outcome: "Match", ...current.get(4) },
-    { name: name(5), actual: "Running", outcome: "Extra", ...current.get(5) },
+    { name: jobName(1), expected: "Running", actual: "Succeeded", outcome: "Mismatch", ...current.get(1) },
+    { name: jobName(2), expected: "Running", outcome: "Missing" },
+    { name: jobName(3), expected: "Running", actual: "Running", outcome: "Match", ...current.get(3) },
+    { name: jobName(4), expected: "Succeeded", actual: "Succeeded", outcome: "Match", ...current.get(4) },
+    { name: jobName(5), actual: "Running", outcome: "Extra", ...current.get(5) },
 ];
 for (const stage of ["restart", "recovered"]) {
     const report = json(stage);
