@@ -1,6 +1,6 @@
 # Kubernetes 可行性实验
 
-[规格与判定口径](../../.scratch/k8s-feasibility/spec.md) · [工单 01](../../.scratch/k8s-feasibility/issues/01-gate-cluster-and-simulated-gpu.md)
+[规格与判定口径](../../.scratch/k8s-feasibility/spec.md) · [工单 01](../../.scratch/k8s-feasibility/issues/01-gate-cluster-and-simulated-gpu.md) · [工单 02](../../.scratch/k8s-feasibility/issues/02-extended-resource-scheduling.md)
 
 ## 环境与计时
 
@@ -98,7 +98,53 @@ OK mini-ai-gate-worker2 Ready=True control=false gpu-node=true capacity=2 alloca
 
 ## 条件 2 · 扩展资源参与调度
 
-**未确认**。未提交调度实验的 Job。
+**实现者实测通过，待开发者判定。** 调度器在两个工作节点上分别用满了 4 和 2 个模拟 GPU。释放资源后，等待的 Pod 得以运行。全局空闲 5 个、单节点最多空闲 3 个时，申请 4 个的 Pod 仍未获分配。集群不保证 Best Fit。
+
+### 命令与复跑
+
+2026-12-17 在仓库根目录执行。运行 014（08:48:27–08:49:32）从实验集群不存在开始，完成镜像导入、登记和校验。运行 018（08:53:31–08:54:07）执行完整调度实验。复跑时换用未占用的编号。已有通过校验的实验集群时，选择相同的专用配置，只执行最后一条脚本命令即可。建群步骤会删除并重建实验集群。
+
+```bash
+(
+    set -euo pipefail
+    export KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig"
+    kubectl config set current-context kind-mini-ai-gate
+    scripts/kind/test-cluster.sh 014
+    scripts/kind/test-scheduling.sh 018
+)
+```
+
+[调度脚本](../../scripts/kind/test-scheduling.sh) 先校验集群，按顺序用 `kubectl create -f` 提交[固定清单](../../deploy/kind/manifests/)。全部使用条件 1 预装的 BusyBox digest 和 `imagePullPolicy: Never`，放置约束只有 `mini-ai-platform.io/gpu-node=true`。每个阶段最多轮询 90 秒。按本轮创建的名称删除整个 Job，前台级联删除限时 60 秒。
+
+### 运行 018 的关键输出
+
+表中 A 和 B 分别为 `mini-ai-gate-worker` 和 `mini-ai-gate-worker2`。GPU 列取自 `kubectl describe nodes` 的 Allocated resources 中 `nvidia.com/gpu` 的 Requests，两个节点的登记数始终为 4、2。
+
+| 阶段 | A / B 已申请 GPU | Pod 与调度结果 |
+|---|---|---|
+| four | 4 / 0 | `gpu-4-sr429-h2gmt` 在 A 运行 |
+| saturated | 4 / 2 | `gpu-2-xl6dk-wsfpj` 在 B 运行 |
+| full | 4 / 2 | `gpu-1-jhh9v-zmg9m` Pending，未绑定节点 |
+| control | 4 / 2 | 不申请 GPU 的 `control-pkm9k-q4x2m` 在 B 运行，1-GPU Pod 仍 Pending |
+| released | 1 / 2 | 删除 Job `gpu-4-sr429` 后，同一个 1-GPU Pod 在 A 运行 |
+| free | 1 / 0 | 删除 Job `gpu-2-xl6dk` 后，A 空闲 3、B 空闲 2 |
+| fragmented | 1 / 0 | 再次提交 4-GPU 清单，`gpu-4-cbvrf-7wfwm` Pending，未绑定节点 |
+| rechecked | 1 / 0 | 删除对照 Job 后，同一 4-GPU Pod 仍 Pending，调度失败计数由 1 增至 2 |
+
+两次阻塞时 Pod 均为 `PodScheduled=False`、`reason=Unschedulable`。按 Pod UID 匹配到以下 Event 对象，两者的消息首句相同。
+
+```text
+14:53:44Z  gpu-1-jhh9v-zmg9m.18f21235f8395171  FailedScheduling
+14:53:58Z  gpu-4-cbvrf-7wfwm.18f212395595671d  FailedScheduling
+0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 Insufficient nvidia.com/gpu.
+```
+
+### 反例检查与原始记录
+
+- 只有控制面带 NoSchedule 污点，两个工作节点都没有污点。两者均报告 GPU 不足，未报告 CPU 不足。等待的 Pod 尚未绑定节点，无镜像拉取错误。相同镜像已在两个工作节点运行，对照 Job 在满载时也能运行。
+- 逐阶段汇总所有命名空间中已绑定、未终止 Pod 的 GPU 请求，与上表一致，无超额，控制面没有 GPU Pod。释放前后 1-GPU Pod 的 UID 均为 `16413079-1b0c-4202-8bcb-6463fbf5fa9a`。退出后实验命名空间无 Job 或 Pod。
+- `.local/reports/k8s-gate/018/` 保存 `run.log`、提交的清单与创建响应、各阶段的 `*.pods.json`、`*.pods.txt`（含所在节点）、`*.events.json`、`*.nodes.json` 和 `*.nodes.txt`。014 的日志记录工具版本。018 使用工作区版本，脚本和清单的 SHA-256 见日志开头。
+- 空 context 和错误 context 均在创建报告前被拒绝。另在 019 中预置同前缀 Job 占用 4 个 GPU，脚本发现额外请求后退出 1，仅清理本轮创建的 Job。预置 Job 的 UID 和 Pod 归属不变，检查后单独删除。见 `013/guard.log`、`013/foreign.log` 和 `019/run.log`。
 
 ## 条件 3 · 确定名称与同名处理
 
