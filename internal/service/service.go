@@ -95,7 +95,7 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 			return err
 		}
 		started = true
-		return s.schedule(ctx, tx, nil)
+		return s.schedule(ctx, tx, s.now().UTC(), nil)
 	})
 	return started && err == nil, err
 }

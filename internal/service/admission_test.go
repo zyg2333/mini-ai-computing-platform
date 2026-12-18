@@ -20,6 +20,14 @@ import (
 
 var fixedTime = time.Date(2026, 12, 18, 10, 30, 25, 123456789, time.UTC)
 
+func withAdvancingClock(start time.Time) service.Option {
+	return service.WithClock(func() time.Time {
+		now := start
+		start = start.Add(time.Second)
+		return now
+	})
+}
+
 func startTasks(t *testing.T, nodes string, options ...service.Option) *service.Service {
 	t.Helper()
 	var args []string
@@ -48,7 +56,9 @@ func startPlatform(t *testing.T, path string, args []string, options ...service.
 	if err != nil {
 		t.Fatal(err)
 	}
-	options = append(options, service.WithPolicies(cfg.Policies), service.WithClock(func() time.Time { return fixedTime }))
+	defaultClock := service.WithClock(func() time.Time { return fixedTime })
+	options = append([]service.Option{defaultClock}, options...)
+	options = append(options, service.WithPolicies(cfg.Policies))
 	svc := service.New(db, options...)
 	if err := svc.Start(t.Context(), cfg.Mode, cfg.Topology); err != nil {
 		db.Close()
@@ -150,6 +160,13 @@ func requirePlacement(t *testing.T, task domain.Task, node string, numbers ...in
 	want := &domain.Placement{NodeName: node, SlotNumbers: numbers}
 	if task.Status != domain.Running || task.QueueReason != nil || !reflect.DeepEqual(task.Placement, want) {
 		t.Fatalf("%s = %s on %+v, want running on %+v", task.Name, task.Status, task.Placement, want)
+	}
+}
+
+func requireAdmittedAt(t *testing.T, task domain.Task, want time.Time) {
+	t.Helper()
+	if task.AdmittedAt == nil || *task.AdmittedAt != want {
+		t.Errorf("%s admitted at %v, want %v", task.Name, task.AdmittedAt, want)
 	}
 }
 
@@ -330,10 +347,15 @@ func TestRestartWithRunnableFirstAdmitsInSubmissionOrder(t *testing.T) {
 	before := snapshot(t, strict.svc)
 	strict.checkAndClose()
 
-	restarted := startPlatform(t, path, nil)
+	restartTime := fixedTime.Add(time.Hour)
+	restarted := startPlatform(t, path, nil, withAdvancingClock(restartTime))
 	svc := restarted.svc
-	requirePlacement(t, getTask(t, svc, e.ID), "node-a", 3)
-	requirePlacement(t, getTask(t, svc, f.ID), "node-b", 0)
+	admittedE := getTask(t, svc, e.ID)
+	admittedF := getTask(t, svc, f.ID)
+	requirePlacement(t, admittedE, "node-a", 3)
+	requirePlacement(t, admittedF, "node-b", 0)
+	requireAdmittedAt(t, admittedE, restartTime)
+	requireAdmittedAt(t, admittedF, restartTime)
 	requireQueued(t, getTask(t, svc, r.ID), domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 1})
 	if got := getTask(t, svc, p.ID); !reflect.DeepEqual(got, p) {
 		t.Errorf("running task changed on restart: %+v", got)
@@ -341,10 +363,10 @@ func TestRestartWithRunnableFirstAdmitsInSubmissionOrder(t *testing.T) {
 	after := snapshot(t, svc)
 	wantHistory := before.history
 	wantHistory[e.ID] = append(wantHistory[e.ID], domain.TaskEvent{
-		Kind: domain.Admitted, OccurredAt: fixedTime, Details: domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{3}},
+		Kind: domain.Admitted, OccurredAt: restartTime, Details: domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{3}},
 	})
 	wantHistory[f.ID] = append(wantHistory[f.ID], domain.TaskEvent{
-		Kind: domain.Admitted, OccurredAt: fixedTime, Details: domain.EventDetails{NodeName: "node-b", SlotNumbers: []int{0}},
+		Kind: domain.Admitted, OccurredAt: restartTime, Details: domain.EventDetails{NodeName: "node-b", SlotNumbers: []int{0}},
 	})
 	if !reflect.DeepEqual(after.history, wantHistory) {
 		t.Errorf("history after restart = %+v, want %+v", after.history, wantHistory)
@@ -548,19 +570,30 @@ func events(t *testing.T, svc *service.Service, id string) []domain.TaskEvent {
 }
 
 func TestSubmissionAndAdmissionHistory(t *testing.T) {
-	svc := startTasks(t, "", servicetest.WithTaskIDs())
+	startedAt := fixedTime.Add(time.Hour)
+	svc := startTasks(t, "", servicetest.WithTaskIDs(), withAdvancingClock(startedAt))
+	// Startup uses the first tick. Each submission takes the next one.
+	atA := startedAt.Add(time.Second)
 	a := submit(t, svc, "A", 4)
+	if a.SubmittedAt != atA {
+		t.Errorf("A submitted at %v, want %v", a.SubmittedAt, atA)
+	}
+	requireAdmittedAt(t, a, atA)
+	if got := getTask(t, svc, a.ID); !reflect.DeepEqual(got, a) {
+		t.Errorf("stored A = %+v, want %+v", got, a)
+	}
 	wantA := []domain.TaskEvent{
-		{Kind: domain.Submitted, OccurredAt: fixedTime, Details: domain.EventDetails{Name: "A", RequestedGPUs: 4}},
-		{Kind: domain.Admitted, OccurredAt: fixedTime, Details: domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0, 1, 2, 3}}},
+		{Kind: domain.Submitted, OccurredAt: atA, Details: domain.EventDetails{Name: "A", RequestedGPUs: 4}},
+		{Kind: domain.Admitted, OccurredAt: atA, Details: domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0, 1, 2, 3}}},
 	}
 	if got := events(t, svc, a.ID); !reflect.DeepEqual(got, wantA) {
 		t.Fatalf("A events = %+v, want %+v", got, wantA)
 	}
+	atB := atA.Add(time.Second)
 	b := submit(t, svc, "B", 2)
 	wantB := []domain.TaskEvent{
-		{Kind: domain.Submitted, OccurredAt: fixedTime, Details: domain.EventDetails{Name: "B", RequestedGPUs: 2}},
-		{Kind: domain.Admitted, OccurredAt: fixedTime, Details: domain.EventDetails{NodeName: "node-b", SlotNumbers: []int{0, 1}}},
+		{Kind: domain.Submitted, OccurredAt: atB, Details: domain.EventDetails{Name: "B", RequestedGPUs: 2}},
+		{Kind: domain.Admitted, OccurredAt: atB, Details: domain.EventDetails{NodeName: "node-b", SlotNumbers: []int{0, 1}}},
 	}
 	if got := events(t, svc, b.ID); !reflect.DeepEqual(got, wantB) {
 		t.Fatalf("B events = %+v, want %+v", got, wantB)
@@ -568,9 +601,10 @@ func TestSubmissionAndAdmissionHistory(t *testing.T) {
 	if got := events(t, svc, a.ID); !reflect.DeepEqual(got, wantA) {
 		t.Fatalf("A history changed after B: %+v", got)
 	}
+	atC := atB.Add(time.Second)
 	c := submit(t, svc, "C", 1)
 	wantC := []domain.TaskEvent{
-		{Kind: domain.Submitted, OccurredAt: fixedTime, Details: domain.EventDetails{Name: "C", RequestedGPUs: 1}},
+		{Kind: domain.Submitted, OccurredAt: atC, Details: domain.EventDetails{Name: "C", RequestedGPUs: 1}},
 	}
 	for id, want := range map[string][]domain.TaskEvent{a.ID: wantA, b.ID: wantB, c.ID: wantC} {
 		if got := events(t, svc, id); !reflect.DeepEqual(got, want) {

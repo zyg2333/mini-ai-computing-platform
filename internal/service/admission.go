@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -51,7 +52,7 @@ func (s *Service) Submit(ctx context.Context, rawName string, gpus int) (domain.
 		if err := tx.InsertTask(ctx, task); err != nil {
 			return err
 		}
-		return s.schedule(ctx, tx, &task)
+		return s.schedule(ctx, tx, task.SubmittedAt, &task)
 	})
 	if err != nil {
 		// Only expose our own rejection, even if the transaction wraps it.
@@ -63,9 +64,9 @@ func (s *Service) Submit(ctx context.Context, rawName string, gpus int) (domain.
 	return task, nil
 }
 
-// schedule runs inside the caller's write transaction. On submission it also
-// fills in the new task's state at the end of the round.
-func (s *Service) schedule(ctx context.Context, tx *store.Tx, submitted *domain.Task) error {
+// schedule uses the caller's write transaction and timestamp for the whole round.
+// On submission it also fills in the new task's state at the end of the round.
+func (s *Service) schedule(ctx context.Context, tx *store.Tx, at time.Time, submitted *domain.Task) error {
 	nodes, err := tx.NodeOccupancy(ctx)
 	if err != nil {
 		return err
@@ -83,7 +84,6 @@ func (s *Service) schedule(ctx context.Context, tx *store.Tx, submitted *domain.
 		if err := admitted.TransitionTo(domain.Running); err != nil {
 			return err
 		}
-		at := s.now().UTC()
 		if err := tx.Admit(ctx, admitted.ID, admission.Placement, at); err != nil {
 			return err
 		}
