@@ -13,9 +13,9 @@ import (
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
-func (s *Service) Submit(ctx context.Context, name string, gpus int) (domain.Task, error) {
-	name = strings.TrimSpace(name)
-	if err := validateTaskName(name); err != nil {
+func (s *Service) Submit(ctx context.Context, rawName string, gpus int) (domain.Task, error) {
+	name, err := normalizeTaskName(rawName)
+	if err != nil {
 		return domain.Task{}, err
 	}
 	if gpus < 1 {
@@ -25,7 +25,7 @@ func (s *Service) Submit(ctx context.Context, name string, gpus int) (domain.Tas
 	defer s.writeMu.Unlock()
 	var task domain.Task
 	var rejection error
-	err := s.db.Write(ctx, func(tx *store.Tx) error {
+	err = s.db.Write(ctx, func(tx *store.Tx) error {
 		limit, err := tx.MaxNodeCapacity(ctx)
 		if err != nil {
 			return err
@@ -88,25 +88,29 @@ func (s *Service) Submit(ctx context.Context, name string, gpus int) (domain.Tas
 	return task, nil
 }
 
-func validateTaskName(name string) error {
+const taskNameSymbols = "-_."
+
+func normalizeTaskName(raw string) (string, error) {
 	const maxRunes = 64
+	name := strings.TrimSpace(raw)
 	if name == "" {
-		return invalidTaskName("任务名称不能为空")
+		return "", invalidTaskName("任务名称不能为空")
 	}
 	if utf8.RuneCountInString(name) > maxRunes {
-		return invalidTaskName(fmt.Sprintf("任务名称不能超过 %d 个字符（按 Unicode 码点计算）", maxRunes))
+		return "", invalidTaskName(fmt.Sprintf("任务名称不能超过 %d 个字符（按 Unicode 码点计算）", maxRunes))
 	}
 	for _, r := range name {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(" -_.", r) {
-			return invalidTaskName("任务名称含有不允许的字符")
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(" "+taskNameSymbols, r) {
+			return "", invalidTaskName("任务名称含有不允许的字符")
 		}
 	}
-	return nil
+	return name, nil
 }
 
 func invalidTaskName(reason string) error {
+	symbols := strings.Join(strings.Split(taskNameSymbols, ""), "、")
 	return &InvalidRequestError{
 		Field:  "name",
-		Reason: reason + "。可使用 Unicode 字母、十进制数字、-、_ 和 .，空白字符只允许半角空格（U+0020）",
+		Reason: reason + "。可使用 Unicode 字母、十进制数字和符号（" + symbols + "），空白字符只允许半角空格（U+0020）",
 	}
 }

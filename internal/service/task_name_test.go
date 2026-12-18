@@ -40,6 +40,7 @@ func TestSubmitTaskName(t *testing.T) {
 func TestDuplicateTaskNames(t *testing.T) {
 	svc := startTasks(t, "", sequentialIDs())
 	first := submit(t, svc, " train ", 4)
+	// Cleanup only checks the state after the second submission.
 	checkInvariants(t, svc)
 	second := submit(t, svc, " train ", 4)
 	if first.ID == second.ID || first.Name != "train" || second.Name != "train" {
@@ -65,6 +66,8 @@ func TestRejectInvalidTaskName(t *testing.T) {
 		{"full-width space", "训练\u3000任务", disallowed},
 		{"NBSP", "tr\u00a0ain", disallowed},
 		{"punctuation", "模型/实验#3", disallowed},
+		{"slash", "模型/实验", disallowed},
+		{"hash", "实验#3", disallowed},
 		{"emoji", "👍", disallowed},
 		{"combining mark", "e\u0301", disallowed},
 		{"non-decimal number", "x²", disallowed},
@@ -79,7 +82,7 @@ func TestRejectInvalidTaskName(t *testing.T) {
 			if !ok || invalid.Field != "name" || !strings.Contains(invalid.Reason, tc.reason) {
 				t.Fatalf("got %v, want invalid name with reason containing %q", err, tc.reason)
 			}
-			for _, hint := range []string{"请求不合法", "字母", "十进制数字", "-", "_", ".", "只允许半角空格"} {
+			for _, hint := range []string{"请求不合法", "字母", "十进制数字", "符号（-、_、.）", "只允许半角空格"} {
 				if !strings.Contains(err.Error(), hint) {
 					t.Errorf("message %q missing %q", err, hint)
 				}
