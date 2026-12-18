@@ -53,7 +53,7 @@ func (s *Service) readTasks(ctx context.Context, id *string) ([]domain.Task, err
 		if err != nil {
 			return err
 		}
-		fillTaskViews(tasks, nodes)
+		attachPlacementsAndQueueReasons(tasks, nodes)
 		return nil
 	})
 	if err != nil {
@@ -62,7 +62,7 @@ func (s *Service) readTasks(ctx context.Context, id *string) ([]domain.Task, err
 	return tasks, nil
 }
 
-func fillTaskViews(tasks []domain.Task, nodes []domain.NodeOccupancy) {
+func attachPlacementsAndQueueReasons(tasks []domain.Task, nodes []domain.NodeOccupancy) {
 	reasons := scheduler.QueueReasons(nodes, tasks)
 	running := make(map[string]*domain.Task)
 	for i, task := range tasks {

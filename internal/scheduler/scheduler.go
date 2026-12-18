@@ -99,12 +99,12 @@ func QueueReasons(nodes []domain.NodeOccupancy, tasks []domain.Task) map[string]
 }
 
 type freeCapacity struct {
-	total, largest int
+	totalFree, maxNodeFree int
 }
 
 func (c *freeCapacity) addNode(free int) {
-	c.total += free
-	c.largest = max(c.largest, free)
+	c.totalFree += free
+	c.maxNodeFree = max(c.maxNodeFree, free)
 }
 
 func (c freeCapacity) reasons(tasks []domain.Task) map[string]*domain.QueueReason {
@@ -113,10 +113,10 @@ func (c freeCapacity) reasons(tasks []domain.Task) map[string]*domain.QueueReaso
 		if task.Status != domain.Queued {
 			continue
 		}
-		if c.total < task.RequestedGPUs {
-			reasons[task.ID] = &domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: c.total}
-		} else if c.largest < task.RequestedGPUs {
-			reasons[task.ID] = &domain.QueueReason{Kind: domain.Fragmented, TotalFree: c.total, MaxNodeFree: c.largest}
+		if c.totalFree < task.RequestedGPUs {
+			reasons[task.ID] = &domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: c.totalFree}
+		} else if c.maxNodeFree < task.RequestedGPUs {
+			reasons[task.ID] = &domain.QueueReason{Kind: domain.Fragmented, TotalFree: c.totalFree, MaxNodeFree: c.maxNodeFree}
 		}
 	}
 	return reasons
