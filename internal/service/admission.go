@@ -17,13 +17,15 @@ func (s *Service) Submit(ctx context.Context, name string, gpus int) (domain.Tas
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	var task domain.Task
+	var rejection error
 	err := s.db.Write(ctx, func(tx *store.Tx) error {
 		limit, err := tx.MaxNodeCapacity(ctx)
 		if err != nil {
 			return err
 		}
 		if gpus > limit {
-			return &LimitExceededError{Limit: limit}
+			rejection = &LimitExceededError{Limit: limit}
+			return rejection
 		}
 		id, err := s.newID()
 		if err != nil {
@@ -70,8 +72,9 @@ func (s *Service) Submit(ctx context.Context, name string, gpus int) (domain.Tas
 		return nil
 	})
 	if err != nil {
-		if _, ok := err.(*LimitExceededError); ok {
-			return domain.Task{}, err
+		// Only expose our own rejection, even if the transaction wraps it.
+		if errors.Is(err, rejection) {
+			return domain.Task{}, rejection
 		}
 		return domain.Task{}, &InternalError{cause: err}
 	}

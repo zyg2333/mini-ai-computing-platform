@@ -261,6 +261,8 @@ func TestRequestedGPUs(t *testing.T) {
 				}
 			} else if exceeded, ok := errors.AsType[*service.LimitExceededError](err); !ok || exceeded.Limit != tc.limit {
 				t.Errorf("got %v, want exceeded limit %d", err, tc.limit)
+			} else if _, internal := errors.AsType[*service.InternalError](err); internal || err.Error() != exceeded.Error() {
+				t.Errorf("expected public limit error, got %T: %v", err, err)
 			}
 			requireUnchanged(t, svc, before)
 		})
@@ -291,6 +293,7 @@ func TestIDGenerationFailure(t *testing.T) {
 		err  error
 	}{
 		{name: "generator error", err: cause},
+		{name: "generator wraps a limit error", err: fmt.Errorf("%v: %w", cause, &service.LimitExceededError{Limit: 1})},
 		{name: "malformed ID", id: "not-a-uuid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
