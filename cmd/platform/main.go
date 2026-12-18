@@ -16,6 +16,7 @@ import (
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/config"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
@@ -69,6 +70,11 @@ func run(ctx context.Context, args []string) (err error) {
 		if !index.Mode().IsRegular() {
 			return fmt.Errorf("index.html in --web-dir %q is not a regular file", cfg.WebDir)
 		}
+	}
+
+	tasks := service.New(db)
+	if err := tasks.Start(ctx, cfg.Mode, cfg.Topology); err != nil {
+		return fmt.Errorf("start task service with database %q: %w", cfg.DBPath, err)
 	}
 
 	listener, err := net.Listen("tcp", cfg.Addr)

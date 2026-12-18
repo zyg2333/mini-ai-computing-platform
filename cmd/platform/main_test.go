@@ -20,12 +20,50 @@ func TestRunRejectsInvalidArgumentsBeforeStartup(t *testing.T) {
 		{"unexpected", "unexpected"},
 		{"--db=", "db"},
 		{"--addr=", "addr"},
+		{"--mode=unknown", "unknown"},
+		{"--mode=", "sim"},
 	} {
 		t.Run(tc.arg, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "platform.db")
 			err := run(t.Context(), []string{"--addr", "invalid", "--db", path, tc.arg})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("run returned %v, want argument error containing %q", err, tc.want)
+			}
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected no database file, stat returned %v", err)
+			}
+		})
+	}
+}
+
+func TestRunRejectsInvalidTopologyBeforeOpeningDatabase(t *testing.T) {
+	for _, tc := range []struct {
+		nodes   string
+		item    string
+		problem string
+	}{
+		{"", "--nodes", "至少一个节点"},
+		{"a:1,a:2", "a:2", "重复"},
+		{"GPU_Node1:4", "GPU_Node1", "DNS-1123"},
+		{"a:1,-b:2", "-b", "DNS-1123"},
+		{"a-:2", "a-", "DNS-1123"},
+		{"a.b:2", "a.b", "DNS-1123"},
+		{strings.Repeat("x", 64) + ":1", strings.Repeat("x", 64), "DNS-1123"},
+		{":4", ":4", "DNS-1123"},
+		{"a:1,b:0", "b:0", "容量"},
+		{"a:65", "a:65", "容量"},
+		{"a:-1", "a:-1", "容量"},
+		{"a:1.5", "a:1.5", "容量"},
+		{"a:", "a:", "容量"},
+		{"a:1,b", "第 2 项", "名称:容量"},
+		{"a:1,", "第 2 项", "名称:容量"},
+		{"a:1:2", "a:1:2", "名称:容量"},
+	} {
+		t.Run(tc.nodes, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "platform.db")
+			err := run(t.Context(), []string{"--addr=invalid", "--db", path, "--nodes=" + tc.nodes})
+			if err == nil || !strings.Contains(err.Error(), tc.item) || !strings.Contains(err.Error(), tc.problem) {
+				t.Fatalf("run returned %v, want %q and %q", err, tc.item, tc.problem)
 			}
 			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("expected no database file, stat returned %v", err)

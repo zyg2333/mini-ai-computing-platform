@@ -1,6 +1,6 @@
 # Mini AI Computing Platform
 
-轻量级 GPU 任务管理与调度平台。**目前只完成了工程基线**，可以通过 `/healthz` 确认数据库是否可用，在首页查看后端连接状态和版本。任务提交、节点管理和调度尚未实现。本地运行和测试无需 GPU 或 Kubernetes 集群。
+轻量级 GPU 任务管理与调度平台。目前支持配置模拟节点拓扑，启动时核对执行模式和拓扑。可以通过 `/healthz` 确认数据库是否可用，在首页查看后端连接状态和版本。本地运行和测试无需 GPU 或 Kubernetes 集群。
 
 Go 单进程提供 HTTP 接口，用 SQLite 在本地持久化数据，省去单独部署数据库的步骤。React 页面通过 TanStack Query 查询系统信息。前端 TypeScript 类型从 [OpenAPI 契约](api/openapi.yaml) 生成，Go 测试用同一份契约校验实际响应。
 
@@ -24,7 +24,7 @@ make deps
 make run
 ```
 
-这条命令先构建前后端，再由 Go 监听 `:8080`，同时提供页面和 API。看到 `platform started` 后，打开 [http://localhost:8080/](http://localhost:8080/)。首页应显示“已连接”、Git 版本和 `schema v0`。当前还没有业务表。
+这条命令先构建前后端，再由 Go 监听 `:8080`，同时提供页面和 API。看到 `platform started` 后，打开 [http://localhost:8080/](http://localhost:8080/)。首页应显示“已连接”、Git 版本和 `schema v1`。首次业务迁移会创建平台元信息、节点、槽位、任务和任务事件表。
 
 | 地址 | 正常结果 |
 |---|---|
@@ -32,6 +32,18 @@ make run
 | [/api/system](http://localhost:8080/api/system) | 返回含 `version` 和 `schemaVersion` 的 JSON |
 
 按 **Ctrl+C** 停止服务。只需构建时运行 `make build`，产物为 `.local/bin/platform` 和 `web/dist/`。
+
+## 配置模拟节点
+
+默认使用 `--mode=sim` 和 `--nodes=node-a:4,node-b:2`。构建后可以用独立数据库试用其他拓扑，例如让两个节点各提供 2 个 GPU。
+
+```sh
+.local/bin/platform --web-dir web/dist --db .local/data/two-by-two.db --nodes=node-a:2,node-b:2
+```
+
+`--nodes` 至少指定一个节点，多个 `名称:容量` 用逗号分隔。节点名必须唯一，长度为 1–63，只能包含小写英文字母、数字和连字符，首尾必须是字母或数字。容量为 1–64 的整数，槽位从 0 开始编号。
+
+首次启动会保存执行模式和拓扑。重启时可以调换节点顺序，执行模式、节点集合和各节点容量必须与数据库一致。试用不同拓扑时，请用 `--db` 指定新数据库。`--mode=k8s` 尚未实现，平台会拒绝启动。
 
 ## 双终端开发
 
@@ -59,7 +71,7 @@ make run
 
 ## 已知限制与后续工作
 
-- 调度需要比较任务申请的 GPU 数和节点的可用容量。当前还没有任务和节点数据，无法验证分配与排队策略。下一步先实现任务生命周期和业务表。
+- 任务服务可以查询节点容量、空闲量和槽位归属。任务提交、放行和排队尚未实现，节点占用也尚未接入 HTTP 接口和页面。
 - 目前只有状态页，有独立页面需求时再引入前端路由。冒烟测试验证首页时只核对 HTML，不执行页面脚本，可能漏掉脚本加载或渲染故障。等控制台支持业务操作后再加入浏览器端到端测试。
 - Kubernetes 技术门禁已于 2026-12-17 完成，选定路线 K，证据见 [门禁证据](docs/evidence/k8s-gate.md)。平台尚未接入集群执行。门禁原型 `cmd/k8s-gate` 和 `scripts/kind/` 仅用于实验，需要单独准备 kind 集群，默认运行和测试不依赖它们。
 - 静态资源的打包方式尚未确定，容器构建留到交付阶段。目前需要本地工具链构建，运行时要保留 `web/dist/`。

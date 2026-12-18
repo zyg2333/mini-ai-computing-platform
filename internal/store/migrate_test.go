@@ -43,7 +43,7 @@ func openExpectingError(t *testing.T, path string, migrations fs.FS) error {
 
 func TestOpenWithEmbeddedMigrations(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
-	openAndCheckVersion(t, path, store.Migrations(), 0)
+	openAndCheckVersion(t, path, store.Migrations(), 1)
 }
 
 func TestConcurrentOpenOfFreshDatabase(t *testing.T) {
