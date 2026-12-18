@@ -261,12 +261,41 @@ func TestStrictFIFOReportsFragmentationBehindHead(t *testing.T) {
 	requireQueued(t, getTask(t, svc, task.ID), want)
 }
 
-func TestQueriesRejectHeadBlockingUnderRunnableFirst(t *testing.T) {
+func startWithBlockedTask(t *testing.T) (testPlatform, domain.Task) {
+	t.Helper()
 	strict := startPlatform(t, "", []string{"--queue-policy=strict-fifo"}, servicetest.WithTaskIDs())
-	submit(t, strict.svc, "P", 3)
-	submit(t, strict.svc, "R", 3)
+	requirePlacement(t, submit(t, strict.svc, "P", 3), "node-a", 0, 1, 2)
+	requireQueued(t, submit(t, strict.svc, "R", 3), domain.QueueReason{Kind: domain.Fragmented, TotalFree: 3, MaxNodeFree: 2})
 	e := submit(t, strict.svc, "E", 1)
 	requireQueued(t, e, domain.QueueReason{Kind: domain.BlockedByHead})
+	return strict, e
+}
+
+func TestRejectedResumePreservesBlockedQueue(t *testing.T) {
+	for _, tc := range []struct{ arg, want string }{
+		{"--mode=k8s", service.ErrModeMismatch.Error()},
+		{"--nodes=node-a:4", "拓扑变化的对账尚未实现"},
+	} {
+		t.Run(tc.arg, func(t *testing.T) {
+			strict, _ := startWithBlockedTask(t)
+			before := snapshot(t, strict.svc)
+			cfg, err := config.Parse([]string{tc.arg, "--queue-policy=runnable-first"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// E could run under the new policy if startup committed a round.
+			svc := service.New(strict.db, service.WithPolicies(cfg.Policies))
+			resumed, err := svc.Resume(t.Context(), cfg.Mode, cfg.Topology)
+			if resumed || err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Resume = %v, %v, want rejection containing %q", resumed, err, tc.want)
+			}
+			requireUnchanged(t, strict.svc, before)
+		})
+	}
+}
+
+func TestQueriesRejectHeadBlockingUnderRunnableFirst(t *testing.T) {
+	strict, e := startWithBlockedTask(t)
 	before := snapshot(t, strict.svc)
 
 	// A reader configured for runnable-first has not yet run startup scheduling.
