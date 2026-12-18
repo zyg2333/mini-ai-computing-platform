@@ -31,7 +31,7 @@ mini-ai-computing-platform/
 │   ├── bench-sched/                   离线调度基准入口
 │   └── k8s-gate/                      门禁原型。实施 REQ-021 后改为调用 internal/k8s，保留以复跑证据
 ├── internal/
-│   ├── config/                        [选] 拓扑、策略与执行模式配置，REQ-012 时从 cmd/platform 迁入
+│   ├── config/                        拓扑、策略与执行模式配置，task-lifecycle-admission 时从 cmd/platform 迁入
 │   ├── domain/                        任务、节点、槽位与合法状态转换
 │   ├── scheduler/                     纯调度器：队列规则、放置规则、排队原因。节点保护仅供基准
 │   ├── service/                       写锁、事务编排、重调度与恢复
@@ -62,7 +62,7 @@ mini-ai-computing-platform/
 
 ## 3. 文件归属判断
 
-当前由 `cmd/platform/main.go` 解析命令行参数。等 REQ-012 需要拓扑配置时，再建立 `internal/config` 并将参数解析迁入该模块。
+当前由 `cmd/platform/main.go` 解析命令行参数。实现 `task-lifecycle-admission` 时建立 `internal/config`，将参数解析迁入该模块。
 
 | 这张票改变什么 | 首先查看 | 联动检查 |
 |---|---|---|
