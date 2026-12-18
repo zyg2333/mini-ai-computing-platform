@@ -8,9 +8,12 @@ type Cluster = components["schemas"]["Cluster"];
 type ClusterNode = components["schemas"]["Node"];
 type Slot = components["schemas"]["Slot"];
 
+/** 节点卡片直接构成这个区块，不再包进外层卡片。 */
 export function NodeOccupancy({ query }: { query: UseQueryResult<Cluster> }) {
+  const id = useId();
   return (
-    <>
+    <section className="node-occupancy" aria-labelledby={id}>
+      <h2 id={id}>节点占用</h2>
       <QueryNotice query={query} />
       {query.isPending && <Skeleton active title={false} />}
       {query.data && (
@@ -20,7 +23,7 @@ export function NodeOccupancy({ query }: { query: UseQueryResult<Cluster> }) {
           ))}
         </div>
       )}
-    </>
+    </section>
   );
 }
 

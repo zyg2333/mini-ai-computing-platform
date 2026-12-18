@@ -46,9 +46,7 @@ export function Console({ api }: { api: ApiClient }) {
             ))}
           </dl>
         </section>
-        <Panel title="节点占用">
-          <NodeOccupancy query={cluster} />
-        </Panel>
+        <NodeOccupancy query={cluster} />
         <Panel title="提交任务">
           <SubmitTaskForm
             api={api}

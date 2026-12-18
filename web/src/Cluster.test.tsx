@@ -189,3 +189,11 @@ test("节点占用首次加载失败时显示加载失败，概览中的容量�
   expect(overviewValue("总容量")).toBe("6");
   expect(requests).toEqual(["/api/cluster", "/api/cluster"]);
 });
+
+test("节点卡片直接位于节点占用区块中，不嵌套在另一张卡片里", async () => {
+  renderApp({});
+  const region = screen.getByRole("region", { name: "节点占用" });
+  const cards = await within(region).findAllByRole("article");
+  expect(cards).toHaveLength(2);
+  for (const card of cards) expect(card.closest(".ant-card")).toBeNull();
+});
