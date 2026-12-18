@@ -1,8 +1,8 @@
 # Mini AI Computing Platform
 
-轻量级 GPU 任务管理与调度平台。目前支持配置模拟节点拓扑，启动时核对执行模式和拓扑。可以通过 `/healthz` 确认数据库是否可用，在首页控制台的顶栏查看后端连接状态、版本、执行模式和调度策略。本地运行和测试无需 GPU 或 Kubernetes 集群。
+轻量级 GPU 任务管理与调度平台。目前支持配置模拟节点拓扑，启动时核对执行模式和拓扑。可以通过 `/healthz` 确认数据库是否可用，在首页控制台查看后端连接状态、版本、执行模式和调度策略，提交任务并查看放行位置或排队原因。本地运行和测试无需 GPU 或 Kubernetes 集群。
 
-Go 单进程提供 HTTP 接口，用 SQLite 在本地持久化数据，省去单独部署数据库的步骤。React 控制台使用 Ant Design 组件，通过 TanStack Query 查询系统信息。前端 TypeScript 类型从 [OpenAPI 契约](api/openapi.yaml) 生成，Go 测试用同一份契约校验实际响应。
+Go 单进程提供 HTTP 接口，用 SQLite 在本地持久化数据，省去单独部署数据库的步骤。React 控制台使用 Ant Design 组件，通过 TanStack Query 查询系统信息和任务列表。前端 TypeScript 类型从 [OpenAPI 契约](api/openapi.yaml) 生成，Go 测试用同一份契约校验实际响应。
 
 ## 首次安装
 
@@ -30,6 +30,10 @@ make run
 |---|---|
 | [/healthz](http://localhost:8080/healthz) | 数据库可用时返回 HTTP 200 和 `{"status":"ok"}` |
 | [/api/system](http://localhost:8080/api/system) | 返回含 `version`、`schemaVersion`、`mode`、`queuePolicy` 和 `placement` 的 JSON |
+| [GET /api/tasks](http://localhost:8080/api/tasks) | 返回最近提交的 20 项任务、总数和各状态计数 |
+| `POST /api/tasks` | 提交 `{"name":"train-v1","requestedGpus":4}`，接受后返回 HTTP 201 和任务视图 |
+
+提交时，平台先去掉任务名称首尾的空白，再校验长度和允许的字符。在空库和默认拓扑下，依次提交 A（4 个 GPU）、B（2 个）、C（1 个）。A 和 B 分别在 node-a 和 node-b 运行，C 排队并显示“总量不足，全局空闲 0 个”。任务表格第一行是 C，概览显示运行 2、排队 1。如果提示提交结果未知，请先查看列表，重复提交会创建新任务。
 
 按 **Ctrl+C** 停止服务。只需构建时运行 `make build`，产物为 `.local/bin/platform` 和 `web/dist/`。
 
@@ -61,7 +65,7 @@ make run
 | 1 | `make dev-api` | 编译并启动 Go 服务，提供 API 和健康检查，版本为 `dev` |
 | 2 | `make dev-web` | 启动 Vite，支持前端热更新 |
 
-打开 Vite 打印的地址（通常为 [http://localhost:5173/](http://localhost:5173/)）。Vite 将 `/api` 和 `/healthz` 代理到 `http://localhost:8080`。修改 Go 代码后重启终端 1 的服务。页面在前台时每 5 秒查询一次，后端不可用时显示“连接失败”，恢复后会自动更新。
+打开 Vite 打印的地址（通常为 [http://localhost:5173/](http://localhost:5173/)）。Vite 将 `/api` 和 `/healthz` 代理到 `http://localhost:8080`。修改 Go 代码后重启终端 1 的服务。页面在前台时每 5 秒查询一次系统信息，后端不可用时显示“连接失败”，恢复后会自动更新。
 
 ## 测试与维护
 
@@ -78,8 +82,8 @@ make run
 
 ## 已知限制与后续工作
 
-- 任务服务已支持提交和调度，可查询任务、排队原因、节点占用和事件历史。提交时会去掉任务名称首尾的空白，再校验长度和允许的字符。任务操作尚未接入 HTTP 接口和页面，可运行 `go test ./internal/service` 验证。
-- 控制台目前只有骨架：顶栏显示连接状态和启动设置，概览、节点占用、提交表单和任务表格仍是占位。有独立页面需求时再引入前端路由。冒烟测试验证首页时只核对 HTML，不执行页面脚本，可能漏掉脚本加载或渲染故障。等控制台支持业务操作后再加入浏览器端到端测试。
+- 控制台会在首次加载、提交成功或提交结果未知时查询任务列表。暂时只显示最新 20 项，尚未提供任务列表轮询、翻页、完成和取消。节点占用和容量信息仍是占位。
+- 冒烟测试验证首页时只核对 HTML，不执行页面脚本。浏览器端到端测试留给后续工单。
 - Kubernetes 技术门禁已于 2026-12-17 完成，选定路线 K，证据见 [门禁证据](docs/evidence/k8s-gate.md)。平台尚未接入集群执行。门禁原型 `cmd/k8s-gate` 和 `scripts/kind/` 仅用于实验，需要单独准备 kind 集群，默认运行和测试不依赖它们。
 - 静态资源的打包方式尚未确定，容器构建留到交付阶段。目前需要本地工具链构建，运行时要保留 `web/dist/`。
 
