@@ -1,9 +1,7 @@
 package service_test
 
 import (
-	"errors"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -141,11 +139,7 @@ func TestCancelAndCompleteRejectConflictingTerminalStates(t *testing.T) {
 	before := snapshot(t, svc)
 	_, err := svc.Cancel(t.Context(), a.ID)
 	want := service.StateConflictError{ID: a.ID, Status: domain.Completed, Operation: service.OperationCancel}
-	if conflict, ok := errors.AsType[*service.StateConflictError](err); !ok || *conflict != want {
-		t.Errorf("cancel A returned %T: %v, want %+v", err, err, want)
-	} else if msg := err.Error(); !strings.Contains(msg, "COMPLETED") || !strings.Contains(msg, "取消") {
-		t.Errorf("conflict message %q should explain why a COMPLETED task cannot be canceled", msg)
-	}
+	requireStateConflict(t, err, want, "取消")
 	requireUnchanged(t, svc, before)
 
 	c = getTask(t, svc, c.ID)
@@ -154,8 +148,10 @@ func TestCancelAndCompleteRejectConflictingTerminalStates(t *testing.T) {
 	before = snapshot(t, svc)
 	_, err = svc.Complete(t.Context(), c.ID)
 	want = service.StateConflictError{ID: c.ID, Status: domain.Canceled, Operation: service.OperationComplete}
-	if conflict, ok := errors.AsType[*service.StateConflictError](err); !ok || *conflict != want {
-		t.Errorf("complete C returned %T: %v, want %+v", err, err, want)
-	}
+	requireStateConflict(t, err, want, "完成")
 	requireUnchanged(t, svc, before)
+}
+
+func TestCancelRequiresExactTaskID(t *testing.T) {
+	testEndRequiresExactTaskID(t, (*service.Service).Cancel)
 }

@@ -113,6 +113,20 @@ func TestCompleteAdmitsMultipleTasksAtTheSameTime(t *testing.T) {
 	requireSubmittedAt(t, submit(t, svc, "F", 2), at.Add(time.Second))
 }
 
+func requireStateConflict(t *testing.T, err error, want service.StateConflictError, operationName string) {
+	t.Helper()
+	conflict, ok := errors.AsType[*service.StateConflictError](err)
+	if !ok || *conflict != want {
+		t.Errorf("error = %#v, want %+v", err, want)
+		return
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, string(want.Status)) || !strings.Contains(msg, operationName) ||
+		strings.Contains(msg, string(want.Operation)) {
+		t.Errorf("conflict message %q should include %q and %q and omit %q", msg, want.Status, operationName, want.Operation)
+	}
+}
+
 func TestCompleteQueuedTaskReportsConflict(t *testing.T) {
 	svc := startTasks(t, "", servicetest.WithTaskIDs())
 	submit(t, svc, "A", 4)
@@ -123,20 +137,12 @@ func TestCompleteQueuedTaskReportsConflict(t *testing.T) {
 
 	_, err := svc.Complete(t.Context(), c.ID)
 	want := service.StateConflictError{ID: c.ID, Status: domain.Queued, Operation: service.OperationComplete}
-	if conflict, ok := errors.AsType[*service.StateConflictError](err); !ok || *conflict != want {
-		t.Errorf("complete C returned %T: %v, want %+v", err, err, want)
-	} else if msg := err.Error(); !strings.Contains(msg, "QUEUED") || !strings.Contains(msg, "完成") || strings.Contains(msg, "complete") {
-		t.Errorf("conflict message %q should explain in Chinese why a QUEUED task cannot be completed", msg)
-	}
+	requireStateConflict(t, err, want, "完成")
 	requireUnchanged(t, svc, before)
 }
 
 func TestCompleteRequiresExactTaskID(t *testing.T) {
 	testEndRequiresExactTaskID(t, (*service.Service).Complete)
-}
-
-func TestCancelRequiresExactTaskID(t *testing.T) {
-	testEndRequiresExactTaskID(t, (*service.Service).Cancel)
 }
 
 func testEndRequiresExactTaskID(t *testing.T, end func(*service.Service, context.Context, string) (service.TaskChange, error)) {
