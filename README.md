@@ -1,8 +1,8 @@
 # Mini AI Computing Platform
 
-轻量级 GPU 任务管理与调度平台。目前支持配置模拟节点拓扑，启动时核对执行模式和拓扑。可以通过 `/healthz` 确认数据库是否可用，在首页查看后端连接状态和版本。本地运行和测试无需 GPU 或 Kubernetes 集群。
+轻量级 GPU 任务管理与调度平台。目前支持配置模拟节点拓扑，启动时核对执行模式和拓扑。可以通过 `/healthz` 确认数据库是否可用，在首页控制台的顶栏查看后端连接状态、版本、执行模式和调度策略。本地运行和测试无需 GPU 或 Kubernetes 集群。
 
-Go 单进程提供 HTTP 接口，用 SQLite 在本地持久化数据，省去单独部署数据库的步骤。React 页面通过 TanStack Query 查询系统信息。前端 TypeScript 类型从 [OpenAPI 契约](api/openapi.yaml) 生成，Go 测试用同一份契约校验实际响应。
+Go 单进程提供 HTTP 接口，用 SQLite 在本地持久化数据，省去单独部署数据库的步骤。React 控制台使用 Ant Design 组件，通过 TanStack Query 查询系统信息。前端 TypeScript 类型从 [OpenAPI 契约](api/openapi.yaml) 生成，Go 测试用同一份契约校验实际响应。
 
 ## 首次安装
 
@@ -24,12 +24,12 @@ make deps
 make run
 ```
 
-这条命令先构建前后端，再由 Go 监听 `:8080`，同时提供页面和 API。看到 `platform started` 后，打开 [http://localhost:8080/](http://localhost:8080/)。首页应显示“已连接”、Git 版本和 `schema v1`。首次业务迁移会创建平台元信息、节点、槽位、任务和任务事件表。
+这条命令先构建前后端，再由 Go 监听 `:8080`，同时提供页面和 API。看到 `platform started` 后，打开 [http://localhost:8080/](http://localhost:8080/)。首页顶栏应显示“已连接”、Git 版本、`schema v1`，以及“模拟模式 | 可运行优先 | Best Fit”。首次业务迁移会创建平台元信息、节点、槽位、任务和任务事件表。
 
 | 地址 | 正常结果 |
 |---|---|
 | [/healthz](http://localhost:8080/healthz) | 数据库可用时返回 HTTP 200 和 `{"status":"ok"}` |
-| [/api/system](http://localhost:8080/api/system) | 返回含 `version` 和 `schemaVersion` 的 JSON |
+| [/api/system](http://localhost:8080/api/system) | 返回含 `version`、`schemaVersion`、`mode`、`queuePolicy` 和 `placement` 的 JSON |
 
 按 **Ctrl+C** 停止服务。只需构建时运行 `make build`，产物为 `.local/bin/platform` 和 `web/dist/`。
 
@@ -50,7 +50,7 @@ make run
 - `--queue-policy=runnable-first`（默认）按提交顺序检查任务，跳过暂时放不下的任务。`strict-fifo` 在第一个放不下的任务处停止，后面能放下的任务显示“被队头阻塞”。
 - `--placement=best-fit`（默认）选择放置后剩余空闲最少的节点。`first-fit` 按节点名字节序选择第一个放得下的节点。两种策略都优先使用节点内编号最小的空闲槽位。
 
-启动摘要会显示当前策略。策略不写入数据库，每次重启都可以重新指定。已有数据库在核对模式和拓扑后、监听端口前按当前策略重新调度排队任务，已放行任务保留原有槽位。此时即使端口被占用，本轮已提交的放行也会保留。
+启动摘要和控制台顶栏都会显示当前策略。策略不写入数据库，每次重启都可以重新指定。已有数据库在核对模式和拓扑后、监听端口前按当前策略重新调度排队任务，已放行任务保留原有槽位。此时即使端口被占用，本轮已提交的放行也会保留。
 
 ## 双终端开发
 
@@ -79,7 +79,7 @@ make run
 ## 已知限制与后续工作
 
 - 任务服务已支持提交和调度，可查询任务、排队原因、节点占用和事件历史。提交时会去掉任务名称首尾的空白，再校验长度和允许的字符。任务操作尚未接入 HTTP 接口和页面，可运行 `go test ./internal/service` 验证。
-- 目前只有状态页，有独立页面需求时再引入前端路由。冒烟测试验证首页时只核对 HTML，不执行页面脚本，可能漏掉脚本加载或渲染故障。等控制台支持业务操作后再加入浏览器端到端测试。
+- 控制台目前只有骨架：顶栏显示连接状态和启动设置，概览、节点占用、提交表单和任务表格仍是占位。有独立页面需求时再引入前端路由。冒烟测试验证首页时只核对 HTML，不执行页面脚本，可能漏掉脚本加载或渲染故障。等控制台支持业务操作后再加入浏览器端到端测试。
 - Kubernetes 技术门禁已于 2026-12-17 完成，选定路线 K，证据见 [门禁证据](docs/evidence/k8s-gate.md)。平台尚未接入集群执行。门禁原型 `cmd/k8s-gate` 和 `scripts/kind/` 仅用于实验，需要单独准备 kind 集群，默认运行和测试不依赖它们。
 - 静态资源的打包方式尚未确定，容器构建留到交付阶段。目前需要本地工具链构建，运行时要保留 `web/dist/`。
 
