@@ -34,7 +34,7 @@ CREATE TABLE task_events (
     task_id TEXT NOT NULL REFERENCES tasks(id),
     kind TEXT NOT NULL,
     occurred_at TEXT NOT NULL,
-    -- Snapshot the submitted request or the node and slots assigned or returned.
+    -- Snapshot the submitted request or the node and slots assigned or released.
     payload TEXT NOT NULL CHECK (json_valid(payload))
 ) STRICT;
 

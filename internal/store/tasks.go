@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -73,7 +74,10 @@ func parseOptionalTime(value *string) (*time.Time, error) {
 		return nil, nil
 	}
 	at, err := time.Parse(time.RFC3339Nano, *value)
-	return &at, err
+	if err != nil {
+		return nil, err
+	}
+	return &at, nil
 }
 
 func (t *Tx) Admit(ctx context.Context, id string, placement domain.Placement, at time.Time) error {
@@ -92,9 +96,7 @@ func (t *Tx) Admit(ctx context.Context, id string, placement domain.Placement, a
 			return fmt.Errorf("claim slot %s/%d: %w", placement.NodeName, number, err)
 		}
 	}
-	return t.appendEvent(ctx, id, domain.Admitted, at, domain.EventDetails{
-		NodeName: placement.NodeName, SlotNumbers: placement.SlotNumbers,
-	})
+	return t.appendEvent(ctx, id, domain.Admitted, at, placementDetails(placement))
 }
 
 func (t *Tx) Complete(ctx context.Context, id string, requestedGPUs int, at time.Time) error {
@@ -108,34 +110,38 @@ func (t *Tx) Complete(ctx context.Context, id string, requestedGPUs int, at time
 	if err != nil {
 		return fmt.Errorf("release slots for task %s: %w", id, err)
 	}
-	return t.appendEvent(ctx, id, domain.TaskCompleted, at, released)
+	return t.appendEvent(ctx, id, domain.TaskCompleted, at, placementDetails(released))
 }
 
-func (t *Tx) releaseSlots(ctx context.Context, id string, requestedGPUs int) (domain.EventDetails, error) {
+func placementDetails(p domain.Placement) domain.EventDetails {
+	return domain.EventDetails{NodeName: p.NodeName, SlotNumbers: p.SlotNumbers}
+}
+
+func (t *Tx) releaseSlots(ctx context.Context, id string, requestedGPUs int) (domain.Placement, error) {
 	rows, err := t.tx.QueryContext(ctx, `
 		UPDATE slots SET task_id = NULL WHERE task_id = ? RETURNING node_name, slot_number`, id)
 	if err != nil {
-		return domain.EventDetails{}, err
+		return domain.Placement{}, err
 	}
 	defer rows.Close()
-	var released domain.EventDetails
+	var released domain.Placement
 	for rows.Next() {
 		var node string
 		var number int
 		if err := rows.Scan(&node, &number); err != nil {
-			return domain.EventDetails{}, err
+			return domain.Placement{}, err
 		}
 		if len(released.SlotNumbers) > 0 && released.NodeName != node {
-			return domain.EventDetails{}, fmt.Errorf("slots span multiple nodes")
+			return domain.Placement{}, errors.New("slots span multiple nodes")
 		}
 		released.NodeName = node
 		released.SlotNumbers = append(released.SlotNumbers, number)
 	}
 	if err := rows.Err(); err != nil {
-		return domain.EventDetails{}, err
+		return domain.Placement{}, err
 	}
 	if n := len(released.SlotNumbers); n != requestedGPUs {
-		return domain.EventDetails{}, fmt.Errorf("released %d slots, expected %d", n, requestedGPUs)
+		return domain.Placement{}, fmt.Errorf("released %d slots, expected %d", n, requestedGPUs)
 	}
 	// SQLite does not guarantee the order of RETURNING rows.
 	slices.Sort(released.SlotNumbers)

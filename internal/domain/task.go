@@ -97,7 +97,7 @@ type TaskEvent struct {
 	Details    EventDetails
 }
 
-// EventDetails records the request or the slots assigned or returned at the time of the event.
+// EventDetails records the request or the slots assigned or released at the time of the event.
 type EventDetails struct {
 	Name          string `json:"name,omitempty"`
 	RequestedGPUs int    `json:"requestedGPUs,omitempty"`

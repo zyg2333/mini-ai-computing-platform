@@ -149,6 +149,6 @@ func checkTaskHistory(t *testing.T, task domain.Task, history []domain.TaskEvent
 		t.Errorf("I6: %s ended at %v, event at %v", task.ID, task.EndedAt, end.OccurredAt)
 	}
 	if end.Details.NodeName != assigned.NodeName || !slices.Equal(end.Details.SlotNumbers, assigned.SlotNumbers) {
-		t.Errorf("I6: %s returned %+v, assigned %+v", task.ID, end.Details, assigned)
+		t.Errorf("I6: %s released %+v, assigned %+v", task.ID, end.Details, assigned)
 	}
 }
