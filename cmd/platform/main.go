@@ -73,13 +73,22 @@ func run(ctx context.Context, args []string) (err error) {
 	}
 
 	tasks := service.New(db)
-	if err := tasks.Start(ctx, cfg.Mode, cfg.Topology); err != nil {
+	resumed, err := tasks.Resume(ctx, cfg.Mode, cfg.Topology)
+	if err != nil {
 		return fmt.Errorf("start task service with database %q: %w", cfg.DBPath, err)
 	}
 
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return fmt.Errorf("listen on %q: %w", cfg.Addr, err)
+	}
+	if !resumed {
+		// Only commit the first topology once the port is ours. Start rechecks
+		// the database in case another process initialized it while we bound it.
+		if err := tasks.Start(ctx, cfg.Mode, cfg.Topology); err != nil {
+			listener.Close()
+			return fmt.Errorf("start task service with database %q: %w", cfg.DBPath, err)
+		}
 	}
 	logger := newLogger(cfg.LogLevel)
 	server := &http.Server{

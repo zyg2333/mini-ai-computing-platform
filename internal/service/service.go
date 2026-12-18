@@ -19,9 +19,20 @@ func New(db *store.Store) *Service {
 }
 
 func (s *Service) Start(ctx context.Context, mode domain.ExecutionMode, topology domain.Topology) error {
+	_, err := s.start(ctx, mode, topology, true)
+	return err
+}
+
+// Resume starts an existing platform. It returns false without initializing a fresh database.
+func (s *Service) Resume(ctx context.Context, mode domain.ExecutionMode, topology domain.Topology) (bool, error) {
+	return s.start(ctx, mode, topology, false)
+}
+
+func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology domain.Topology, initialize bool) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.db.Write(ctx, func(tx *store.Tx) error {
+	var started bool
+	err := s.db.Write(ctx, func(tx *store.Tx) error {
 		stored, err := tx.ExecutionMode(ctx)
 		if err != nil {
 			return err
@@ -32,11 +43,16 @@ func (s *Service) Start(ctx context.Context, mode domain.ExecutionMode, topology
 		if mode != domain.ModeSim {
 			return fmt.Errorf("执行模式 %q 尚未实现", mode)
 		}
+		if stored == "" && !initialize {
+			return nil
+		}
+		started = true
 		if stored == "" {
 			return tx.Initialize(ctx, mode, topology)
 		}
 		return tx.CheckTopology(ctx, topology)
 	})
+	return started && err == nil, err
 }
 
 func (s *Service) NodeOccupancy(ctx context.Context) ([]domain.NodeOccupancy, error) {

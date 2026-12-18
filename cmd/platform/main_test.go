@@ -122,8 +122,17 @@ func TestRunReturnsListenErrorForOccupiedPort(t *testing.T) {
 	defer listener.Close()
 
 	path := filepath.Join(t.TempDir(), "platform.db")
-	err = run(t.Context(), []string{"--addr", listener.Addr().String(), "--db", path})
+	err = run(t.Context(), []string{"--addr", listener.Addr().String(), "--db", path, "--nodes=x:1"})
 	if !errors.Is(err, syscall.EADDRINUSE) {
 		t.Fatalf("run returned %v, want address already in use", err)
 	}
+	if got := nodeOccupancy(t, path); len(got) != 0 {
+		t.Errorf("failed listen saved nodes: %+v", got)
+	}
+	// With no committed mode, k8s must still report an unimplemented mode.
+	err = run(t.Context(), []string{"--addr", listener.Addr().String(), "--db", path, "--mode=k8s"})
+	if err == nil || !strings.Contains(err.Error(), "尚未实现") {
+		t.Errorf("run returned %v, want unimplemented k8s mode on a fresh database", err)
+	}
+	requireStartup(t, path)
 }
