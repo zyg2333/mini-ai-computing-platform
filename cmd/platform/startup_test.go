@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -19,7 +20,11 @@ import (
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
-// Wait for the server to be ready before asking run to shut down.
+// Graceful shutdown waits for connections the client keeps open.
+var startupClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+
+// Wait for the server to be ready before asking run to shut down. The served
+// system information must report the startup flags.
 func requireStartup(t *testing.T, path string, flags ...string) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -49,11 +54,14 @@ func requireStartup(t *testing.T, path string, flags ...string) {
 		case <-ctx.Done():
 			t.Fatalf("run with %v never became ready: %v", flags, ctx.Err())
 		case <-poll.C:
-			resp, err := http.DefaultClient.Do(req)
+			resp, err := startupClient.Do(req)
 			if err != nil {
 				continue
 			}
 			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				requireSystemSettings(t, ctx, addr, flags)
+			}
 			cancel()
 			if err := <-done; err != nil || resp.StatusCode != http.StatusOK {
 				t.Fatalf("run with %v returned %v, /healthz returned %s", flags, err, resp.Status)
@@ -61,6 +69,39 @@ func requireStartup(t *testing.T, path string, flags ...string) {
 			return
 		}
 	}
+}
+
+func requireSystemSettings(t *testing.T, ctx context.Context, addr string, flags []string) {
+	t.Helper()
+	cfg, err := config.Parse(flags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/api/system", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := startupClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got struct {
+		Mode        domain.ExecutionMode
+		QueuePolicy domain.QueuePolicy
+		Placement   domain.PlacementPolicy
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	want := cfg.Mode == got.Mode && cfg.Policies.Queue == got.QueuePolicy && cfg.Policies.Placement == got.Placement
+	if resp.StatusCode != http.StatusOK || !want {
+		t.Fatalf("run with %v served /api/system %s %+v, want %s %+v", flags, resp.Status, got, cfg.Mode, cfg.Policies)
+	}
+}
+
+func TestRunServesConfiguredModeAndSchedulingPolicies(t *testing.T) {
+	requireStartup(t, filepath.Join(t.TempDir(), "platform.db"), "--queue-policy=strict-fifo", "--placement=first-fit")
 }
 
 // Observe the saved state before another startup can initialize it.

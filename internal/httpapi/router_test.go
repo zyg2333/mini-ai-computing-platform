@@ -38,6 +38,39 @@ func TestSystemReportsBuildAndMigratedSchemaVersions(t *testing.T) {
 	}
 }
 
+func TestSystemReportsModeAndSchedulingPoliciesFromStartupFlags(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		want  string
+	}{
+		{"strict first fit", []string{"--queue-policy=strict-fifo", "--placement=first-fit"},
+			`{"mode":"sim","queuePolicy":"strict-fifo","placement":"first-fit"}`},
+		{"defaults", nil,
+			`{"mode":"sim","queuePolicy":"runnable-first","placement":"best-fit"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := newTestPlatform(t, tc.flags...).handler(httpapi.Options{})
+			var info struct {
+				Mode        string `json:"mode"`
+				QueuePolicy string `json:"queuePolicy"`
+				Placement   string `json:"placement"`
+			}
+			req := httptest.NewRequest(http.MethodGet, "/api/system", nil)
+			if status := serveContractJSON(t, handler, req, &info); status != http.StatusOK {
+				t.Fatalf("GET /api/system returned %d, want 200", status)
+			}
+			got, err := json.Marshal(info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.want {
+				t.Errorf("system settings = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestHealthzReflectsDatabaseAvailability(t *testing.T) {
 	p := newTestPlatform(t)
 	handler := p.handler(httpapi.Options{})

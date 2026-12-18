@@ -68,9 +68,12 @@ func (h *handler) getSystem(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(struct {
-		Version       string `json:"version"`
-		SchemaVersion int    `json:"schemaVersion"`
-	}{h.opts.Version, schemaVersion})
+		Version       string                 `json:"version"`
+		SchemaVersion int                    `json:"schemaVersion"`
+		Mode          domain.ExecutionMode   `json:"mode"`
+		QueuePolicy   domain.QueuePolicy     `json:"queuePolicy"`
+		Placement     domain.PlacementPolicy `json:"placement"`
+	}{h.opts.Version, schemaVersion, h.opts.Mode, h.opts.Policies.Queue, h.opts.Policies.Placement})
 }
 
 func assembleHandler(api *http.ServeMux, nonAPI http.Handler, logger *slog.Logger) http.Handler {

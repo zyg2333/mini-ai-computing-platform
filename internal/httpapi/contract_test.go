@@ -18,7 +18,8 @@ import (
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
-func TestHTTPContract(t *testing.T) {
+func loadContract(t *testing.T) (*openapi3.T, routers.Router) {
+	t.Helper()
 	doc, err := openapi3.NewLoader().LoadFromFile("../../api/openapi.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -27,6 +28,30 @@ func TestHTTPContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return doc, router
+}
+
+// serveContractJSON serves req and checks the response against the operation
+// the contract defines for it, then decodes the body into out.
+func serveContractJSON(t *testing.T, handler http.Handler, req *http.Request, out any) int {
+	t.Helper()
+	_, router := loadContract(t)
+	route, _, err := router.FindRoute(req)
+	if err != nil {
+		t.Fatalf("%s %s: %v", req.Method, req.URL.Path, err)
+	}
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	body := res.Body.Bytes()
+	validateJSONResponse(t, route, req, res.Result())
+	if err := json.Unmarshal(body, out); err != nil {
+		t.Fatal(err)
+	}
+	return res.Code
+}
+
+func TestHTTPContract(t *testing.T) {
+	doc, router := loadContract(t)
 	platform := newTestPlatform(t)
 	s := platform.db
 	closed := openTestStore(t, store.Migrations())

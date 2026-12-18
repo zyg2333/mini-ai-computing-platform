@@ -28,21 +28,14 @@ paths:
   /api/system:
     get:
       operationId: getSystem
-      summary: 获取平台版本和数据库 schema 版本
+      summary: 获取平台版本、数据库 schema 版本、执行模式和调度策略
       responses:
         "200":
-          description: 当前运行的平台和数据库版本
+          description: 当前运行的平台和数据库版本，以及启动时选定的执行模式和调度策略
           content:
             application/json:
               schema:
-                type: object
-                required: [version, schemaVersion]
-                additionalProperties: false
-                properties:
-                  version:
-                    type: string
-                  schemaVersion:
-                    type: integer
+                $ref: "#/components/schemas/SystemInfo"
         "500":
           description: 服务器内部错误（INTERNAL）
           content:
@@ -51,6 +44,33 @@ paths:
                 $ref: "#/components/schemas/Error"
 components:
   schemas:
+    SystemInfo:
+      type: object
+      required: [version, schemaVersion, mode, queuePolicy, placement]
+      additionalProperties: false
+      properties:
+        version:
+          type: string
+        schemaVersion:
+          type: integer
+        mode:
+          $ref: "#/components/schemas/ExecutionMode"
+        queuePolicy:
+          $ref: "#/components/schemas/QueuePolicy"
+        placement:
+          $ref: "#/components/schemas/PlacementPolicy"
+    ExecutionMode:
+      type: string
+      enum: [sim, k8s]
+      description: 执行模式，取值与启动参数 `--mode` 相同
+    QueuePolicy:
+      type: string
+      enum: [runnable-first, strict-fifo]
+      description: 队列规则，取值与启动参数 `--queue-policy` 相同
+    PlacementPolicy:
+      type: string
+      enum: [best-fit, first-fit]
+      description: 放置规则，取值与启动参数 `--placement` 相同
     ErrorCode:
       type: string
       enum: [NOT_FOUND, METHOD_NOT_ALLOWED, INTERNAL]

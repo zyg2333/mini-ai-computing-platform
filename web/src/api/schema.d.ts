@@ -28,7 +28,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 获取平台版本和数据库 schema 版本 */
+        /** 获取平台版本、数据库 schema 版本、执行模式和调度策略 */
         get: operations["getSystem"];
         put?: never;
         post?: never;
@@ -42,6 +42,28 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        SystemInfo: {
+            version: string;
+            schemaVersion: number;
+            mode: components["schemas"]["ExecutionMode"];
+            queuePolicy: components["schemas"]["QueuePolicy"];
+            placement: components["schemas"]["PlacementPolicy"];
+        };
+        /**
+         * @description 执行模式，取值与启动参数 `--mode` 相同
+         * @enum {string}
+         */
+        ExecutionMode: "sim" | "k8s";
+        /**
+         * @description 队列规则，取值与启动参数 `--queue-policy` 相同
+         * @enum {string}
+         */
+        QueuePolicy: "runnable-first" | "strict-fifo";
+        /**
+         * @description 放置规则，取值与启动参数 `--placement` 相同
+         * @enum {string}
+         */
+        PlacementPolicy: "best-fit" | "first-fit";
         /** @enum {string} */
         ErrorCode: "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "INTERNAL";
         Error: {
@@ -122,16 +144,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 当前运行的平台和数据库版本 */
+            /** @description 当前运行的平台和数据库版本，以及启动时选定的执行模式和调度策略 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        version: string;
-                        schemaVersion: number;
-                    };
+                    "application/json": components["schemas"]["SystemInfo"];
                 };
             };
             /** @description 服务器内部错误（INTERNAL） */
