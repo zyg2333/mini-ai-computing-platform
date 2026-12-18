@@ -13,16 +13,10 @@ import (
 func cancelTask(t *testing.T, svc *service.Service, task domain.Task, at time.Time) {
 	t.Helper()
 	result, err := svc.Cancel(t.Context(), task.ID)
-	if err != nil || !result.Changed {
-		t.Fatalf("cancel %s = %+v, %v, want changed", task.Name, result, err)
-	}
 	want := task
 	want.Status, want.EndedAt = domain.Canceled, &at
 	want.Placement, want.QueueReason = nil, nil
-	stored := getTask(t, svc, task.ID)
-	if !reflect.DeepEqual(result.Task, want) || !reflect.DeepEqual(stored, want) {
-		t.Errorf("canceled %s = %+v, stored %+v, want %+v", task.Name, result.Task, stored, want)
-	}
+	requireTaskChanged(t, svc, want, result, err)
 }
 
 func TestCancelAfterCompletionReleasesSlotsOnlyOnce(t *testing.T) {

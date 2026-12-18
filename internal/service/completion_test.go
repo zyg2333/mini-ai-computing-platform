@@ -30,15 +30,31 @@ func requireTotalFree(t *testing.T, nodes []domain.NodeOccupancy, want int) {
 func completeTask(t *testing.T, svc *service.Service, task domain.Task, at time.Time) {
 	t.Helper()
 	result, err := svc.Complete(t.Context(), task.ID)
-	if err != nil || !result.Changed {
-		t.Fatalf("complete %s = %+v, %v, want changed", task.Name, result, err)
-	}
 	want := task
 	want.Status, want.EndedAt, want.Placement = domain.Completed, &at, nil
-	stored := getTask(t, svc, task.ID)
-	if !reflect.DeepEqual(result.Task, want) || !reflect.DeepEqual(stored, want) {
-		t.Errorf("completed %s = %+v, stored %+v, want %+v", task.Name, result.Task, stored, want)
+	requireTaskChanged(t, svc, want, result, err)
+}
+
+func requireTaskChanged(t *testing.T, svc *service.Service, want domain.Task, result service.TaskChange, err error) {
+	t.Helper()
+	if err != nil || !result.Changed {
+		t.Fatalf("end %s = %+v, %v, want changed to %s", want.Name, result, err, want.Status)
 	}
+	stored := getTask(t, svc, want.ID)
+	if !reflect.DeepEqual(result.Task, want) || !reflect.DeepEqual(stored, want) {
+		t.Errorf("end %s returned %+v, stored %+v, want %+v", want.Name, result.Task, stored, want)
+	}
+}
+
+func taskByID(t *testing.T, tasks []domain.Task, id string) domain.Task {
+	t.Helper()
+	for _, task := range tasks {
+		if task.ID == id {
+			return task
+		}
+	}
+	t.Fatalf("task %s missing from list", id)
+	return domain.Task{}
 }
 
 func completeAAndCheckAdmissionOfC(t *testing.T, svc *service.Service, a, b, c domain.Task, endedAt time.Time) platformState {
@@ -47,7 +63,7 @@ func completeAAndCheckAdmissionOfC(t *testing.T, svc *service.Service, a, b, c d
 	completeTask(t, svc, a, endedAt)
 	requirePlacement(t, getTask(t, svc, c.ID), "node-a", 0)
 	after := snapshot(t, svc)
-	if got := after.tasks[1]; !reflect.DeepEqual(got, b) || !reflect.DeepEqual(after.history[b.ID], bHistory) {
+	if got := taskByID(t, after.tasks, b.ID); !reflect.DeepEqual(got, b) || !reflect.DeepEqual(after.history[b.ID], bHistory) {
 		t.Errorf("B changed: %+v, events %+v", got, after.history[b.ID])
 	}
 	requireTotalFree(t, after.nodes, 3)
@@ -143,6 +159,13 @@ func fillNodesWithTwoGPUTasks(t *testing.T, svc *service.Service) (domain.Task, 
 	return t1, t2, t3
 }
 
+func requireQueuedInQueries(t *testing.T, svc *service.Service, id string, want domain.QueueReason) {
+	t.Helper()
+	requireQueued(t, getTask(t, svc, id), want)
+	tasks := listTasks(t, svc)
+	requireQueued(t, taskByID(t, tasks, id), want)
+}
+
 func TestCompleteUpdatesQueueReasonAfterEachRelease(t *testing.T) {
 	svc := startTasks(t, "", servicetest.WithTaskIDs())
 	t1, t2, t3 := fillNodesWithTwoGPUTasks(t, svc)
@@ -150,14 +173,10 @@ func TestCompleteUpdatesQueueReasonAfterEachRelease(t *testing.T) {
 	requireQueued(t, x, domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 0})
 
 	completeTask(t, svc, t1, fixedTime)
-	insufficient := domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 2}
-	requireQueued(t, getTask(t, svc, x.ID), insufficient)
-	requireQueued(t, listTasks(t, svc)[3], insufficient)
+	requireQueuedInQueries(t, svc, x.ID, domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 2})
 
 	completeTask(t, svc, t2, fixedTime)
-	fragmented := domain.QueueReason{Kind: domain.Fragmented, TotalFree: 4, MaxNodeFree: 2}
-	requireQueued(t, getTask(t, svc, x.ID), fragmented)
-	requireQueued(t, listTasks(t, svc)[3], fragmented)
+	requireQueuedInQueries(t, svc, x.ID, domain.QueueReason{Kind: domain.Fragmented, TotalFree: 4, MaxNodeFree: 2})
 
 	completeTask(t, svc, t3, fixedTime)
 	requirePlacement(t, getTask(t, svc, x.ID), "node-a", 0, 1, 2, 3)
@@ -179,8 +198,7 @@ func TestCompleteLeavesFragmentedCapacityForNewSubmission(t *testing.T) {
 	x := submit(t, svc, "X", 4)
 	want := domain.QueueReason{Kind: domain.Fragmented, TotalFree: 4, MaxNodeFree: 2}
 	requireQueued(t, x, want)
-	requireQueued(t, getTask(t, svc, x.ID), want)
-	requireQueued(t, listTasks(t, svc)[3], want)
+	requireQueuedInQueries(t, svc, x.ID, want)
 }
 
 func TestCompleteRollsBackWhenAdmissionEventFails(t *testing.T) {
