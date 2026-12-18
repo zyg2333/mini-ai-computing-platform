@@ -2,16 +2,21 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/zyg2333/mini-ai-computing-platform/internal/config"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/service/servicetest"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
@@ -142,4 +147,95 @@ func TestRunAcceptsReorderedTopology(t *testing.T) {
 	before := nodeOccupancy(t, path)
 	requireStartup(t, path, "--nodes=node-b:2,node-a:4")
 	requireUnchangedOccupancy(t, path, before)
+}
+
+func seedBlockedTask(t *testing.T, path string) string {
+	t.Helper()
+	cfg, err := config.Parse([]string{"--queue-policy=strict-fifo", "--placement=first-fit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(t.Context(), path, store.Migrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	next := 0
+	svc := service.New(db, service.WithPolicies(cfg.Policies),
+		service.WithClock(func() time.Time { return time.Unix(0, 0) }),
+		service.WithIDGenerator(func() (string, error) {
+			next++
+			return fmt.Sprintf("00000000-0000-4000-8000-%012d", next), nil
+		}))
+	if err := svc.Start(t.Context(), cfg.Mode, cfg.Topology); err != nil {
+		t.Fatal(err)
+	}
+	submit := func(name string, gpus int) domain.Task {
+		t.Helper()
+		task, err := svc.Submit(t.Context(), name, gpus)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	p, r, e := submit("P", 1), submit("R", 4), submit("E", 2)
+	if !reflect.DeepEqual(p.Placement, &domain.Placement{NodeName: "node-a", SlotNumbers: []int{0}}) ||
+		r.Status != domain.Queued || e.Status != domain.Queued {
+		t.Fatalf("expected P on node-a/0 and R, E queued, got %+v %+v %+v", p, r, e)
+	}
+	servicetest.CheckInvariants(t, svc, domain.StrictFIFO)
+	return e.ID
+}
+
+func TestRunSchedulesBeforeListeningWithConfiguredPolicies(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	for _, tc := range []struct {
+		name  string
+		flags []string
+		want  *domain.Placement
+	}{
+		{"strict first fit", []string{"--queue-policy=strict-fifo", "--placement=first-fit"}, nil},
+		{"runnable first fit", []string{"--queue-policy=runnable-first", "--placement=first-fit"},
+			&domain.Placement{NodeName: "node-a", SlotNumbers: []int{1, 2}}},
+		{"runnable best fit", []string{"--queue-policy=runnable-first", "--placement=best-fit"},
+			&domain.Placement{NodeName: "node-b", SlotNumbers: []int{0, 1}}},
+		{"defaults", nil, &domain.Placement{NodeName: "node-b", SlotNumbers: []int{0, 1}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "platform.db")
+			id := seedBlockedTask(t, path)
+			args := append([]string{"--addr", listener.Addr().String(), "--db", path}, tc.flags...)
+			if err := run(t.Context(), args); !errors.Is(err, syscall.EADDRINUSE) {
+				t.Fatalf("run returned %v, want address already in use", err)
+			}
+
+			// Read the result of run without starting another scheduling round.
+			cfg, err := config.Parse(tc.flags)
+			if err != nil {
+				t.Fatal(err)
+			}
+			db, err := store.Open(t.Context(), path, store.Migrations())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			svc := service.New(db, service.WithPolicies(cfg.Policies))
+			e, err := svc.GetTask(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == nil {
+				if e.Status != domain.Queued || e.QueueReason == nil || e.QueueReason.Kind != domain.BlockedByHead {
+					t.Errorf("E = %s, reason %+v, want blocked by head", e.Status, e.QueueReason)
+				}
+			} else if e.Status != domain.Running || !reflect.DeepEqual(e.Placement, tc.want) {
+				t.Errorf("E = %s on %+v, want running on %+v", e.Status, e.Placement, tc.want)
+			}
+			servicetest.CheckInvariants(t, svc, cfg.Policies.Queue)
+		})
+	}
 }

@@ -1,4 +1,5 @@
-package service_test
+// Package servicetest provides checks shared by service and startup tests.
+package servicetest
 
 import (
 	"context"
@@ -9,9 +10,9 @@ import (
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
 )
 
-// Cross-check the two public views independently of the scheduler. Cleanup runs
+// CheckInvariants cross-checks the public views independently of the scheduler. Cleanup runs
 // after t.Context is canceled, but before the test closes the database.
-func checkInvariants(t *testing.T, svc *service.Service) {
+func CheckInvariants(t *testing.T, svc *service.Service, policy domain.QueuePolicy) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -51,12 +52,17 @@ func checkInvariants(t *testing.T, svc *service.Service) {
 		maxCapacity = max(maxCapacity, node.Capacity)
 		maxFree = max(maxFree, node.Capacity-used)
 	}
+	seenQueued := false
 	for _, task := range tasks {
 		if !task.Status.IsTerminal() && task.RequestedGPUs > maxCapacity {
 			t.Errorf("I5: %s requests %d, limit %d", task.Name, task.RequestedGPUs, maxCapacity)
 		}
-		if task.Status == domain.Queued && task.RequestedGPUs <= maxFree {
-			t.Errorf("I8: %s is queued but fits (%d free)", task.Name, maxFree)
+		if task.Status == domain.Queued {
+			// In strict FIFO only the first queued task is eligible.
+			if (policy != domain.StrictFIFO || !seenQueued) && task.RequestedGPUs <= maxFree {
+				t.Errorf("I8: %s is queued but fits (%d free)", task.Name, maxFree)
+			}
+			seenQueued = true
 		}
 		p := task.Placement
 		if task.Status != domain.Running {

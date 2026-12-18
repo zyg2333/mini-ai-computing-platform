@@ -60,11 +60,12 @@ type QueueReasonKind string
 const (
 	InsufficientTotal QueueReasonKind = "INSUFFICIENT_TOTAL"
 	Fragmented        QueueReasonKind = "FRAGMENTED"
+	BlockedByHead     QueueReasonKind = "BLOCKED_BY_HEAD"
 )
 
 type QueueReason struct {
 	Kind        QueueReasonKind
-	TotalFree   int
+	TotalFree   int // For InsufficientTotal and Fragmented.
 	MaxNodeFree int // Only for Fragmented.
 }
 

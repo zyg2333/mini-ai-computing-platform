@@ -51,32 +51,7 @@ func (s *Service) Submit(ctx context.Context, rawName string, gpus int) (domain.
 		if err := tx.InsertTask(ctx, task); err != nil {
 			return err
 		}
-		nodes, err := tx.NodeOccupancy(ctx)
-		if err != nil {
-			return err
-		}
-		queue, err := tx.Queue(ctx)
-		if err != nil {
-			return err
-		}
-		result := scheduler.Schedule(nodes, queue)
-		task.QueueReason = result.Reasons[id]
-		for _, admission := range result.Admissions {
-			admitted := admission.Task
-			if err := admitted.TransitionTo(domain.Running); err != nil {
-				return err
-			}
-			at := s.now().UTC()
-			if err := tx.Admit(ctx, admitted.ID, admission.Placement, at); err != nil {
-				return err
-			}
-			if admitted.ID == id {
-				task = admitted
-				task.AdmittedAt = &at
-				task.Placement = &admission.Placement
-			}
-		}
-		return nil
+		return s.schedule(ctx, tx, &task)
 	})
 	if err != nil {
 		// Only expose our own rejection, even if the transaction wraps it.
@@ -86,6 +61,39 @@ func (s *Service) Submit(ctx context.Context, rawName string, gpus int) (domain.
 		return domain.Task{}, &InternalError{cause: err}
 	}
 	return task, nil
+}
+
+// schedule runs inside the caller's write transaction. On submission it also
+// fills in the new task's state at the end of the round.
+func (s *Service) schedule(ctx context.Context, tx *store.Tx, submitted *domain.Task) error {
+	nodes, err := tx.NodeOccupancy(ctx)
+	if err != nil {
+		return err
+	}
+	queue, err := tx.Queue(ctx)
+	if err != nil {
+		return err
+	}
+	result := scheduler.Schedule(nodes, queue, s.policies)
+	if submitted != nil {
+		submitted.QueueReason = result.Reasons[submitted.ID]
+	}
+	for _, admission := range result.Admissions {
+		admitted := admission.Task
+		if err := admitted.TransitionTo(domain.Running); err != nil {
+			return err
+		}
+		at := s.now().UTC()
+		if err := tx.Admit(ctx, admitted.ID, admission.Placement, at); err != nil {
+			return err
+		}
+		if submitted != nil && admitted.ID == submitted.ID {
+			*submitted = admitted
+			submitted.AdmittedAt = &at
+			submitted.Placement = &admission.Placement
+		}
+	}
+	return nil
 }
 
 const taskNameSymbols = "-_."

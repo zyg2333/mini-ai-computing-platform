@@ -7,6 +7,7 @@ import (
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/service/servicetest"
 )
 
 func TestSubmitTaskName(t *testing.T) {
@@ -41,7 +42,7 @@ func TestDuplicateTaskNames(t *testing.T) {
 	svc := startTasks(t, "", sequentialIDs())
 	first := submit(t, svc, " train ", 4)
 	// Cleanup only checks the state after the second submission.
-	checkInvariants(t, svc)
+	servicetest.CheckInvariants(t, svc, domain.RunnableFirst)
 	second := submit(t, svc, " train ", 4)
 	if first.ID == second.ID || first.Name != "train" || second.Name != "train" {
 		t.Errorf("expected distinct tasks named train, got %+v and %+v", first, second)

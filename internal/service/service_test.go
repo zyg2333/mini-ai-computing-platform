@@ -10,6 +10,7 @@ import (
 	"github.com/zyg2333/mini-ai-computing-platform/internal/config"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/service/servicetest"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
@@ -28,7 +29,7 @@ func TestStartReportsModeConflictWithoutCLIAdvice(t *testing.T) {
 	if !errors.Is(err, service.ErrModeMismatch) || strings.Contains(err.Error(), "--db") {
 		t.Fatalf("Start returned %v, want mode conflict without CLI advice", err)
 	}
-	checkInvariants(t, svc)
+	servicetest.CheckInvariants(t, svc, domain.RunnableFirst)
 }
 
 func TestNodeOccupancyAcrossRestarts(t *testing.T) {
@@ -97,6 +98,6 @@ func occupancyAfterStartup(t *testing.T, path string, cfg config.Config) []domai
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkInvariants(t, svc)
+	servicetest.CheckInvariants(t, svc, cfg.Policies.Queue)
 	return nodes
 }

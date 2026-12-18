@@ -72,7 +72,7 @@ func run(ctx context.Context, args []string) (err error) {
 		}
 	}
 
-	tasks := service.New(db)
+	tasks := service.New(db, service.WithPolicies(cfg.Policies))
 	resumed, err := tasks.Resume(ctx, cfg.Mode, cfg.Topology)
 	if err != nil {
 		return taskStartupError(cfg.DBPath, err)
@@ -98,7 +98,8 @@ func run(ctx context.Context, args []string) (err error) {
 	}
 	newLogger(slog.LevelInfo).InfoContext(ctx, "platform started",
 		"version", version, "addr", listener.Addr().String(), "db", cfg.DBPath,
-		"schemaVersion", schemaVersion, "web-dir", cfg.WebDir)
+		"schemaVersion", schemaVersion, "web-dir", cfg.WebDir,
+		"queue-policy", cfg.Policies.Queue, "placement", cfg.Policies.Placement)
 	if err := serve(ctx, server, listener); err != nil {
 		return err
 	}

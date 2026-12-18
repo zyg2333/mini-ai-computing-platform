@@ -22,6 +22,7 @@ type Config struct {
 	LogLevel slog.Level
 	Topology domain.Topology
 	Mode     domain.ExecutionMode
+	Policies domain.SchedulingPolicies
 }
 
 func Parse(args []string) (Config, error) {
@@ -35,6 +36,10 @@ func Parse(args []string) (Config, error) {
 	nodes := flags.String("nodes", "node-a:4,node-b:2", "comma-separated node names and GPU capacities (name:capacity)")
 	modes := []string{string(domain.ModeSim), string(domain.ModeK8s)}
 	mode := flags.String("mode", string(domain.ModeSim), "execution mode ("+strings.Join(modes, ", ")+")")
+	queues := []string{string(domain.RunnableFirst), string(domain.StrictFIFO)}
+	queue := flags.String("queue-policy", string(domain.RunnableFirst), "queue policy ("+strings.Join(queues, ", ")+")")
+	placements := []string{string(domain.BestFit), string(domain.FirstFit)}
+	placement := flags.String("placement", string(domain.BestFit), "placement policy ("+strings.Join(placements, ", ")+")")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			flags.SetOutput(os.Stderr)
@@ -60,6 +65,16 @@ func Parse(args []string) (Config, error) {
 		return Config{}, fmt.Errorf("--mode=%q 无效，请选择 %s", *mode, strings.Join(modes, " 或 "))
 	}
 	cfg.Mode = domain.ExecutionMode(*mode)
+	if !slices.Contains(queues, *queue) {
+		return Config{}, fmt.Errorf("--queue-policy=%q 无效，请选择 %s", *queue, strings.Join(queues, " 或 "))
+	}
+	if !slices.Contains(placements, *placement) {
+		return Config{}, fmt.Errorf("--placement=%q 无效，请选择 %s", *placement, strings.Join(placements, " 或 "))
+	}
+	cfg.Policies = domain.SchedulingPolicies{
+		Queue:     domain.QueuePolicy(*queue),
+		Placement: domain.PlacementPolicy(*placement),
+	}
 	return cfg, nil
 }
 

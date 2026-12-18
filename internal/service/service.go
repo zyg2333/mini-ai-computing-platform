@@ -16,13 +16,18 @@ import (
 var ErrModeMismatch = errors.New("执行模式与数据库记录不一致")
 
 type Service struct {
-	db      *store.Store
-	writeMu sync.Mutex
-	now     func() time.Time
-	newID   func() (string, error)
+	db       *store.Store
+	writeMu  sync.Mutex
+	policies domain.SchedulingPolicies
+	now      func() time.Time
+	newID    func() (string, error)
 }
 
 type Option func(*Service)
+
+func WithPolicies(policies domain.SchedulingPolicies) Option {
+	return func(s *Service) { s.policies = policies }
+}
 
 func WithClock(now func() time.Time) Option {
 	return func(s *Service) { s.now = now }
@@ -78,11 +83,15 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 		if stored == "" && !initialize {
 			return nil
 		}
-		started = true
 		if stored == "" {
-			return tx.Initialize(ctx, mode, topology)
+			if err := tx.Initialize(ctx, mode, topology); err != nil {
+				return err
+			}
+		} else if err := tx.CheckTopology(ctx, topology); err != nil {
+			return err
 		}
-		return tx.CheckTopology(ctx, topology)
+		started = true
+		return s.schedule(ctx, tx, nil)
 	})
 	return started && err == nil, err
 }

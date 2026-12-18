@@ -7,12 +7,14 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/config"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/service/servicetest"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
@@ -39,35 +41,48 @@ func fixedIDs(ids ...string) service.Option {
 
 func startTasks(t *testing.T, nodes string, options ...service.Option) *service.Service {
 	t.Helper()
-	svc, _ := startTasksWithStore(t, nodes, options...)
-	return svc
-}
-
-func startTasksWithStore(t *testing.T, nodes string, options ...service.Option) (*service.Service, *store.Store) {
-	t.Helper()
 	var args []string
 	if nodes != "" {
 		args = []string{"--nodes=" + nodes}
 	}
+	return startPlatform(t, "", args, options...).svc
+}
+
+type testPlatform struct {
+	svc  *service.Service
+	db   *store.Store
+	stop func()
+}
+
+func startPlatform(t *testing.T, path string, args []string, options ...service.Option) testPlatform {
+	t.Helper()
 	cfg, err := config.Parse(args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "platform.db"), store.Migrations())
+	if path == "" {
+		path = filepath.Join(t.TempDir(), "platform.db")
+	}
+	db, err := store.Open(t.Context(), path, store.Migrations())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if err := db.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	svc := service.New(db, append(options, service.WithClock(func() time.Time { return fixedTime }))...)
+	options = append(options, service.WithPolicies(cfg.Policies), service.WithClock(func() time.Time { return fixedTime }))
+	svc := service.New(db, options...)
 	if err := svc.Start(t.Context(), cfg.Mode, cfg.Topology); err != nil {
+		db.Close()
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { checkInvariants(t, svc) })
-	return svc, db
+	stop := sync.OnceFunc(func() {
+		defer func() {
+			if err := db.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		servicetest.CheckInvariants(t, svc, cfg.Policies.Queue)
+	})
+	t.Cleanup(stop)
+	return testPlatform{svc: svc, db: db, stop: stop}
 }
 
 func submit(t *testing.T, svc *service.Service, name string, gpus int) domain.Task {
@@ -201,8 +216,17 @@ func TestBestFit(t *testing.T) {
 	}
 }
 
+func TestFirstFit(t *testing.T) {
+	svc := startPlatform(t, "", []string{"--placement=first-fit"}, sequentialIDs()).svc
+	task := submit(t, svc, "A", 2)
+	requirePlacement(t, task, "node-a", 0, 1)
+	requirePlacement(t, getTask(t, svc, task.ID), "node-a", 0, 1)
+}
+
 func TestRunnableFirst(t *testing.T) {
-	svc := startTasks(t, "", sequentialIDs())
+	path := filepath.Join(t.TempDir(), "platform.db")
+	platform := startPlatform(t, path, nil, sequentialIDs())
+	svc := platform.svc
 	requirePlacement(t, submit(t, svc, "A", 4), "node-a", 0, 1, 2, 3)
 	requirePlacement(t, submit(t, svc, "B", 1), "node-b", 0)
 	d := submit(t, svc, "D", 2)
@@ -214,10 +238,77 @@ func TestRunnableFirst(t *testing.T) {
 	if got := events(t, svc, d.ID); len(got) != 1 || got[0].Kind != domain.Submitted {
 		t.Errorf("D history = %+v, want only submission", got)
 	}
+
+	before := snapshot(t, svc)
+	platform.stop()
+	strict := startPlatform(t, path, []string{"--queue-policy=strict-fifo"})
+	requireUnchanged(t, strict.svc, before)
+}
+
+func TestStrictFIFO(t *testing.T) {
+	svc := startPlatform(t, "", []string{"--queue-policy=strict-fifo"}, sequentialIDs()).svc
+	requirePlacement(t, submit(t, svc, "A", 4), "node-a", 0, 1, 2, 3)
+	requirePlacement(t, submit(t, svc, "B", 1), "node-b", 0)
+	insufficient := domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 1}
+	requireQueued(t, submit(t, svc, "D", 2), insufficient)
+	e := submit(t, svc, "E", 1)
+	blocked := domain.QueueReason{Kind: domain.BlockedByHead}
+	requireQueued(t, e, blocked)
+	requireQueued(t, submit(t, svc, "F", 4), insufficient)
+	requireQueued(t, getTask(t, svc, e.ID), blocked)
+	tasks := listTasks(t, svc)
+	requireQueued(t, tasks[2], insufficient)
+	requireQueued(t, tasks[3], blocked)
+	requireQueued(t, tasks[4], insufficient)
+}
+
+func TestRestartWithRunnableFirstAdmitsInSubmissionOrder(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "platform.db")
+	strict := startPlatform(t, path, []string{"--queue-policy=strict-fifo"}, fixedIDs(
+		"00000000-0000-4000-8000-000000000001",
+		"00000000-0000-4000-8000-000000000002",
+		"00000000-0000-4000-8000-000000000004",
+		"00000000-0000-4000-8000-000000000003",
+	))
+	p := submit(t, strict.svc, "P", 3)
+	requirePlacement(t, p, "node-a", 0, 1, 2)
+	r := submit(t, strict.svc, "R", 3)
+	requireQueued(t, r, domain.QueueReason{Kind: domain.Fragmented, TotalFree: 3, MaxNodeFree: 2})
+	e := submit(t, strict.svc, "E", 1)
+	f := submit(t, strict.svc, "F", 1)
+	requireQueued(t, e, domain.QueueReason{Kind: domain.BlockedByHead})
+	requireQueued(t, f, domain.QueueReason{Kind: domain.BlockedByHead})
+	before := snapshot(t, strict.svc)
+	strict.stop()
+
+	restarted := startPlatform(t, path, nil)
+	svc := restarted.svc
+	requirePlacement(t, getTask(t, svc, e.ID), "node-a", 3)
+	requirePlacement(t, getTask(t, svc, f.ID), "node-b", 0)
+	requireQueued(t, getTask(t, svc, r.ID), domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 1})
+	if got := getTask(t, svc, p.ID); !reflect.DeepEqual(got, p) {
+		t.Errorf("running task changed on restart: %+v", got)
+	}
+	after := snapshot(t, svc)
+	wantHistory := before.history
+	wantHistory[e.ID] = append(wantHistory[e.ID], domain.TaskEvent{
+		Kind: domain.Admitted, OccurredAt: fixedTime, Details: domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{3}},
+	})
+	wantHistory[f.ID] = append(wantHistory[f.ID], domain.TaskEvent{
+		Kind: domain.Admitted, OccurredAt: fixedTime, Details: domain.EventDetails{NodeName: "node-b", SlotNumbers: []int{0}},
+	})
+	if !reflect.DeepEqual(after.history, wantHistory) {
+		t.Errorf("history after restart = %+v, want %+v", after.history, wantHistory)
+	}
+	restarted.stop()
+
+	// I7: repeating the round must not add admissions or events.
+	requireUnchanged(t, startPlatform(t, path, nil).svc, after)
 }
 
 func TestSubmitAdmitsMultipleTasksBeforeExplainingQueue(t *testing.T) {
-	svc, db := startTasksWithStore(t, "", sequentialIDs())
+	platform := startPlatform(t, "", nil, sequentialIDs())
+	svc, db := platform.svc, platform.db
 	submit(t, svc, "P", 3)
 	submit(t, svc, "R", 3)
 
@@ -376,12 +467,14 @@ func TestLookupRequiresExactTaskID(t *testing.T) {
 }
 
 func TestSubmissionOrderWithEqualTimestamps(t *testing.T) {
-	svc := startTasks(t, "", fixedIDs(
+	path := filepath.Join(t.TempDir(), "platform.db")
+	platform := startPlatform(t, path, nil, fixedIDs(
 		"00000000-0000-4000-8000-000000000001",
 		"00000000-0000-4000-8000-000000000002",
 		"00000000-0000-4000-8000-000000000004",
 		"00000000-0000-4000-8000-000000000003",
 	))
+	svc := platform.svc
 	a := submit(t, svc, "A", 4)
 	b := submit(t, svc, "B", 2)
 	x := submit(t, svc, "X", 1)
@@ -390,8 +483,14 @@ func TestSubmissionOrderWithEqualTimestamps(t *testing.T) {
 		x.SubmittedAt != fixedTime || y.SubmittedAt != fixedTime {
 		t.Fatalf("expected X and Y queued with equal times and reversed IDs, got %+v %+v", x, y)
 	}
-	if got := listTasks(t, svc); !reflect.DeepEqual(got, []domain.Task{a, b, x, y}) {
+	want := []domain.Task{a, b, x, y}
+	if got := listTasks(t, svc); !reflect.DeepEqual(got, want) {
 		t.Errorf("list = %+v, want A B X Y", got)
+	}
+	platform.stop()
+	restarted := startPlatform(t, path, nil)
+	if got := listTasks(t, restarted.svc); !reflect.DeepEqual(got, want) {
+		t.Errorf("list after restart = %+v, want A B X Y", got)
 	}
 }
 

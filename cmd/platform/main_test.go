@@ -22,6 +22,10 @@ func TestRunRejectsInvalidArgumentsBeforeStartup(t *testing.T) {
 		{"--addr=", "addr"},
 		{"--mode=unknown", "unknown"},
 		{"--mode=", "sim"},
+		{"--queue-policy=unknown", "strict-fifo"},
+		{"--queue-policy=", "runnable-first"},
+		{"--placement=unknown", "first-fit"},
+		{"--placement=", "best-fit"},
 	} {
 		t.Run(tc.arg, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "platform.db")

@@ -2,6 +2,7 @@
 package scheduler
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
@@ -18,11 +19,11 @@ type Result struct {
 }
 
 // Schedule visits the queue in submission order.
-func Schedule(nodes []domain.NodeOccupancy, queue []domain.Task) Result {
+func Schedule(nodes []domain.NodeOccupancy, queue []domain.Task, policies domain.SchedulingPolicies) Result {
 	slots := freeSlots(nodes)
 	var admissions []Admission
-	waiting := runnableFirst(queue, slots.fits, func(task domain.Task) {
-		placement := slots.bestFit(task.RequestedGPUs)
+	waiting := visitQueue(queue, policies.Queue, slots.fits, func(task domain.Task) {
+		placement := slots.place(task.RequestedGPUs, policies.Placement)
 		admissions = append(admissions, Admission{Task: task, Placement: placement})
 	})
 	var capacity freeCapacity
@@ -32,11 +33,13 @@ func Schedule(nodes []domain.NodeOccupancy, queue []domain.Task) Result {
 	return Result{Admissions: admissions, Reasons: capacity.reasons(waiting)}
 }
 
-func runnableFirst(queue []domain.Task, fits func(int) bool, admit func(domain.Task)) []domain.Task {
+func visitQueue(queue []domain.Task, policy domain.QueuePolicy, fits func(int) bool, admit func(domain.Task)) []domain.Task {
 	var waiting []domain.Task
-	for _, task := range queue {
+	for i, task := range queue {
 		if fits(task.RequestedGPUs) {
 			admit(task)
+		} else if policy == domain.StrictFIFO {
+			return queue[i:]
 		} else {
 			waiting = append(waiting, task)
 		}
@@ -44,7 +47,9 @@ func runnableFirst(queue []domain.Task, fits func(int) bool, admit func(domain.T
 	return waiting
 }
 
-type slotModel []struct {
+type slotModel []slotNode
+
+type slotNode struct {
 	name string
 	free []int
 }
@@ -60,6 +65,7 @@ func freeSlots(nodes []domain.NodeOccupancy) slotModel {
 		}
 		slices.Sort(model[i].free)
 	}
+	slices.SortFunc(model, func(a, b slotNode) int { return cmp.Compare(a.name, b.name) })
 	return model
 }
 
@@ -72,15 +78,17 @@ func (m slotModel) fits(gpus int) bool {
 	return false
 }
 
-func (m slotModel) bestFit(gpus int) domain.Placement {
+func (m slotModel) place(gpus int, policy domain.PlacementPolicy) domain.Placement {
 	best := -1
 	for i, node := range m {
 		if len(node.free) < gpus {
 			continue
 		}
-		if best < 0 || len(node.free) < len(m[best].free) ||
-			(len(node.free) == len(m[best].free) && node.name < m[best].name) {
+		if best < 0 || len(node.free) < len(m[best].free) {
 			best = i
+		}
+		if policy == domain.FirstFit {
+			break
 		}
 	}
 	node := &m[best]
@@ -117,6 +125,8 @@ func (c freeCapacity) reasons(tasks []domain.Task) map[string]*domain.QueueReaso
 			reasons[task.ID] = &domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: c.totalFree}
 		} else if c.maxNodeFree < task.RequestedGPUs {
 			reasons[task.ID] = &domain.QueueReason{Kind: domain.Fragmented, TotalFree: c.totalFree, MaxNodeFree: c.maxNodeFree}
+		} else {
+			reasons[task.ID] = &domain.QueueReason{Kind: domain.BlockedByHead}
 		}
 	}
 	return reasons
