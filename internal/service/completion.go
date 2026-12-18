@@ -30,7 +30,7 @@ func (s *Service) Complete(ctx context.Context, id string) (TaskChange, error) {
 			return rejection
 		}
 		result.Task = tasks[0]
-		result.Changed, err = result.Task.TransitionTo(domain.Completed)
+		result.Changed, err = result.Task.EndAs(domain.Completed)
 		if err != nil {
 			rejection = &StateConflictError{ID: id, Status: result.Task.Status, Operation: OperationComplete}
 			return rejection

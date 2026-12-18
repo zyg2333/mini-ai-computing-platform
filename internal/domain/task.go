@@ -48,16 +48,24 @@ type Task struct {
 	QueueReason   *QueueReason
 }
 
-// TransitionTo reports a change, a no-op for the current status, or a conflict.
-func (t *Task) TransitionTo(next TaskStatus) (bool, error) {
+func (t *Task) TransitionTo(next TaskStatus) error {
+	if !slices.Contains(states[t.Status].next, next) {
+		return fmt.Errorf("invalid task transition %q to %q", t.Status, next)
+	}
+	t.Status = next
+	return nil
+}
+
+// EndAs treats a repeated request for the same terminal status as a no-op.
+func (t *Task) EndAs(next TaskStatus) (bool, error) {
+	if !next.IsTerminal() {
+		return false, fmt.Errorf("nonterminal task status %q", next)
+	}
 	if t.Status == next {
 		return false, nil
 	}
-	if !slices.Contains(states[t.Status].next, next) {
-		return false, fmt.Errorf("invalid task transition %q to %q", t.Status, next)
-	}
-	t.Status = next
-	return true, nil
+	err := t.TransitionTo(next)
+	return err == nil, err
 }
 
 type QueueReasonKind string
