@@ -1,30 +1,61 @@
 package main
 
 import (
-	"errors"
+	"context"
 	"net"
+	"net/http"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"syscall"
 	"testing"
+	"time"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
-// Hold the port so run returns immediately after startup checks and initialization.
+// Wait for the server to be ready before asking run to shut down.
 func requireStartup(t *testing.T, path string, flags ...string) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
-	args := append([]string{"--addr", listener.Addr().String(), "--db", path}, flags...)
-	if err := run(t.Context(), args); !errors.Is(err, syscall.EADDRINUSE) {
-		t.Fatalf("run with %v returned %v, want startup to reach listen", flags, err)
+	addr := listener.Addr().String()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := append([]string{"--addr", addr, "--db", path}, flags...)
+	done := make(chan error, 1)
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { done <- run(ctx, args) }()
+
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case err := <-done:
+			t.Fatalf("run with %v exited before readiness: %v", flags, err)
+		case <-ctx.Done():
+			t.Fatalf("run with %v never became ready: %v", flags, ctx.Err())
+		case <-poll.C:
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				continue
+			}
+			resp.Body.Close()
+			cancel()
+			if err := <-done; err != nil || resp.StatusCode != http.StatusOK {
+				t.Fatalf("run with %v returned %v, /healthz returned %s", flags, err, resp.Status)
+			}
+			return
+		}
 	}
 }
 
@@ -41,6 +72,13 @@ func nodeOccupancy(t *testing.T, path string) []domain.NodeOccupancy {
 		t.Fatal(err)
 	}
 	return nodes
+}
+
+func requireUnchangedOccupancy(t *testing.T, path string, before []domain.NodeOccupancy) {
+	t.Helper()
+	if got := nodeOccupancy(t, path); !reflect.DeepEqual(got, before) {
+		t.Fatalf("occupancy changed from %+v to %+v", before, got)
+	}
 }
 
 func TestRunRejectsUnimplementedModeWithoutInitializingDatabase(t *testing.T) {
@@ -70,13 +108,9 @@ func TestRunRejectsModeChangeBeforeCheckingImplementation(t *testing.T) {
 		!strings.Contains(err.Error(), "sim") || !strings.Contains(err.Error(), "k8s") || strings.Contains(err.Error(), "尚未实现") {
 		t.Fatalf("run returned %v, want mode mismatch for %q with a suggestion to change --db", err, path)
 	}
-	if got := nodeOccupancy(t, path); !reflect.DeepEqual(got, before) {
-		t.Fatalf("mode change altered occupancy from %+v to %+v", before, got)
-	}
+	requireUnchangedOccupancy(t, path, before)
 	requireStartup(t, path, "--mode=sim")
-	if got := nodeOccupancy(t, path); !reflect.DeepEqual(got, before) {
-		t.Fatalf("retry altered occupancy from %+v to %+v", before, got)
-	}
+	requireUnchangedOccupancy(t, path, before)
 }
 
 func TestRunRejectsChangedTopologyAndPreservesOccupancy(t *testing.T) {
@@ -95,13 +129,9 @@ func TestRunRejectsChangedTopologyAndPreservesOccupancy(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "拓扑变化的对账尚未实现") {
 				t.Fatalf("run returned %v, want rejection of topology change", err)
 			}
-			if got := nodeOccupancy(t, path); !reflect.DeepEqual(got, before) {
-				t.Fatalf("rejected topology altered occupancy from %+v to %+v", before, got)
-			}
+			requireUnchangedOccupancy(t, path, before)
 			requireStartup(t, path)
-			if got := nodeOccupancy(t, path); !reflect.DeepEqual(got, before) {
-				t.Fatalf("retry altered occupancy from %+v to %+v", before, got)
-			}
+			requireUnchangedOccupancy(t, path, before)
 		})
 	}
 }
@@ -111,7 +141,5 @@ func TestRunAcceptsReorderedTopology(t *testing.T) {
 	requireStartup(t, path)
 	before := nodeOccupancy(t, path)
 	requireStartup(t, path, "--nodes=node-b:2,node-a:4")
-	if got := nodeOccupancy(t, path); !reflect.DeepEqual(got, before) {
-		t.Fatalf("reordering altered occupancy from %+v to %+v", before, got)
-	}
+	requireUnchangedOccupancy(t, path, before)
 }

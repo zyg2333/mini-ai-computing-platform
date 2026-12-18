@@ -49,25 +49,33 @@ func TestNodeOccupancyAcrossRestarts(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, stage := range []string{"initial startup", "restart"} {
-				t.Run(stage, func(t *testing.T) {
-					db, err := store.Open(t.Context(), path, store.Migrations())
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer db.Close()
-					svc := service.New(db)
-					if err := svc.Start(t.Context(), cfg.Mode, cfg.Topology); err != nil {
-						t.Fatal(err)
-					}
-					got, err := svc.NodeOccupancy(t.Context())
-					if err != nil {
-						t.Fatal(err)
-					}
-					if !reflect.DeepEqual(got, tc.want) {
-						t.Fatalf("node occupancy = %+v, want %+v", got, tc.want)
-					}
-				})
+				got := occupancyAfterStartup(t, path, cfg)
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Fatalf("%s: node occupancy = %+v, want %+v", stage, got, tc.want)
+				}
 			}
 		})
 	}
+}
+
+func occupancyAfterStartup(t *testing.T, path string, cfg config.Config) []domain.NodeOccupancy {
+	t.Helper()
+	db, err := store.Open(t.Context(), path, store.Migrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	svc := service.New(db)
+	if err := svc.Start(t.Context(), cfg.Mode, cfg.Topology); err != nil {
+		t.Fatal(err)
+	}
+	nodes, err := svc.NodeOccupancy(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return nodes
 }
