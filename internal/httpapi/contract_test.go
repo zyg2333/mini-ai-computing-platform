@@ -3,7 +3,6 @@ package httpapi_test
 import (
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,7 +27,8 @@ func TestHTTPContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := openTestStore(t, store.Migrations())
+	platform := newTestPlatform(t)
+	s := platform.db
 	closed := openTestStore(t, store.Migrations())
 	if err := closed.Close(); err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestHTTPContract(t *testing.T) {
 			covered[route.Method+" "+route.Path] = true
 		}
 		t.Run(fmt.Sprintf("%s %s %d", tc.method, tc.path, tc.status), func(t *testing.T) {
-			handler := httpapi.NewHandler(tc.db, "dev", slog.New(slog.DiscardHandler), web)
+			handler := platform.handlerOn(tc.db, httpapi.Options{Web: web})
 			res := httptest.NewRecorder()
 			handler.ServeHTTP(res, req)
 			resp := res.Result()

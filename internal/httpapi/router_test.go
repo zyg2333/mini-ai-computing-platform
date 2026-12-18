@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,28 +14,13 @@ import (
 	"time"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
-	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
-
-func openTestStore(t *testing.T, migrations fs.FS) *store.Store {
-	t.Helper()
-	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "platform.db"), migrations)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := s.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	return s
-}
 
 func TestSystemReportsBuildAndMigratedSchemaVersions(t *testing.T) {
 	s := openTestStore(t, fstest.MapFS{
 		"001_init.sql": {Data: []byte("CREATE TABLE example (id INTEGER PRIMARY KEY);")},
 	})
-	handler := httpapi.NewHandler(s, "test-build", slog.New(slog.DiscardHandler), nil)
+	handler := newTestPlatform(t).handlerOn(s, httpapi.Options{Version: "test-build"})
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/system", nil))
 	if res.Code != http.StatusOK {
@@ -55,8 +39,8 @@ func TestSystemReportsBuildAndMigratedSchemaVersions(t *testing.T) {
 }
 
 func TestHealthzReflectsDatabaseAvailability(t *testing.T) {
-	s := openTestStore(t, store.Migrations())
-	handler := httpapi.NewHandler(s, "dev", slog.New(slog.DiscardHandler), nil)
+	p := newTestPlatform(t)
+	handler := p.handler(httpapi.Options{})
 	getHealth := func() *httptest.ResponseRecorder {
 		res := httptest.NewRecorder()
 		handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/healthz", nil))
@@ -74,7 +58,7 @@ func TestHealthzReflectsDatabaseAvailability(t *testing.T) {
 		t.Errorf("unexpected health response: %s", got)
 	}
 
-	if err := s.Close(); err != nil {
+	if err := p.db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if got := getHealth().Code; got != http.StatusServiceUnavailable {
@@ -83,13 +67,12 @@ func TestHealthzReflectsDatabaseAvailability(t *testing.T) {
 }
 
 func TestStaticHosting(t *testing.T) {
-	s := openTestStore(t, store.Migrations())
 	const index = "<!doctype html><title>Platform</title>"
 	web := fstest.MapFS{
 		"index.html":     {Data: []byte(index)},
 		"assets/app.css": {Data: []byte("body {}")},
 	}
-	handler := httpapi.NewHandler(s, "dev", slog.New(slog.DiscardHandler), web)
+	handler := newTestPlatform(t).handler(httpapi.Options{Web: web})
 	for _, tc := range []struct {
 		path   string
 		status int
@@ -125,8 +108,7 @@ func TestStaticFilePermissionDenied(t *testing.T) {
 	} else if !errors.Is(err, fs.ErrPermission) {
 		t.Fatal(err)
 	}
-	s := openTestStore(t, store.Migrations())
-	handler := httpapi.NewHandler(s, "dev", slog.New(slog.DiscardHandler), os.DirFS(dir))
+	handler := newTestPlatform(t).handler(httpapi.Options{Web: os.DirFS(dir)})
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/private.txt", nil))
 	if res.Code != http.StatusForbidden || res.Body.String() != "403 Forbidden\n" {
@@ -135,11 +117,10 @@ func TestStaticFilePermissionDenied(t *testing.T) {
 }
 
 func TestIndexRefreshesWhenBuildsShareAModificationTime(t *testing.T) {
-	s := openTestStore(t, store.Migrations())
 	modified := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	const index = `<script src="/assets/new.js"></script>`
 	web := fstest.MapFS{"index.html": {Data: []byte(index), ModTime: modified}}
-	handler := httpapi.NewHandler(s, "dev", slog.New(slog.DiscardHandler), web)
+	handler := newTestPlatform(t).handler(httpapi.Options{Web: web})
 	for _, path := range []string{"/", "/index.html"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("If-Modified-Since", modified.Format(http.TimeFormat))

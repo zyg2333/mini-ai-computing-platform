@@ -97,7 +97,13 @@ func run(ctx context.Context, args []string) (err error) {
 	}
 	logger := newLogger(cfg.LogLevel)
 	server := &http.Server{
-		Handler:           httpapi.NewHandler(db, version, logger, web),
+		Handler: httpapi.NewHandler(db, tasks, httpapi.Options{
+			Version:  version,
+			Mode:     cfg.Mode,
+			Policies: cfg.Policies,
+			Logger:   logger,
+			Web:      web,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}

@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
-	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
 type panicStore struct{}
@@ -26,7 +25,9 @@ func (panicStore) SchemaVersion(context.Context) (int, error) {
 
 func TestPanicDetailsOnlyAppearInRequestLog(t *testing.T) {
 	var logs bytes.Buffer
-	handler := httpapi.NewHandler(panicStore{}, "dev", slog.New(slog.NewTextHandler(&logs, nil)), nil)
+	handler := newTestPlatform(t).handlerOn(panicStore{}, httpapi.Options{
+		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
+	})
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/system", nil))
 
@@ -56,9 +57,11 @@ func TestStaticFileErrorDetailsOnlyAppearInRequestLog(t *testing.T) {
 	if err := root.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s := openTestStore(t, store.Migrations())
 	var logs bytes.Buffer
-	handler := httpapi.NewHandler(s, "dev", slog.New(slog.NewTextHandler(&logs, nil)), web)
+	handler := newTestPlatform(t).handler(httpapi.Options{
+		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
+		Web:    web,
+	})
 	res := httptest.NewRecorder()
 	handler.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/app.js", nil))
 
@@ -73,10 +76,10 @@ func TestStaticFileErrorDetailsOnlyAppearInRequestLog(t *testing.T) {
 }
 
 func TestRequestLog(t *testing.T) {
-	s := openTestStore(t, store.Migrations())
+	p := newTestPlatform(t)
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	handler := httpapi.NewHandler(s, "dev", logger, nil)
+	handler := p.handler(httpapi.Options{Logger: logger})
 	check := func(method, path string, status int, level, detail string) {
 		t.Helper()
 		logs.Reset()
@@ -99,7 +102,7 @@ func TestRequestLog(t *testing.T) {
 	check("GET", "/api/system", 200, "DEBUG", "")
 	check("GET", "/api/missing", 404, "INFO", "")
 	check("POST", "/api/system", 405, "INFO", "")
-	if err := s.Close(); err != nil {
+	if err := p.db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	check("GET", "/api/system", 500, "ERROR", "database is closed")

@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"path"
 	"strings"
+
+	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
 )
 
 type Store interface {
@@ -16,36 +19,58 @@ type Store interface {
 	SchemaVersion(context.Context) (int, error)
 }
 
-// NewHandler serves the API and health check. A nil web disables static hosting.
-func NewHandler(store Store, version string, logger *slog.Logger, web fs.FS) http.Handler {
+// Options carries the build and startup settings the HTTP layer serves or reports.
+type Options struct {
+	Version  string
+	Mode     domain.ExecutionMode
+	Policies domain.SchedulingPolicies
+	Logger   *slog.Logger
+	// Web holds the built pages. Nil disables static hosting.
+	Web fs.FS
+}
+
+// NewHandler serves the API, health check and optional static pages.
+// Task routes call tasks, which must be started before the handler serves them.
+func NewHandler(store Store, tasks *service.Service, opts Options) http.Handler {
+	h := &handler{store: store, tasks: tasks, opts: opts}
 	nonAPI := http.NewServeMux()
-	nonAPI.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		if err := store.Ping(r.Context()); err != nil {
-			recordError(r, err)
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"status":"ok"}`)
-	})
-	if web != nil {
-		nonAPI.Handle("GET /", staticFiles(web))
+	nonAPI.HandleFunc("GET /healthz", h.getHealth)
+	if opts.Web != nil {
+		nonAPI.Handle("GET /", staticFiles(opts.Web))
 	}
 	api := http.NewServeMux()
-	api.HandleFunc("GET /api/system", func(w http.ResponseWriter, r *http.Request) {
-		schemaVersion, err := store.SchemaVersion(r.Context())
-		if err != nil {
-			recordError(r, err)
-			writeError(w, http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(struct {
-			Version       string `json:"version"`
-			SchemaVersion int    `json:"schemaVersion"`
-		}{version, schemaVersion})
-	})
-	return assembleHandler(api, nonAPI, logger)
+	api.HandleFunc("GET /api/system", h.getSystem)
+	return assembleHandler(api, nonAPI, opts.Logger)
+}
+
+type handler struct {
+	store Store
+	tasks *service.Service
+	opts  Options
+}
+
+func (h *handler) getHealth(w http.ResponseWriter, r *http.Request) {
+	if err := h.store.Ping(r.Context()); err != nil {
+		recordError(r, err)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	io.WriteString(w, `{"status":"ok"}`)
+}
+
+func (h *handler) getSystem(w http.ResponseWriter, r *http.Request) {
+	schemaVersion, err := h.store.SchemaVersion(r.Context())
+	if err != nil {
+		recordError(r, err)
+		writeError(w, http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(struct {
+		Version       string `json:"version"`
+		SchemaVersion int    `json:"schemaVersion"`
+	}{h.opts.Version, schemaVersion})
 }
 
 func assembleHandler(api *http.ServeMux, nonAPI http.Handler, logger *slog.Logger) http.Handler {
