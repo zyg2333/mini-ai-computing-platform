@@ -374,3 +374,79 @@ test.each(["4.0000000000000001", "9223372036854775807"])(
     await waitFor(() => expect(body).toContain(`"requestedGpus":${value}`));
   },
 );
+
+test("提交成功但刷新失败时标明旧列表的时间，重新加载只查询列表", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 0, 1, 9, 5, 3));
+  const before: TaskList = {
+    ...emptyList,
+    items: [running],
+    total: 1,
+    statusCounts: { ...emptyList.statusCounts, RUNNING: 1 },
+  };
+  const requests: string[] = [];
+  renderApp({
+    tasks: async (request) => {
+      requests.push(request.method);
+      if (request.method === "POST")
+        return Response.json(queued, { status: 201 });
+      if (requests.length === 1) return Response.json(before);
+      if (requests.length === 3) {
+        return Response.json(
+          { code: "INTERNAL", message: "Internal Server Error" },
+          { status: 500 },
+        );
+      }
+      return Response.json({
+        ...before,
+        items: [queued, running],
+        total: 2,
+        statusCounts: { ...before.statusCounts, QUEUED: 1 },
+      } satisfies TaskList);
+    },
+  });
+  const table = within(screen.getByRole("region", { name: "任务" }));
+  const overview = within(screen.getByRole("region", { name: "概览" }));
+  await table.findByText("train-v1 · d4e5f6a7");
+  const queueCount = overview.getByText("排队").nextElementSibling!;
+  const opacity = () => Number(getComputedStyle(queueCount).opacity || "1");
+  const freshOpacity = opacity();
+  vi.setSystemTime(new Date(2026, 0, 1, 9, 6, 0));
+  fireEvent.click(fillTask("X", "4").button);
+  await screen.findByText("已排队：总量不足，全局空闲 0 个");
+  await table.findByText("未能更新，以下为 09:05:03 的数据");
+  expect(table.queryByText("加载失败")).toBeNull();
+  expect(table.getByText("train-v1 · d4e5f6a7")).toBeTruthy();
+  expect(queueCount.textContent).toBe("0");
+  expect(opacity()).toBeLessThan(freshOpacity);
+
+  fireEvent.click(table.getByRole("button", { name: "重新加载" }));
+  await table.findByText("X · b0123456");
+  expect(queueCount.textContent).toBe("1");
+  expect(opacity()).toBe(freshOpacity);
+  expect(table.queryByText(/未能更新/)).toBeNull();
+  expect(requests).toEqual(["GET", "POST", "GET", "GET"]);
+});
+
+test("任务列表首次加载失败时没有旧数据时间，重新加载后显示计数", async () => {
+  let available = false;
+  renderApp({
+    tasks: async () => {
+      if (!available) throw new TypeError("Failed to fetch");
+      return Response.json(emptyList);
+    },
+  });
+  const table = within(screen.getByRole("region", { name: "任务" }));
+  const overview = within(screen.getByRole("region", { name: "概览" }));
+  await table.findByText("加载失败");
+  expect(table.queryByText(/未能更新/)).toBeNull();
+  expect(overview.getByText("运行").nextElementSibling?.textContent).toBe("—");
+  available = true;
+  fireEvent.click(table.getByRole("button", { name: "重新加载" }));
+  await waitFor(() => expect(table.queryByText("加载失败")).toBeNull());
+  await waitFor(() =>
+    expect(overview.getByText("运行").nextElementSibling?.textContent).toBe(
+      "0",
+    ),
+  );
+});

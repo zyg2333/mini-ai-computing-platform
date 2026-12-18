@@ -152,6 +152,10 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.stale-data {
+  opacity: 0.65;
+}
+
 .submit-task {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(11rem, 1fr) 7rem;

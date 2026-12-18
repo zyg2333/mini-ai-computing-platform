@@ -1,4 +1,6 @@
-import { Table, Tag, type TableColumnsType } from "antd";
+import type { UseQueryResult } from "@tanstack/react-query";
+import { Button, Table, Tag, type TableColumnsType } from "antd";
+import type { components } from "../../api/schema";
 import { type Task, taskLocation, waitDuration } from "./display";
 
 const colors = {
@@ -46,23 +48,40 @@ const columns: TableColumnsType<Task> = [
   { title: "操作", key: "actions", width: 76 },
 ];
 
-export function TaskTable({
-  tasks,
-  loading,
-}: {
-  tasks?: Task[];
-  loading: boolean;
-}) {
+type TaskList = components["schemas"]["TaskList"];
+
+export function TaskTable({ query }: { query: UseQueryResult<TaskList> }) {
   return (
-    <Table<Task>
-      rowKey="id"
-      tableLayout="fixed"
-      dataSource={tasks}
-      loading={loading}
-      columns={columns}
-      pagination={false}
-      scroll={{ x: 940 }}
-      size="middle"
-    />
+    <>
+      {query.isError && (
+        <div role="alert">
+          <span>
+            {query.isRefetchError
+              ? `未能更新，以下为 ${new Date(query.dataUpdatedAt).toTimeString().slice(0, 8)} 的数据`
+              : "加载失败"}
+          </span>
+          <Button
+            type="link"
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
+          >
+            重新加载
+          </Button>
+        </div>
+      )}
+      {!query.isLoadingError && (
+        <Table<Task>
+          className={query.isRefetchError ? "stale-data" : undefined}
+          rowKey="id"
+          tableLayout="fixed"
+          dataSource={query.data?.items}
+          loading={query.isPending}
+          columns={columns}
+          pagination={false}
+          scroll={{ x: 940 }}
+          size="middle"
+        />
+      )}
+    </>
   );
 }
