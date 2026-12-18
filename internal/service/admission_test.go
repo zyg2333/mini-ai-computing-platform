@@ -272,8 +272,10 @@ func TestQueriesRejectHeadBlockingUnderRunnableFirst(t *testing.T) {
 	// A reader configured for runnable-first has not yet run startup scheduling.
 	reader := service.New(strict.db)
 	task, getErr := reader.GetTask(t.Context(), e.ID)
-	if _, ok := errors.AsType[*service.InternalError](getErr); !ok {
+	if internal, ok := errors.AsType[*service.InternalError](getErr); !ok {
 		t.Errorf("GetTask returned reason %+v, error %v, want inconsistent snapshot error", task.QueueReason, getErr)
+	} else if cause := errors.Unwrap(internal); cause == nil || !strings.Contains(cause.Error(), "runnable-first") {
+		t.Errorf("diagnostic %v does not identify the default queue policy", cause)
 	}
 	_, listErr := reader.ListTasks(t.Context())
 	if _, ok := errors.AsType[*service.InternalError](listErr); !ok {

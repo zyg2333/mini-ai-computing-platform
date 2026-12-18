@@ -18,3 +18,7 @@ type SchedulingPolicies struct {
 	Queue     QueuePolicy
 	Placement PlacementPolicy
 }
+
+func DefaultSchedulingPolicies() SchedulingPolicies {
+	return SchedulingPolicies{Queue: RunnableFirst, Placement: BestFit}
+}

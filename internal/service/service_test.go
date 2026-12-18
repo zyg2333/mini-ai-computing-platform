@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zyg2333/mini-ai-computing-platform/internal/config"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service/servicetest"
@@ -65,39 +64,17 @@ func TestNodeOccupancyAcrossRestarts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "platform.db")
-			cfg, err := config.Parse(tc.args)
-			if err != nil {
-				t.Fatal(err)
-			}
 			for _, stage := range []string{"initial startup", "restart"} {
-				got := occupancyAfterStartup(t, path, cfg)
+				platform := startPlatform(t, path, tc.args)
+				got, err := platform.svc.NodeOccupancy(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				platform.stop()
 				if !reflect.DeepEqual(got, tc.want) {
 					t.Fatalf("%s: node occupancy = %+v, want %+v", stage, got, tc.want)
 				}
 			}
 		})
 	}
-}
-
-func occupancyAfterStartup(t *testing.T, path string, cfg config.Config) []domain.NodeOccupancy {
-	t.Helper()
-	db, err := store.Open(t.Context(), path, store.Migrations())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := db.Close(); err != nil {
-			t.Error(err)
-		}
-	}()
-	svc := service.New(db)
-	if err := svc.Start(t.Context(), cfg.Mode, cfg.Topology); err != nil {
-		t.Fatal(err)
-	}
-	nodes, err := svc.NodeOccupancy(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	servicetest.CheckInvariants(t, svc, cfg.Policies.Queue)
-	return nodes
 }

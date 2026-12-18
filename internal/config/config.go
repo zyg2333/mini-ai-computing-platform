@@ -34,11 +34,12 @@ func Parse(args []string) (Config, error) {
 	flags.StringVar(&cfg.WebDir, "web-dir", "", "static web directory containing index.html (empty for API only)")
 	logLevel := flags.String("log-level", "info", "minimum runtime log level (debug, info, warn, error)")
 	nodes := flags.String("nodes", "node-a:4,node-b:2", "comma-separated node names and GPU capacities (name:capacity)")
-	var mode, queue, placement string
+	defaults := domain.DefaultSchedulingPolicies()
+	mode, queue, placement := string(domain.ModeSim), string(defaults.Queue), string(defaults.Placement)
 	choices := []struct {
 		name, description string
 		value             *string
-		allowed           []string // The first value is the default.
+		allowed           []string
 	}{
 		{"mode", "execution mode", &mode, []string{string(domain.ModeSim), string(domain.ModeK8s)}},
 		{"queue-policy", "queue policy", &queue, []string{string(domain.RunnableFirst), string(domain.StrictFIFO)}},
@@ -46,7 +47,7 @@ func Parse(args []string) (Config, error) {
 	}
 	for _, choice := range choices {
 		usage := choice.description + " (" + strings.Join(choice.allowed, ", ") + ")"
-		flags.StringVar(choice.value, choice.name, choice.allowed[0], usage)
+		flags.StringVar(choice.value, choice.name, *choice.value, usage)
 	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

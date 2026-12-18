@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -42,6 +43,9 @@ func New(db *store.Store, options ...Option) *Service {
 	for _, opt := range options {
 		opt(s)
 	}
+	defaults := domain.DefaultSchedulingPolicies()
+	s.policies.Queue = cmp.Or(s.policies.Queue, defaults.Queue)
+	s.policies.Placement = cmp.Or(s.policies.Placement, defaults.Placement)
 	return s
 }
 
