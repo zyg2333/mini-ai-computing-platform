@@ -30,9 +30,9 @@ func startTasks(t *testing.T, nodes string, options ...service.Option) *service.
 }
 
 type testPlatform struct {
-	svc  *service.Service
-	db   *store.Store
-	stop func()
+	svc           *service.Service
+	db            *store.Store
+	checkAndClose func()
 }
 
 func startPlatform(t *testing.T, path string, args []string, options ...service.Option) testPlatform {
@@ -54,7 +54,7 @@ func startPlatform(t *testing.T, path string, args []string, options ...service.
 		db.Close()
 		t.Fatal(err)
 	}
-	stop := sync.OnceFunc(func() {
+	checkAndClose := sync.OnceFunc(func() {
 		defer func() {
 			if err := db.Close(); err != nil {
 				t.Error(err)
@@ -62,8 +62,8 @@ func startPlatform(t *testing.T, path string, args []string, options ...service.
 		}()
 		servicetest.CheckInvariants(t, svc, cfg.Policies.Queue)
 	})
-	t.Cleanup(stop)
-	return testPlatform{svc: svc, db: db, stop: stop}
+	t.Cleanup(checkAndClose)
+	return testPlatform{svc: svc, db: db, checkAndClose: checkAndClose}
 }
 
 func submit(t *testing.T, svc *service.Service, name string, gpus int) domain.Task {
@@ -229,7 +229,7 @@ func TestRunnableFirst(t *testing.T) {
 	}
 
 	before := snapshot(t, svc)
-	platform.stop()
+	platform.checkAndClose()
 	strict := startPlatform(t, path, []string{"--queue-policy=strict-fifo"})
 	requireUnchanged(t, strict.svc, before)
 }
@@ -328,7 +328,7 @@ func TestRestartWithRunnableFirstAdmitsInSubmissionOrder(t *testing.T) {
 	requireQueued(t, e, domain.QueueReason{Kind: domain.BlockedByHead})
 	requireQueued(t, f, domain.QueueReason{Kind: domain.BlockedByHead})
 	before := snapshot(t, strict.svc)
-	strict.stop()
+	strict.checkAndClose()
 
 	restarted := startPlatform(t, path, nil)
 	svc := restarted.svc
@@ -349,7 +349,7 @@ func TestRestartWithRunnableFirstAdmitsInSubmissionOrder(t *testing.T) {
 	if !reflect.DeepEqual(after.history, wantHistory) {
 		t.Errorf("history after restart = %+v, want %+v", after.history, wantHistory)
 	}
-	restarted.stop()
+	restarted.checkAndClose()
 
 	// I7: repeating the round must not add admissions or events.
 	requireUnchanged(t, startPlatform(t, path, nil).svc, after)
@@ -531,7 +531,7 @@ func TestSubmissionOrderWithEqualTimestamps(t *testing.T) {
 	if got := listTasks(t, svc); !reflect.DeepEqual(got, want) {
 		t.Errorf("list = %+v, want A B X Y", got)
 	}
-	platform.stop()
+	platform.checkAndClose()
 	restarted := startPlatform(t, path, nil)
 	if got := listTasks(t, restarted.svc); !reflect.DeepEqual(got, want) {
 		t.Errorf("list after restart = %+v, want A B X Y", got)

@@ -70,7 +70,7 @@ func TestNodeOccupancyAcrossRestarts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				platform.stop()
+				platform.checkAndClose()
 				if !reflect.DeepEqual(got, tc.want) {
 					t.Fatalf("%s: node occupancy = %+v, want %+v", stage, got, tc.want)
 				}

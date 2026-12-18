@@ -1,4 +1,5 @@
-// Package servicetest provides checks shared by service and startup tests.
+// Package servicetest provides deterministic task IDs and independent invariant
+// checks for service and startup tests.
 package servicetest
 
 import (
