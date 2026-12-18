@@ -8,7 +8,7 @@ import (
 )
 
 type Admission struct {
-	TaskID    string
+	Task      domain.Task
 	Placement domain.Placement
 }
 
@@ -23,9 +23,13 @@ func Schedule(nodes []domain.NodeOccupancy, queue []domain.Task) Result {
 	var admissions []Admission
 	waiting := runnableFirst(queue, slots.fits, func(task domain.Task) {
 		placement := slots.bestFit(task.RequestedGPUs)
-		admissions = append(admissions, Admission{TaskID: task.ID, Placement: placement})
+		admissions = append(admissions, Admission{Task: task, Placement: placement})
 	})
-	return Result{Admissions: admissions, Reasons: slots.reasons(waiting)}
+	var capacity freeCapacity
+	for _, node := range slots {
+		capacity.addNode(len(node.free))
+	}
+	return Result{Admissions: admissions, Reasons: capacity.reasons(waiting)}
 }
 
 func runnableFirst(queue []domain.Task, fits func(int) bool, admit func(domain.Task)) []domain.Task {
@@ -87,24 +91,32 @@ func (m slotModel) bestFit(gpus int) domain.Placement {
 
 // QueueReasons explains tasks still queued in a committed snapshot.
 func QueueReasons(nodes []domain.NodeOccupancy, tasks []domain.Task) map[string]*domain.QueueReason {
-	return freeSlots(nodes).reasons(tasks)
+	var capacity freeCapacity
+	for _, node := range nodes {
+		capacity.addNode(node.Free)
+	}
+	return capacity.reasons(tasks)
 }
 
-func (m slotModel) reasons(tasks []domain.Task) map[string]*domain.QueueReason {
-	var total, largest int
-	for _, node := range m {
-		total += len(node.free)
-		largest = max(largest, len(node.free))
-	}
+type freeCapacity struct {
+	total, largest int
+}
+
+func (c *freeCapacity) addNode(free int) {
+	c.total += free
+	c.largest = max(c.largest, free)
+}
+
+func (c freeCapacity) reasons(tasks []domain.Task) map[string]*domain.QueueReason {
 	reasons := make(map[string]*domain.QueueReason)
 	for _, task := range tasks {
 		if task.Status != domain.Queued {
 			continue
 		}
-		if total < task.RequestedGPUs {
-			reasons[task.ID] = &domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: total}
-		} else if largest < task.RequestedGPUs {
-			reasons[task.ID] = &domain.QueueReason{Kind: domain.Fragmented, TotalFree: total, MaxNodeFree: largest}
+		if c.total < task.RequestedGPUs {
+			reasons[task.ID] = &domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: c.total}
+		} else if c.largest < task.RequestedGPUs {
+			reasons[task.ID] = &domain.QueueReason{Kind: domain.Fragmented, TotalFree: c.total, MaxNodeFree: c.largest}
 		}
 	}
 	return reasons

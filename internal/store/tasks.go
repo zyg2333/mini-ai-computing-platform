@@ -24,32 +24,20 @@ func (t *Tx) InsertTask(ctx context.Context, task domain.Task) error {
 }
 
 func (t *Tx) Queue(ctx context.Context) ([]domain.Task, error) {
-	rows, err := t.tx.QueryContext(ctx, `
-		SELECT id, requested_gpus FROM tasks WHERE status = ? ORDER BY submission_seq`, domain.Queued)
-	if err != nil {
-		return nil, fmt.Errorf("read queue: %w", err)
-	}
-	defer rows.Close()
-	var queue []domain.Task
-	for rows.Next() {
-		task := domain.Task{Status: domain.Queued}
-		if err := rows.Scan(&task.ID, &task.RequestedGPUs); err != nil {
-			return nil, err
-		}
-		queue = append(queue, task)
-	}
-	return queue, rows.Err()
+	return t.queryTasks(ctx, " WHERE status = ?", domain.Queued)
 }
 
-// Tasks returns the specified task or, for an empty id, all tasks in submission order.
-func (t *Tx) Tasks(ctx context.Context, id string) ([]domain.Task, error) {
-	query := "SELECT id, name, requested_gpus, status, submitted_at, admitted_at FROM tasks"
-	var args []any
-	if id != "" {
-		query += " WHERE id = ?"
-		args = append(args, id)
+// Tasks returns tasks in submission order, optionally filtered by ID.
+func (t *Tx) Tasks(ctx context.Context, id *string) ([]domain.Task, error) {
+	if id != nil {
+		return t.queryTasks(ctx, " WHERE id = ?", *id)
 	}
-	rows, err := t.tx.QueryContext(ctx, query+" ORDER BY submission_seq", args...)
+	return t.queryTasks(ctx, "")
+}
+
+func (t *Tx) queryTasks(ctx context.Context, where string, args ...any) ([]domain.Task, error) {
+	const query = "SELECT id, name, requested_gpus, status, submitted_at, admitted_at FROM tasks"
+	rows, err := t.tx.QueryContext(ctx, query+where+" ORDER BY submission_seq", args...)
 	if err != nil {
 		return nil, fmt.Errorf("read tasks: %w", err)
 	}

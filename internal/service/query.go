@@ -12,7 +12,7 @@ func (s *Service) GetTask(ctx context.Context, id string) (domain.Task, error) {
 	if !canonicalID(id) {
 		return domain.Task{}, &TaskNotFoundError{ID: id}
 	}
-	tasks, err := s.readTasks(ctx, id)
+	tasks, err := s.readTasks(ctx, &id)
 	if err != nil {
 		return domain.Task{}, err
 	}
@@ -38,43 +38,50 @@ func (s *Service) TaskEvents(ctx context.Context, id string) ([]domain.TaskEvent
 }
 
 func (s *Service) ListTasks(ctx context.Context) ([]domain.Task, error) {
-	return s.readTasks(ctx, "")
+	return s.readTasks(ctx, nil)
 }
 
-func (s *Service) readTasks(ctx context.Context, id string) ([]domain.Task, error) {
+func (s *Service) readTasks(ctx context.Context, id *string) ([]domain.Task, error) {
 	var tasks []domain.Task
 	err := s.db.Read(ctx, func(tx *store.Tx) error {
 		var err error
 		tasks, err = tx.Tasks(ctx, id)
-		if err != nil {
+		if err != nil || len(tasks) == 0 {
 			return err
 		}
 		nodes, err := tx.NodeOccupancy(ctx)
 		if err != nil {
 			return err
 		}
-		placements := make(map[string]*domain.Placement)
-		for _, node := range nodes {
-			for _, slot := range node.Slots {
-				if slot.TaskID == "" {
-					continue
-				}
-				if placements[slot.TaskID] == nil {
-					placements[slot.TaskID] = &domain.Placement{NodeName: node.Name}
-				}
-				p := placements[slot.TaskID]
-				p.SlotNumbers = append(p.SlotNumbers, slot.Number)
-			}
-		}
-		reasons := scheduler.QueueReasons(nodes, tasks)
-		for i, task := range tasks {
-			tasks[i].Placement = placements[task.ID]
-			tasks[i].QueueReason = reasons[task.ID]
-		}
+		fillTaskViews(tasks, nodes)
 		return nil
 	})
 	if err != nil {
 		return nil, &InternalError{cause: err}
 	}
 	return tasks, nil
+}
+
+func fillTaskViews(tasks []domain.Task, nodes []domain.NodeOccupancy) {
+	reasons := scheduler.QueueReasons(nodes, tasks)
+	running := make(map[string]*domain.Task)
+	for i, task := range tasks {
+		if task.Status == domain.Running {
+			running[task.ID] = &tasks[i]
+		}
+		tasks[i].QueueReason = reasons[task.ID]
+	}
+	for _, node := range nodes {
+		for _, slot := range node.Slots {
+			task := running[slot.TaskID]
+			if task == nil {
+				continue
+			}
+			if task.Placement == nil {
+				task.Placement = &domain.Placement{NodeName: node.Name}
+			}
+			p := task.Placement
+			p.SlotNumbers = append(p.SlotNumbers, slot.Number)
+		}
+	}
 }

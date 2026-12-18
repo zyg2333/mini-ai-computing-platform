@@ -120,11 +120,9 @@ func listTasks(t *testing.T, svc *service.Service) []domain.Task {
 func TestQueueWhenFull(t *testing.T) {
 	svc := startTasks(t, "", sequentialIDs())
 	a := submit(t, svc, "A", 4)
+	requirePlacement(t, a, "node-a", 0, 1, 2, 3)
 	b := submit(t, svc, "B", 2)
-	wantB := &domain.Placement{NodeName: "node-b", SlotNumbers: []int{0, 1}}
-	if b.Status != domain.Running || !reflect.DeepEqual(b.Placement, wantB) {
-		t.Fatalf("B = %+v, placement %+v, want running on %+v", b, b.Placement, wantB)
-	}
+	requirePlacement(t, b, "node-b", 0, 1)
 	c := submit(t, svc, "C", 1)
 	wantC := domain.Task{
 		ID: "00000000-0000-4000-8000-000000000003", Name: "C", RequestedGPUs: 1,

@@ -53,14 +53,16 @@ func (s *Service) Submit(ctx context.Context, name string, gpus int) (domain.Tas
 		result := scheduler.Schedule(nodes, queue)
 		task.QueueReason = result.Reasons[id]
 		for _, admission := range result.Admissions {
-			at := s.now().UTC()
-			if err := tx.Admit(ctx, admission.TaskID, admission.Placement, at); err != nil {
+			admitted := admission.Task
+			if err := admitted.TransitionTo(domain.Running); err != nil {
 				return err
 			}
-			if admission.TaskID == id {
-				if err := task.TransitionTo(domain.Running); err != nil {
-					return err
-				}
+			at := s.now().UTC()
+			if err := tx.Admit(ctx, admitted.ID, admission.Placement, at); err != nil {
+				return err
+			}
+			if admitted.ID == id {
+				task = admitted
 				task.AdmittedAt = &at
 				task.Placement = &admission.Placement
 			}
