@@ -55,11 +55,7 @@ func (s *Service) Submit(ctx context.Context, rawName string, gpus int) (domain.
 		return s.schedule(ctx, tx, task.SubmittedAt, &task)
 	})
 	if err != nil {
-		// Only expose our own rejection, even if the transaction wraps it.
-		if errors.Is(err, rejection) {
-			return domain.Task{}, rejection
-		}
-		return domain.Task{}, &InternalError{cause: err}
+		return domain.Task{}, taskWriteError(err, rejection)
 	}
 	return task, nil
 }

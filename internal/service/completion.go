@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
@@ -33,7 +32,7 @@ func (s *Service) Complete(ctx context.Context, id string) (TaskChange, error) {
 		result.Task = tasks[0]
 		result.Changed, err = result.Task.TransitionTo(domain.Completed)
 		if err != nil {
-			rejection = &StateConflictError{ID: id, Status: result.Task.Status, Operation: "complete"}
+			rejection = &StateConflictError{ID: id, Status: result.Task.Status, Operation: OperationComplete}
 			return rejection
 		}
 		if !result.Changed {
@@ -47,10 +46,7 @@ func (s *Service) Complete(ctx context.Context, id string) (TaskChange, error) {
 		return s.schedule(ctx, tx, at, nil)
 	})
 	if err != nil {
-		if errors.Is(err, rejection) {
-			return TaskChange{}, rejection
-		}
-		return TaskChange{}, &InternalError{cause: err}
+		return TaskChange{}, taskWriteError(err, rejection)
 	}
 	return result, nil
 }

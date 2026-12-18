@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
@@ -31,10 +32,14 @@ func (e *TaskNotFoundError) Error() string {
 	return "任务不存在"
 }
 
+type TaskOperation string
+
+const OperationComplete TaskOperation = "complete"
+
 type StateConflictError struct {
 	ID        string
 	Status    domain.TaskStatus
-	Operation string
+	Operation TaskOperation
 }
 
 func (e *StateConflictError) Error() string {
@@ -48,3 +53,11 @@ type InternalError struct {
 
 func (e *InternalError) Error() string { return "内部错误" }
 func (e *InternalError) Unwrap() error { return e.cause }
+
+// Only expose the rejection raised by this operation, even if the transaction wraps it.
+func taskWriteError(err, rejection error) error {
+	if errors.Is(err, rejection) {
+		return rejection
+	}
+	return &InternalError{cause: err}
+}

@@ -13,7 +13,8 @@ import (
 )
 
 func TestCompleteReleasesSlotsAndAdmitsWaitingTask(t *testing.T) {
-	svc := startTasks(t, "", servicetest.WithTaskIDs())
+	// A second completion must preserve the first end time even as the clock advances.
+	svc := startTasks(t, "", servicetest.WithTaskIDs(), withAdvancingClock(fixedTime))
 	a := submit(t, svc, "A", 4)
 	b := submit(t, svc, "B", 2)
 	c := submit(t, svc, "C", 1)
@@ -27,7 +28,8 @@ func TestCompleteReleasesSlotsAndAdmitsWaitingTask(t *testing.T) {
 		t.Fatalf("complete A = %+v, %v, want changed", result, err)
 	}
 	want := a
-	want.Status, want.EndedAt, want.Placement = domain.Completed, &fixedTime, nil
+	endedAt := fixedTime.Add(4 * time.Second)
+	want.Status, want.EndedAt, want.Placement = domain.Completed, &endedAt, nil
 	stored := getTask(t, svc, a.ID)
 	if !reflect.DeepEqual(result.Task, want) || !reflect.DeepEqual(stored, want) {
 		t.Errorf("completed A = %+v, stored %+v, want %+v", result.Task, stored, want)
@@ -42,9 +44,9 @@ func TestCompleteReleasesSlotsAndAdmitsWaitingTask(t *testing.T) {
 	}
 	slots := domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0, 1, 2, 3}}
 	wantHistory := []domain.TaskEvent{
-		{Kind: domain.Submitted, OccurredAt: fixedTime, Details: domain.EventDetails{Name: "A", RequestedGPUs: 4}},
-		{Kind: domain.Admitted, OccurredAt: fixedTime, Details: slots},
-		{Kind: domain.TaskCompleted, OccurredAt: fixedTime, Details: slots},
+		{Kind: domain.Submitted, OccurredAt: a.SubmittedAt, Details: domain.EventDetails{Name: "A", RequestedGPUs: 4}},
+		{Kind: domain.Admitted, OccurredAt: a.SubmittedAt, Details: slots},
+		{Kind: domain.TaskCompleted, OccurredAt: endedAt, Details: slots},
 	}
 	if got := after.history[a.ID]; !reflect.DeepEqual(got, wantHistory) {
 		t.Errorf("A events = %+v, want %+v", got, wantHistory)
@@ -110,8 +112,9 @@ func TestCompleteQueuedTaskReportsConflict(t *testing.T) {
 	before := snapshot(t, svc)
 
 	_, err := svc.Complete(t.Context(), c.ID)
-	want := service.StateConflictError{ID: c.ID, Status: domain.Queued, Operation: "complete"}
-	if conflict, ok := errors.AsType[*service.StateConflictError](err); !ok || *conflict != want {
+	want := service.StateConflictError{ID: c.ID, Status: domain.Queued, Operation: service.OperationComplete}
+	if conflict, ok := errors.AsType[*service.StateConflictError](err); !ok || *conflict != want ||
+		!strings.Contains(err.Error(), string(domain.Queued)) {
 		t.Errorf("complete C returned %T: %v, want %+v", err, err, want)
 	}
 	requireUnchanged(t, svc, before)
