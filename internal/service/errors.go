@@ -43,7 +43,11 @@ type StateConflictError struct {
 }
 
 func (e *StateConflictError) Error() string {
-	return fmt.Sprintf("状态冲突，任务当前为 %s，无法执行 %s 操作", e.Status, e.Operation)
+	message := fmt.Sprintf("状态冲突，任务当前为 %s", e.Status)
+	if e.Operation == OperationComplete {
+		return message + "，无法标记为完成"
+	}
+	return message
 }
 
 // InternalError keeps the underlying cause available to diagnostics only.
@@ -54,7 +58,7 @@ type InternalError struct {
 func (e *InternalError) Error() string { return "内部错误" }
 func (e *InternalError) Unwrap() error { return e.cause }
 
-// Only expose the rejection raised by this operation, even if the transaction wraps it.
+// taskWriteError exposes only the rejection raised by this operation, even if wrapped.
 func taskWriteError(err, rejection error) error {
 	if errors.Is(err, rejection) {
 		return rejection

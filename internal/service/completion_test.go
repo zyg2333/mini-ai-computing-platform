@@ -113,9 +113,10 @@ func TestCompleteQueuedTaskReportsConflict(t *testing.T) {
 
 	_, err := svc.Complete(t.Context(), c.ID)
 	want := service.StateConflictError{ID: c.ID, Status: domain.Queued, Operation: service.OperationComplete}
-	if conflict, ok := errors.AsType[*service.StateConflictError](err); !ok || *conflict != want ||
-		!strings.Contains(err.Error(), string(domain.Queued)) {
+	if conflict, ok := errors.AsType[*service.StateConflictError](err); !ok || *conflict != want {
 		t.Errorf("complete C returned %T: %v, want %+v", err, err, want)
+	} else if msg := err.Error(); !strings.Contains(msg, "QUEUED") || !strings.Contains(msg, "完成") || strings.Contains(msg, "complete") {
+		t.Errorf("conflict message %q should explain in Chinese why a QUEUED task cannot be completed", msg)
 	}
 	requireUnchanged(t, svc, before)
 }
