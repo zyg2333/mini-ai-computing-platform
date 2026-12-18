@@ -78,8 +78,13 @@ func run(ctx context.Context, args []string) (err error) {
 		return taskStartupError(cfg.DBPath, err)
 	}
 
+	startupLog := newLogger(slog.LevelInfo).With("db", cfg.DBPath,
+		"queue-policy", cfg.Policies.Queue, "placement", cfg.Policies.Placement)
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
+		if resumed {
+			startupLog.InfoContext(ctx, "startup scheduling committed before listen failure", "addr", cfg.Addr)
+		}
 		return fmt.Errorf("listen on %q: %w", cfg.Addr, err)
 	}
 	if !resumed {
@@ -96,10 +101,9 @@ func run(ctx context.Context, args []string) (err error) {
 		ReadHeaderTimeout: 5 * time.Second,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
-	newLogger(slog.LevelInfo).InfoContext(ctx, "platform started",
-		"version", version, "addr", listener.Addr().String(), "db", cfg.DBPath,
-		"schemaVersion", schemaVersion, "web-dir", cfg.WebDir,
-		"queue-policy", cfg.Policies.Queue, "placement", cfg.Policies.Placement)
+	startupLog.InfoContext(ctx, "platform started",
+		"version", version, "addr", listener.Addr().String(),
+		"schemaVersion", schemaVersion, "web-dir", cfg.WebDir)
 	if err := serve(ctx, server, listener); err != nil {
 		return err
 	}
