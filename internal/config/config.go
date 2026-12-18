@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,7 +33,8 @@ func Parse(args []string) (Config, error) {
 	flags.StringVar(&cfg.WebDir, "web-dir", "", "static web directory containing index.html (empty for API only)")
 	logLevel := flags.String("log-level", "info", "minimum runtime log level (debug, info, warn, error)")
 	nodes := flags.String("nodes", "node-a:4,node-b:2", "comma-separated node names and GPU capacities (name:capacity)")
-	mode := flags.String("mode", string(domain.ModeSim), "execution mode (sim, k8s)")
+	modes := []string{string(domain.ModeSim), string(domain.ModeK8s)}
+	mode := flags.String("mode", string(domain.ModeSim), "execution mode ("+strings.Join(modes, ", ")+")")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			flags.SetOutput(os.Stderr)
@@ -54,12 +56,14 @@ func Parse(args []string) (Config, error) {
 		return Config{}, err
 	}
 	cfg.Topology = topology
-	cfg.Mode = domain.ExecutionMode(*mode)
-	if cfg.Mode != domain.ModeSim && cfg.Mode != domain.ModeK8s {
-		return Config{}, fmt.Errorf("--mode=%q 无效，请选择 sim 或 k8s", *mode)
+	if !slices.Contains(modes, *mode) {
+		return Config{}, fmt.Errorf("--mode=%q 无效，请选择 %s", *mode, strings.Join(modes, " 或 "))
 	}
+	cfg.Mode = domain.ExecutionMode(*mode)
 	return cfg, nil
 }
+
+const maxNodeCapacity = 64
 
 var dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
 
@@ -80,8 +84,8 @@ func parseTopology(value string) (domain.Topology, error) {
 			return nil, fmt.Errorf("--nodes 第 %d 项 %q 的节点名重复", i+1, entry)
 		}
 		capacity, err := strconv.ParseUint(raw, 10, 8)
-		if err != nil || capacity < 1 || capacity > 64 {
-			return nil, fmt.Errorf("--nodes 第 %d 项 %q 的容量必须是 1 到 64 的整数", i+1, entry)
+		if err != nil || capacity < 1 || capacity > maxNodeCapacity {
+			return nil, fmt.Errorf("--nodes 第 %d 项 %q 的容量必须是 1 到 %d 的整数", i+1, entry, maxNodeCapacity)
 		}
 		topology[name] = int(capacity)
 	}
