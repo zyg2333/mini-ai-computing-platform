@@ -41,6 +41,35 @@ func completeTask(t *testing.T, svc *service.Service, task domain.Task, at time.
 	}
 }
 
+func completeAAndCheckAdmissionOfC(t *testing.T, svc *service.Service, a, b, c domain.Task, endedAt time.Time) platformState {
+	t.Helper()
+	bHistory := events(t, svc, b.ID)
+	completeTask(t, svc, a, endedAt)
+	requirePlacement(t, getTask(t, svc, c.ID), "node-a", 0)
+	after := snapshot(t, svc)
+	if got := after.tasks[1]; !reflect.DeepEqual(got, b) || !reflect.DeepEqual(after.history[b.ID], bHistory) {
+		t.Errorf("B changed: %+v, events %+v", got, after.history[b.ID])
+	}
+	requireTotalFree(t, after.nodes, 3)
+	slots := domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0, 1, 2, 3}}
+	wantA := []domain.TaskEvent{
+		{Kind: domain.Submitted, OccurredAt: a.SubmittedAt, Details: domain.EventDetails{Name: "A", RequestedGPUs: 4}},
+		{Kind: domain.Admitted, OccurredAt: a.SubmittedAt, Details: slots},
+		{Kind: domain.TaskCompleted, OccurredAt: endedAt, Details: slots},
+	}
+	if got := after.history[a.ID]; !reflect.DeepEqual(got, wantA) {
+		t.Errorf("A events = %+v, want %+v", got, wantA)
+	}
+	wantC := []domain.TaskEvent{
+		{Kind: domain.Submitted, OccurredAt: c.SubmittedAt, Details: domain.EventDetails{Name: "C", RequestedGPUs: 1}},
+		{Kind: domain.Admitted, OccurredAt: endedAt, Details: domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0}}},
+	}
+	if got := after.history[c.ID]; !reflect.DeepEqual(got, wantC) {
+		t.Errorf("C events = %+v, want %+v", got, wantC)
+	}
+	return after
+}
+
 func TestCompleteReleasesSlotsAndAdmitsWaitingTask(t *testing.T) {
 	// A second completion must preserve the first end time even as the clock advances.
 	svc := startTasks(t, "", servicetest.WithTaskIDs(), withAdvancingClock(fixedTime))
@@ -50,26 +79,8 @@ func TestCompleteReleasesSlotsAndAdmitsWaitingTask(t *testing.T) {
 	requirePlacement(t, a, "node-a", 0, 1, 2, 3)
 	requirePlacement(t, b, "node-b", 0, 1)
 	requireQueued(t, c, domain.QueueReason{Kind: domain.InsufficientTotal})
-	bHistory := events(t, svc, b.ID)
 
-	endedAt := fixedTime.Add(4 * time.Second)
-	completeTask(t, svc, a, endedAt)
-	requirePlacement(t, getTask(t, svc, c.ID), "node-a", 0)
-	after := snapshot(t, svc)
-	if got := after.tasks[1]; !reflect.DeepEqual(got, b) || !reflect.DeepEqual(after.history[b.ID], bHistory) {
-		t.Errorf("B changed: %+v, events %+v", got, after.history[b.ID])
-	}
-	requireTotalFree(t, after.nodes, 3)
-	slots := domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0, 1, 2, 3}}
-	wantHistory := []domain.TaskEvent{
-		{Kind: domain.Submitted, OccurredAt: a.SubmittedAt, Details: domain.EventDetails{Name: "A", RequestedGPUs: 4}},
-		{Kind: domain.Admitted, OccurredAt: a.SubmittedAt, Details: slots},
-		{Kind: domain.TaskCompleted, OccurredAt: endedAt, Details: slots},
-	}
-	if got := after.history[a.ID]; !reflect.DeepEqual(got, wantHistory) {
-		t.Errorf("A events = %+v, want %+v", got, wantHistory)
-	}
-
+	after := completeAAndCheckAdmissionOfC(t, svc, a, b, c, fixedTime.Add(4*time.Second))
 	repeated, err := svc.Complete(t.Context(), a.ID)
 	if err != nil || repeated.Changed {
 		t.Fatalf("repeat completion = %+v, %v, want unchanged", repeated, err)
@@ -174,7 +185,7 @@ func TestCompleteLeavesFragmentedCapacityForNewSubmission(t *testing.T) {
 
 func TestCompleteRollsBackWhenAdmissionEventFails(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
-	svc := startPlatform(t, path, nil, servicetest.WithTaskIDs()).svc
+	svc := startPlatform(t, path, nil, servicetest.WithTaskIDs(), withAdvancingClock(fixedTime)).svc
 	a := submit(t, svc, "A", 4)
 	b := submit(t, svc, "B", 2)
 	c := submit(t, svc, "C", 1)
@@ -216,13 +227,8 @@ func TestCompleteRollsBackWhenAdmissionEventFails(t *testing.T) {
 	if _, err := db.ExecContext(t.Context(), "DROP TRIGGER fail_c_admission"); err != nil {
 		t.Fatal(err)
 	}
-	completeTask(t, svc, a, fixedTime)
-	requirePlacement(t, getTask(t, svc, c.ID), "node-a", 0)
-	after := snapshot(t, svc)
-	requireTotalFree(t, after.nodes, 3)
-	if !reflect.DeepEqual(after.tasks[1], b) || !reflect.DeepEqual(after.history[b.ID], before.history[b.ID]) {
-		t.Errorf("B changed on retry: %+v, events %+v", after.tasks[1], after.history[b.ID])
-	}
+	// Startup, three submissions and the failed completion precede the retry.
+	completeAAndCheckAdmissionOfC(t, svc, a, b, c, fixedTime.Add(5*time.Second))
 }
 
 func TestCompleteAdmitsInSubmissionOrderWithEqualTimestamps(t *testing.T) {
