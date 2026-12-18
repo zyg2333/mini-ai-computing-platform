@@ -25,7 +25,7 @@ type slotView struct {
 func (h *handler) getCluster(w http.ResponseWriter, r *http.Request) {
 	c, err := h.tasks.Cluster(r.Context())
 	if err != nil {
-		writeTaskError(w, r, err)
+		writeServiceError(w, r, err)
 		return
 	}
 	view := clusterView{
@@ -37,8 +37,7 @@ func (h *handler) getCluster(w http.ResponseWriter, r *http.Request) {
 		for j, slot := range node.Slots {
 			slots[j].Index = slot.Number
 			if slot.TaskID != "" {
-				name := c.TaskNames[slot.TaskID]
-				slots[j].TaskID, slots[j].TaskName = &slot.TaskID, &name
+				slots[j].TaskID, slots[j].TaskName = &slot.TaskID, &slot.TaskName
 			}
 		}
 		view.Nodes[i] = nodeView{node.Name, node.Capacity, node.Free, slots}

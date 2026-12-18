@@ -67,7 +67,7 @@ func invalidArgument(field *string, reason string) apiError {
 	}
 }
 
-func writeTaskError(w http.ResponseWriter, r *http.Request, err error) {
+func writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
 	switch e := err.(type) {
 	case *service.InvalidRequestError:
 		field := e.Field
@@ -128,7 +128,7 @@ func (h *handler) submitTask(w http.ResponseWriter, r *http.Request) {
 	requested := int(min(max(*gpus, math.MinInt), math.MaxInt))
 	task, err := h.tasks.Submit(r.Context(), *name, requested)
 	if err != nil {
-		writeTaskError(w, r, err)
+		writeServiceError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, viewTask(task, task.SubmittedAt))
@@ -137,7 +137,7 @@ func (h *handler) submitTask(w http.ResponseWriter, r *http.Request) {
 func (h *handler) listTasks(w http.ResponseWriter, r *http.Request) {
 	page, err := h.tasks.TaskPage(r.Context())
 	if err != nil {
-		writeTaskError(w, r, err)
+		writeServiceError(w, r, err)
 		return
 	}
 	items := make([]taskView, len(page.Items))

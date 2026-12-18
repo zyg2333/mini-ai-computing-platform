@@ -76,33 +76,52 @@ func (s *Service) TaskPage(ctx context.Context) (TaskPage, error) {
 	return page, nil
 }
 
-// Cluster is the node occupancy read on one snapshot, with the name of each
-// task holding a slot and the free capacity summary.
+// Cluster is the node occupancy read on one snapshot, with the name of the
+// task holding each slot and the free capacity summary.
 type Cluster struct {
-	Nodes         []domain.NodeOccupancy
-	TaskNames     map[string]string // By ID, for every task holding a slot.
+	Nodes         []ClusterNode
 	TotalCapacity int
 	TotalFree     int
 	MaxNodeFree   int
 }
 
+type ClusterNode struct {
+	Name     string
+	Capacity int
+	Free     int
+	Slots    []ClusterSlot
+}
+
+type ClusterSlot struct {
+	Number   int
+	TaskID   string // Empty when the slot is free, as is TaskName.
+	TaskName string
+}
+
 func (s *Service) Cluster(ctx context.Context) (Cluster, error) {
-	var c Cluster
+	var nodes []domain.NodeOccupancy
+	var names map[string]string
 	err := s.db.Read(ctx, func(tx *store.Tx) error {
 		var err error
-		if c.Nodes, err = tx.NodeOccupancy(ctx); err != nil {
+		if nodes, err = tx.NodeOccupancy(ctx); err != nil {
 			return err
 		}
-		c.TaskNames, err = tx.SlotHolderNames(ctx)
+		names, err = tx.SlotHolderNames(ctx)
 		return err
 	})
 	if err != nil {
 		return Cluster{}, &InternalError{cause: err}
 	}
-	for _, node := range c.Nodes {
+	c := Cluster{Nodes: make([]ClusterNode, len(nodes))}
+	for i, node := range nodes {
 		c.TotalCapacity += node.Capacity
 		c.TotalFree += node.Free
 		c.MaxNodeFree = max(c.MaxNodeFree, node.Free)
+		slots := make([]ClusterSlot, len(node.Slots))
+		for j, slot := range node.Slots {
+			slots[j] = ClusterSlot{slot.Number, slot.TaskID, names[slot.TaskID]}
+		}
+		c.Nodes[i] = ClusterNode{node.Name, node.Capacity, node.Free, slots}
 	}
 	return c, nil
 }
