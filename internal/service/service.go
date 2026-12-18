@@ -2,12 +2,15 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
+
+var ErrModeMismatch = errors.New("执行模式与数据库记录不一致")
 
 type Service struct {
 	db      *store.Store
@@ -38,7 +41,7 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 			return err
 		}
 		if stored != "" && stored != mode {
-			return fmt.Errorf("执行模式 %q 与数据库记录的 %q 不一致，请改用另一个 --db", mode, stored)
+			return fmt.Errorf("%w（指定 %q，已记录 %q）", ErrModeMismatch, mode, stored)
 		}
 		if mode != domain.ModeSim {
 			return fmt.Errorf("执行模式 %q 尚未实现", mode)

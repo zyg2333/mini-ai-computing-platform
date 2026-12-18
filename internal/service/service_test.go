@@ -1,8 +1,10 @@
 package service_test
 
 import (
+	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/config"
@@ -10,6 +12,23 @@ import (
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
+
+func TestStartReportsModeConflictWithoutCLIAdvice(t *testing.T) {
+	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "platform.db"), store.Migrations())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	svc := service.New(db)
+	topology := domain.Topology{"x": 1}
+	if err := svc.Start(t.Context(), domain.ModeSim, topology); err != nil {
+		t.Fatal(err)
+	}
+	err = svc.Start(t.Context(), domain.ModeK8s, topology)
+	if !errors.Is(err, service.ErrModeMismatch) || strings.Contains(err.Error(), "--db") {
+		t.Fatalf("Start returned %v, want mode conflict without CLI advice", err)
+	}
+}
 
 func TestNodeOccupancyAcrossRestarts(t *testing.T) {
 	for _, tc := range []struct {

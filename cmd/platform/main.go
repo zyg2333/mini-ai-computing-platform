@@ -75,7 +75,7 @@ func run(ctx context.Context, args []string) (err error) {
 	tasks := service.New(db)
 	resumed, err := tasks.Resume(ctx, cfg.Mode, cfg.Topology)
 	if err != nil {
-		return fmt.Errorf("start task service with database %q: %w", cfg.DBPath, err)
+		return taskStartupError(cfg.DBPath, err)
 	}
 
 	listener, err := net.Listen("tcp", cfg.Addr)
@@ -87,7 +87,7 @@ func run(ctx context.Context, args []string) (err error) {
 		// the database in case another process initialized it while we bound it.
 		if err := tasks.Start(ctx, cfg.Mode, cfg.Topology); err != nil {
 			listener.Close()
-			return fmt.Errorf("start task service with database %q: %w", cfg.DBPath, err)
+			return taskStartupError(cfg.DBPath, err)
 		}
 	}
 	logger := newLogger(cfg.LogLevel)
@@ -104,6 +104,13 @@ func run(ctx context.Context, args []string) (err error) {
 	}
 	logger.DebugContext(ctx, "HTTP server stopped")
 	return nil
+}
+
+func taskStartupError(path string, err error) error {
+	if errors.Is(err, service.ErrModeMismatch) {
+		err = fmt.Errorf("%w，请改用另一个 --db", err)
+	}
+	return fmt.Errorf("使用数据库 %q 启动任务服务失败，%w", path, err)
 }
 
 func serve(ctx context.Context, server *http.Server, listener net.Listener) error {
