@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
@@ -15,10 +18,36 @@ var ErrModeMismatch = errors.New("执行模式与数据库记录不一致")
 type Service struct {
 	db      *store.Store
 	writeMu sync.Mutex
+	now     func() time.Time
+	newID   func() (string, error)
 }
 
-func New(db *store.Store) *Service {
-	return &Service{db: db}
+type Option func(*Service)
+
+func WithClock(now func() time.Time) Option {
+	return func(s *Service) { s.now = now }
+}
+
+func WithIDGenerator(newID func() (string, error)) Option {
+	return func(s *Service) { s.newID = newID }
+}
+
+func New(db *store.Store, options ...Option) *Service {
+	s := &Service{db: db, now: time.Now, newID: randomID}
+	for _, opt := range options {
+		opt(s)
+	}
+	return s
+}
+
+func randomID() (string, error) {
+	id, err := uuid.NewRandom()
+	return id.String(), err
+}
+
+func canonicalID(id string) bool {
+	u, err := uuid.Parse(id)
+	return err == nil && u.Version() == 4 && u.Variant() == uuid.RFC4122 && u.String() == id
 }
 
 func (s *Service) Start(ctx context.Context, mode domain.ExecutionMode, topology domain.Topology) error {
@@ -59,5 +88,9 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 }
 
 func (s *Service) NodeOccupancy(ctx context.Context) ([]domain.NodeOccupancy, error) {
-	return s.db.NodeOccupancy(ctx)
+	nodes, err := s.db.NodeOccupancy(ctx)
+	if err != nil {
+		return nil, &InternalError{cause: err}
+	}
+	return nodes, nil
 }

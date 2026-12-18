@@ -28,6 +28,7 @@ func TestStartReportsModeConflictWithoutCLIAdvice(t *testing.T) {
 	if !errors.Is(err, service.ErrModeMismatch) || strings.Contains(err.Error(), "--db") {
 		t.Fatalf("Start returned %v, want mode conflict without CLI advice", err)
 	}
+	checkInvariants(t, svc)
 }
 
 func TestNodeOccupancyAcrossRestarts(t *testing.T) {
@@ -96,5 +97,6 @@ func occupancyAfterStartup(t *testing.T, path string, cfg config.Config) []domai
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkInvariants(t, svc)
 	return nodes
 }

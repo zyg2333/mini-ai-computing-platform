@@ -1,0 +1,36 @@
+package service
+
+import "fmt"
+
+type InvalidRequestError struct {
+	Field  string
+	Reason string
+}
+
+func (e *InvalidRequestError) Error() string {
+	return fmt.Sprintf("请求不合法，%s %s", e.Field, e.Reason)
+}
+
+type LimitExceededError struct {
+	Limit int
+}
+
+func (e *LimitExceededError) Error() string {
+	return fmt.Sprintf("申请 GPU 数超出上限，单节点最多 %d 个", e.Limit)
+}
+
+type TaskNotFoundError struct {
+	ID string
+}
+
+func (e *TaskNotFoundError) Error() string {
+	return "任务不存在"
+}
+
+// InternalError keeps the underlying cause available to diagnostics only.
+type InternalError struct {
+	cause error
+}
+
+func (e *InternalError) Error() string { return "内部错误" }
+func (e *InternalError) Unwrap() error { return e.cause }

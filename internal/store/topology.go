@@ -64,8 +64,28 @@ func (t *Tx) CheckTopology(ctx context.Context, topology domain.Topology) error 
 	return nil
 }
 
+func (t *Tx) MaxNodeCapacity(ctx context.Context) (int, error) {
+	var limit int
+	if err := t.tx.QueryRowContext(ctx, "SELECT MAX(capacity) FROM nodes").Scan(&limit); err != nil {
+		return 0, fmt.Errorf("read maximum node capacity: %w", err)
+	}
+	return limit, nil
+}
+
 func (s *Store) NodeOccupancy(ctx context.Context) ([]domain.NodeOccupancy, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	return nodeOccupancy(ctx, s.db)
+}
+
+func (t *Tx) NodeOccupancy(ctx context.Context) ([]domain.NodeOccupancy, error) {
+	return nodeOccupancy(ctx, t.tx)
+}
+
+type rowsQuerier interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func nodeOccupancy(ctx context.Context, q rowsQuerier) ([]domain.NodeOccupancy, error) {
+	rows, err := q.QueryContext(ctx, `
 		SELECT n.name, n.capacity, s.slot_number, COALESCE(s.task_id, '')
 		FROM nodes n JOIN slots s ON s.node_name = n.name
 		ORDER BY n.name, s.slot_number`)
