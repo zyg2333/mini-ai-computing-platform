@@ -24,6 +24,20 @@ export class ApiError extends Error {
   }
 }
 
+async function readResponse<T>(
+  request: Promise<{ data?: T; error?: ErrorBody }>,
+) {
+  const { data, error } = await request.catch((cause: unknown) => {
+    throw new ApiError(undefined, { cause });
+  });
+  if (!data) throw new ApiError(error);
+  return data;
+}
+
+function querySignal(signal: AbortSignal) {
+  return AbortSignal.any([signal, AbortSignal.timeout(3000)]);
+}
+
 export function createApiClient(fetch?: ClientOptions["fetch"]) {
   const client = createClient<paths>({
     // Node 的 Request 需要绝对 URL，用当前页面的源解析契约中的相对路径。
@@ -31,16 +45,20 @@ export function createApiClient(fetch?: ClientOptions["fetch"]) {
     fetch,
   });
   return {
-    async getSystem(signal: AbortSignal) {
-      const { data, error } = await client
-        .GET("/api/system", {
-          signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]),
-        })
-        .catch((cause: unknown) => {
-          throw new ApiError(undefined, { cause });
-        });
-      if (!data) throw new ApiError(error);
-      return data;
+    getSystem(signal: AbortSignal) {
+      return readResponse(
+        client.GET("/api/system", { signal: querySignal(signal) }),
+      );
+    },
+    submitTask(body: components["schemas"]["SubmitTask"]) {
+      return readResponse(
+        client.POST("/api/tasks", { body, signal: AbortSignal.timeout(3000) }),
+      );
+    },
+    listTasks(signal: AbortSignal) {
+      return readResponse(
+        client.GET("/api/tasks", { signal: querySignal(signal) }),
+      );
     },
   };
 }

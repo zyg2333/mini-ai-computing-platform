@@ -107,6 +107,7 @@ body {
 }
 
 .console {
+  grid-template-columns: minmax(0, 1fr);
   box-sizing: border-box;
   max-width: var(--page-width);
   margin: 0 auto;
@@ -151,7 +152,32 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.submit-task {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(11rem, 1fr) 7rem;
+  gap: 1rem;
+  align-items: start;
+}
+
+.submit-task .ant-form-item {
+  margin: 0;
+  min-width: 0;
+}
+
+.submit-task + .ant-alert {
+  margin-top: 1rem;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 640px) {
+  .submit-task {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .submit-action .ant-form-item-label {
+    display: none;
+  }
+
   .top-bar {
     position: static;
   }

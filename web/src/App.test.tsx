@@ -1,34 +1,9 @@
-import { QueryClient } from "@tanstack/react-query";
-import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
-import { createApiClient } from "./api/client";
-import type { components } from "./api/schema";
-import App from "./App";
-import "./styles/global.css";
+import { act, render, screen } from "@testing-library/react";
+import { expect, test, vi } from "vitest";
+import { renderApp, systemInfo } from "./testApp";
 
-type SystemInfo = components["schemas"]["SystemInfo"];
-
-function systemInfo(overrides: Partial<SystemInfo> = {}): SystemInfo {
-  return {
-    version: "dev",
-    schemaVersion: 0,
-    mode: "sim",
-    queuePolicy: "runnable-first",
-    placement: "best-fit",
-    ...overrides,
-  };
-}
-
-afterEach(() => {
-  cleanup();
-  vi.useRealTimers();
-});
-
-function renderApp(fetch: (request: Request) => Promise<Response>) {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  render(<App api={createApiClient(fetch)} queryClient={queryClient} />);
+function renderSystem(system: (request: Request) => Promise<Response>) {
+  renderApp({ system });
 }
 
 function nextPoll() {
@@ -36,7 +11,7 @@ function nextPoll() {
 }
 
 test("页面从上到下依次为顶栏、概览、节点占用、提交表单和任务表格", () => {
-  renderApp(() => new Promise(() => {}));
+  renderSystem(() => new Promise(() => {}));
 
   const blocks = [
     screen.getByRole("banner"),
@@ -66,7 +41,7 @@ test.each([
 ])(
   "顶栏显示系统信息返回的执行模式、队列规则和放置规则 %#",
   async (info, shown) => {
-    renderApp(async () => Response.json(info));
+    renderSystem(async () => Response.json(info));
 
     await screen.findByText("已连接");
     const settings = screen.getByRole("list", { name: "启动设置" });
@@ -78,12 +53,12 @@ test.each([
 );
 
 test("等待系统信息时显示加载中", () => {
-  renderApp(() => new Promise(() => {}));
+  renderSystem(() => new Promise(() => {}));
   expect(screen.getByRole("status").textContent).toContain("加载中");
 });
 
 test("同页其他状态提示不会套用系统状态的卡片和文字样式", () => {
-  renderApp(() => new Promise(() => {}));
+  renderSystem(() => new Promise(() => {}));
   render(
     <>
       <p role="status" data-state="success">
@@ -104,7 +79,7 @@ test("同页其他状态提示不会套用系统状态的卡片和文字样式",
 });
 
 test("从同源系统接口取得平台版本和 schema 版本后显示已连接", async () => {
-  renderApp(async (request) => {
+  renderSystem(async (request) => {
     if (
       request.method !== "GET" ||
       request.url !== new URL("/api/system", window.location.href).href
@@ -132,7 +107,7 @@ test.each([
       Response.json({ message: "Upstream unavailable" }, { status: 502 }),
   ],
 ])("%s时提示无法连接到后端", async (_, fetch) => {
-  renderApp(fetch);
+  renderSystem(fetch);
   await screen.findByText("连接失败");
   expect(screen.getByRole("status").textContent).toContain("无法连接到后端");
 });
@@ -141,7 +116,7 @@ test("后端迟迟没有响应时结束加载并显示连接失败", async () =>
   // 进行中的真实 fetch 会持有 Request。Request 只通过弱引用跟随调用方的
   // signal，模拟的 fetch 不持有它时，垃圾回收会让超时的中止丢失。
   const inFlight: Request[] = [];
-  renderApp((request) => {
+  renderSystem((request) => {
     inFlight.push(request);
     return new Promise((_, reject) => {
       request.signal.addEventListener("abort", () =>
@@ -156,7 +131,7 @@ test("后端迟迟没有响应时结束加载并显示连接失败", async () =>
 test("连接中断时自动用后端错误提示替换旧版本信息", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   let available = true;
-  renderApp(async () =>
+  renderSystem(async () =>
     available
       ? Response.json(systemInfo())
       : Response.json(
@@ -180,7 +155,7 @@ test("连接中断时自动用后端错误提示替换旧版本信息", async ()
 test("浏览器报告离线时仍能检测本地后端断开和恢复", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   let available = true;
-  renderApp(async () => {
+  renderSystem(async () => {
     if (!available) throw new TypeError("Failed to fetch");
     return Response.json(systemInfo());
   });

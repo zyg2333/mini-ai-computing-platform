@@ -1,0 +1,343 @@
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { expect, test, vi } from "vitest";
+import type { components } from "./api/schema";
+import { emptyList, renderApp } from "./testApp";
+
+type Task = components["schemas"]["Task"];
+type TaskList = components["schemas"]["TaskList"];
+
+const running: Task = {
+  id: "d4e5f6a7-8910-4000-8000-000000000001",
+  name: "train-v1",
+  requestedGpus: 4,
+  status: "RUNNING",
+  submittedAt: "2026-01-01T10:00:00Z",
+  admittedAt: "2026-01-01T10:00:00Z",
+  endedAt: null,
+  placement: { nodeName: "node-a", slots: [0, 1, 2, 3] },
+  queueReason: null,
+  waitSeconds: 0,
+};
+const queued: Task = {
+  ...running,
+  id: "b0123456-8910-4000-8000-000000000002",
+  name: "X",
+  status: "QUEUED",
+  admittedAt: null,
+  placement: null,
+  queueReason: { kind: "INSUFFICIENT_TOTAL", totalFree: 0, maxNodeFree: null },
+};
+
+test("任务表格显示结构化的排队原因、位置、等待时长和本地时间，概览取全量计数", async () => {
+  const fragmented: Task = {
+    ...queued,
+    queueReason: { kind: "FRAGMENTED", totalFree: 4, maxNodeFree: 2 },
+    waitSeconds: 3661,
+  };
+  const scattered: Task = {
+    ...running,
+    requestedGpus: 2,
+    placement: { nodeName: "node-c", slots: [0, 2] },
+    admittedAt: "2026-01-01T10:01:05Z",
+    waitSeconds: 65,
+  };
+  const history = Array.from({ length: 18 }, (_, index) => ({
+    ...running,
+    name: "past",
+    id: `00000000-0000-4000-8000-0000000000${10 + index}`,
+    status: "COMPLETED" as const,
+    endedAt: running.submittedAt,
+    placement: null,
+  }));
+  const page: TaskList = {
+    items: [fragmented, scattered, ...history],
+    total: 23,
+    page: 1,
+    pageSize: 20,
+    statusCounts: { QUEUED: 2, RUNNING: 3, COMPLETED: 18, CANCELED: 0 },
+  };
+  renderApp({ tasks: async () => Response.json(page) });
+  const table = within(screen.getByRole("region", { name: "任务" }));
+  const row = await table.findByRole("row", { name: /X · b0123456/ });
+  expect(table.getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
+    "任务",
+    "GPU",
+    "状态",
+    "位置或排队原因",
+    "等待",
+    "提交时间",
+    "操作",
+  ]);
+  expect(
+    within(row).getByText("资源碎片，全局空闲 4 个，单节点最多空闲 2 个"),
+  ).toBeTruthy();
+  expect(within(row).getByText("QUEUED")).toBeTruthy();
+  expect(within(row).getByText("4")).toBeTruthy();
+  expect(within(row).getByText("1时1分1秒")).toBeTruthy();
+  expect(
+    within(row).getByText(new Date("2026-01-01T10:00:00Z").toLocaleString()),
+  ).toBeTruthy();
+  const second = within(
+    table.getByRole("row", { name: /train-v1 · d4e5f6a7/ }),
+  );
+  expect(second.getByText("node-c 槽位 0、2")).toBeTruthy();
+  expect(second.getByText("1分5秒")).toBeTruthy();
+  const overview = within(screen.getByRole("region", { name: "概览" }));
+  expect(overview.getByText("运行").nextElementSibling?.textContent).toBe("3");
+  expect(overview.getByText("排队").nextElementSibling?.textContent).toBe("2");
+});
+
+function fillTask(name: string, gpuCount: string) {
+  const form = within(screen.getByRole("region", { name: "提交任务" }));
+  const nameInput = form.getByLabelText<HTMLInputElement>("名称");
+  const gpus = form.getByLabelText<HTMLInputElement>("申请 GPU 数");
+  const button = form.getByRole<HTMLButtonElement>("button", { name: "提交" });
+  fireEvent.change(nameInput, { target: { value: name } });
+  fireEvent.change(gpus, { target: { value: gpuCount } });
+  return { form, nameInput, gpus, button };
+}
+
+test.each([
+  [running, "已放行 train-v1 到 node-a 槽位 0–3", "success"],
+  [queued, "已排队：总量不足，全局空闲 0 个", "info"],
+] as const)(
+  "提交 $status 后按结果提示并重新获取列表 %#",
+  async (task, message, style) => {
+    const body: unknown[] = [];
+    const existing = task.status === "QUEUED" ? [running] : [];
+    const before: TaskList = {
+      ...emptyList,
+      items: existing,
+      total: existing.length,
+      statusCounts: { ...emptyList.statusCounts, RUNNING: existing.length },
+    };
+    const page: TaskList = {
+      ...before,
+      items: [task, ...existing],
+      total: existing.length + 1,
+      statusCounts: { ...before.statusCounts, [task.status]: 1 },
+    };
+    renderApp({
+      tasks: async (request) => {
+        if (request.method === "POST") {
+          body.push(await request.json());
+          return Response.json(task, { status: 201 });
+        }
+        return Response.json(body.length ? page : before);
+      },
+    });
+    const { form, button } = fillTask(task.name, "4");
+    fireEvent.click(button);
+    const feedback = await form.findByRole("status");
+    expect(feedback.textContent).toContain(message);
+    expect(feedback.classList.contains(`ant-alert-${style}`)).toBe(true);
+    expect(body).toEqual([{ name: task.name, requestedGpus: 4 }]);
+    const table = within(screen.getByRole("region", { name: "任务" }));
+    await table.findByText(task.name + " · " + task.id.slice(0, 8));
+    expect(table.getAllByRole("row")[1].textContent).toContain(task.name);
+    expect(within(table.getAllByRole("row")[1]).getByText("0秒")).toBeTruthy();
+    expect(button.disabled).toBe(false);
+  },
+);
+
+test("名称按 Unicode 码点计数，允许继续输入超过 64 个字符", () => {
+  renderApp({ tasks: () => new Promise(() => {}) });
+  const { form, nameInput } = fillTask("汉".repeat(64), "1");
+  expect(form.getByText("64/64")).toBeTruthy();
+  expect(nameInput.hasAttribute("maxlength")).toBe(false);
+  fireEvent.change(nameInput, { target: { value: "汉".repeat(64) + "🚀" } });
+  expect(form.getByText("65/64")).toBeTruthy();
+});
+
+function renderSubmission(post: (request: Request) => Promise<Response>) {
+  const requests: string[] = [];
+  renderApp({
+    tasks: async (request) => {
+      requests.push(request.method);
+      if (request.method === "POST") return post(request);
+      return Response.json(emptyList);
+    },
+  });
+  return requests;
+}
+
+test.each([
+  ["requestedGpus", "train", "0", "申请 GPU 数至少为 1"],
+  ["requestedGpus", "train", "4.5", "申请 GPU 数必填且必须是整数"],
+  ["name", "", "1", "任务名称不能为空。可使用 Unicode 字母"],
+  ["runSeconds", "train", "1", "请求包含未定义的字段"],
+  [null, "train", "1", "请求体必须是一个 JSON 对象"],
+] as const)(
+  "校验失败显示在对应输入框或表单下方，保留输入且不查询 %#",
+  async (field, name, gpuCount, message) => {
+    const error: components["schemas"]["InvalidArgument"] = {
+      code: "INVALID_ARGUMENT",
+      message,
+      details: { field, reason: message },
+    };
+    const bodies: unknown[] = [];
+    const requests = renderSubmission(async (request) => {
+      bodies.push(await request.json());
+      return Response.json(error, { status: 400 });
+    });
+    const { form, nameInput, gpus, button } = fillTask(name, gpuCount);
+    fireEvent.click(button);
+    await form.findByText(message);
+    if (field === "name" || field === "requestedGpus") {
+      const input = field === "name" ? nameInput : gpus;
+      expect(
+        form.getByRole(field === "name" ? "textbox" : "spinbutton", {
+          description: message,
+        }),
+      ).toBe(input);
+    } else {
+      expect(form.getByRole("alert").textContent).toContain(message);
+      expect(nameInput.hasAttribute("aria-describedby")).toBe(false);
+      expect(gpus.hasAttribute("aria-describedby")).toBe(false);
+    }
+    expect(bodies).toEqual([{ name, requestedGpus: Number(gpuCount) }]);
+    expect(nameInput.value).toBe(name);
+    expect(gpus.value).toBe(gpuCount);
+    expect(requests).toEqual(["GET", "POST"]);
+    expect(button.disabled).toBe(false);
+  },
+);
+
+test.each([4, 8])(
+  "超过上限 %i 时在 GPU 字段下显示接口给出的上限，保留输入且不查询",
+  async (limit) => {
+    const error: components["schemas"]["GpuRequestExceedsLimit"] = {
+      code: "GPU_REQUEST_EXCEEDS_LIMIT",
+      message: "申请 GPU 数超出上限",
+      details: { limit },
+    };
+    const requests = renderSubmission(async () =>
+      Response.json(error, { status: 400 }),
+    );
+    const { form, nameInput, gpus, button } = fillTask("train", "9");
+    fireEvent.click(button);
+    expect(
+      await form.findByRole("spinbutton", {
+        description: new RegExp("申请 GPU 数超出上限.*" + limit),
+      }),
+    ).toBe(gpus);
+    expect(nameInput.value).toBe("train");
+    expect(gpus.value).toBe("9");
+    expect(requests).toEqual(["GET", "POST"]);
+  },
+);
+
+test("提交进行中时禁用按钮，重复点击和按回车只发一次请求，结束后可再次提交", async () => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const requests = renderSubmission(async () => {
+    await pending;
+    return Response.json(running, { status: 201 });
+  });
+  const { form, nameInput, button } = fillTask("train-v1", "4");
+  fireEvent.click(button);
+  fireEvent.click(button);
+  await waitFor(() => expect(button.disabled).toBe(true));
+  fireEvent.click(button);
+  fireEvent.keyDown(nameInput, { key: "Enter" });
+  // jsdom 不执行回车的默认行为，显式派发表单提交事件。
+  await act(async () => {
+    fireEvent.submit(nameInput.form!);
+  });
+  expect(requests).toEqual(["GET", "POST"]);
+  finish();
+  await form.findByText("已放行 train-v1 到 node-a 槽位 0–3");
+  expect(button.disabled).toBe(false);
+  fireEvent.click(button);
+  await waitFor(() =>
+    expect(requests.filter((r) => r === "POST")).toHaveLength(2),
+  );
+});
+
+test.each([
+  [
+    "连接失败",
+    async () => {
+      throw new TypeError("Failed to fetch");
+    },
+  ],
+  [
+    "服务器内部错误",
+    async () =>
+      Response.json(
+        { code: "INTERNAL", message: "Internal Server Error" },
+        { status: 500 },
+      ),
+  ],
+] as const)("提交%s时结果未知，保留输入，刷新列表但不重试", async (_, post) => {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+  });
+  const requests = renderSubmission(post);
+  const { form, nameInput, gpus, button } = fillTask("train-v1", "4");
+  await act(async () => {
+    fireEvent.click(button);
+    await vi.advanceTimersByTimeAsync(50);
+  });
+  expect(form.getByText("提交结果未知，请先查看任务列表")).toBeTruthy();
+  expect(screen.queryByText(/重试提交|未做任何更改/)).toBeNull();
+  expect(nameInput.value).toBe("train-v1");
+  expect(gpus.value).toBe("4");
+  expect(button.disabled).toBe(false);
+  expect(requests).toEqual(["GET", "POST", "GET"]);
+  await act(() => vi.advanceTimersByTimeAsync(15000));
+  expect(requests.filter((method) => method === "POST")).toHaveLength(1);
+});
+
+test("提交超时后提示结果未知，并重新查询列表", async () => {
+  const inFlight: Request[] = [];
+  const requests = renderSubmission(
+    (request) =>
+      new Promise((_, reject) => {
+        inFlight.push(request);
+        request.signal.addEventListener("abort", () =>
+          reject(request.signal.reason),
+        );
+      }),
+  );
+  const { form, button, nameInput, gpus } = fillTask("train", "2");
+  fireEvent.click(button);
+  await form.findByText(
+    "提交结果未知，请先查看任务列表",
+    {},
+    { timeout: 4500 },
+  );
+  expect(requests).toEqual(["GET", "POST", "GET"]);
+  expect(nameInput.value).toBe("train");
+  expect(gpus.value).toBe("2");
+  expect(button.disabled).toBe(false);
+});
+
+test("初次列表请求未返回时提交成功，也要重新查询并显示新列表", async () => {
+  let submitted = false;
+  renderApp({
+    tasks: async (request) => {
+      if (request.method === "POST") {
+        submitted = true;
+        return Response.json(running, { status: 201 });
+      }
+      if (!submitted) return new Promise(() => {});
+      return Response.json({
+        ...emptyList,
+        items: [running],
+        total: 1,
+        statusCounts: { ...emptyList.statusCounts, RUNNING: 1 },
+      } satisfies TaskList);
+    },
+  });
+  fireEvent.click(fillTask("train-v1", "4").button);
+  await screen.findByText("train-v1 · d4e5f6a7");
+});
