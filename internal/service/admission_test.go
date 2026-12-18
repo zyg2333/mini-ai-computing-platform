@@ -261,6 +261,27 @@ func TestStrictFIFOReportsFragmentationBehindHead(t *testing.T) {
 	requireQueued(t, getTask(t, svc, task.ID), want)
 }
 
+func TestQueriesRejectHeadBlockingUnderRunnableFirst(t *testing.T) {
+	strict := startPlatform(t, "", []string{"--queue-policy=strict-fifo"}, servicetest.WithTaskIDs())
+	submit(t, strict.svc, "P", 3)
+	submit(t, strict.svc, "R", 3)
+	e := submit(t, strict.svc, "E", 1)
+	requireQueued(t, e, domain.QueueReason{Kind: domain.BlockedByHead})
+	before := snapshot(t, strict.svc)
+
+	// A reader configured for runnable-first has not yet run startup scheduling.
+	reader := service.New(strict.db)
+	task, getErr := reader.GetTask(t.Context(), e.ID)
+	if _, ok := errors.AsType[*service.InternalError](getErr); !ok {
+		t.Errorf("GetTask returned reason %+v, error %v, want inconsistent snapshot error", task.QueueReason, getErr)
+	}
+	_, listErr := reader.ListTasks(t.Context())
+	if _, ok := errors.AsType[*service.InternalError](listErr); !ok {
+		t.Errorf("ListTasks returned %v, want inconsistent snapshot error", listErr)
+	}
+	requireUnchanged(t, strict.svc, before)
+}
+
 func TestRestartWithRunnableFirstAdmitsInSubmissionOrder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
 	strict := startPlatform(t, path, []string{"--queue-policy=strict-fifo"}, servicetest.WithTaskIDs(1, 2, 4, 3))

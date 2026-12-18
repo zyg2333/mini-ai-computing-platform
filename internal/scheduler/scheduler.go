@@ -18,7 +18,8 @@ type Result struct {
 	Reasons    map[string]*domain.QueueReason
 }
 
-// Schedule visits the queue in submission order.
+// Schedule visits tasks in submission order, stopping at the first task that
+// cannot fit under strict FIFO. Reasons reflect capacity after all admissions.
 func Schedule(nodes []domain.NodeOccupancy, queue []domain.Task, policies domain.SchedulingPolicies) Result {
 	slots := freeSlots(nodes)
 	var admissions []Admission
@@ -30,7 +31,7 @@ func Schedule(nodes []domain.NodeOccupancy, queue []domain.Task, policies domain
 	for _, node := range slots {
 		capacity.addNode(len(node.free))
 	}
-	return Result{Admissions: admissions, Reasons: capacity.reasons(waiting)}
+	return Result{Admissions: admissions, Reasons: capacity.reasons(waiting, policies.Queue)}
 }
 
 func visitQueue(queue []domain.Task, policy domain.QueuePolicy, fits func(int) bool, admit func(domain.Task)) []domain.Task {
@@ -97,13 +98,14 @@ func (m slotModel) place(gpus int, policy domain.PlacementPolicy) domain.Placeme
 	return domain.Placement{NodeName: node.name, SlotNumbers: numbers}
 }
 
-// QueueReasons explains tasks still queued in a committed snapshot.
-func QueueReasons(nodes []domain.NodeOccupancy, tasks []domain.Task) map[string]*domain.QueueReason {
+// QueueReasons explains queued tasks using the committed capacity. A queued
+// task without a reason is inconsistent with the queue policy (I8).
+func QueueReasons(nodes []domain.NodeOccupancy, tasks []domain.Task, policy domain.QueuePolicy) map[string]*domain.QueueReason {
 	var capacity freeCapacity
 	for _, node := range nodes {
 		capacity.addNode(node.Free)
 	}
-	return capacity.reasons(tasks)
+	return capacity.reasons(tasks, policy)
 }
 
 type freeCapacity struct {
@@ -115,7 +117,7 @@ func (c *freeCapacity) addNode(free int) {
 	c.maxNodeFree = max(c.maxNodeFree, free)
 }
 
-func (c freeCapacity) reasons(tasks []domain.Task) map[string]*domain.QueueReason {
+func (c freeCapacity) reasons(tasks []domain.Task, policy domain.QueuePolicy) map[string]*domain.QueueReason {
 	reasons := make(map[string]*domain.QueueReason)
 	for _, task := range tasks {
 		if task.Status != domain.Queued {
@@ -125,7 +127,7 @@ func (c freeCapacity) reasons(tasks []domain.Task) map[string]*domain.QueueReaso
 			reasons[task.ID] = &domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: c.totalFree}
 		} else if c.maxNodeFree < task.RequestedGPUs {
 			reasons[task.ID] = &domain.QueueReason{Kind: domain.Fragmented, TotalFree: c.totalFree, MaxNodeFree: c.maxNodeFree}
-		} else {
+		} else if policy == domain.StrictFIFO {
 			reasons[task.ID] = &domain.QueueReason{Kind: domain.BlockedByHead}
 		}
 	}

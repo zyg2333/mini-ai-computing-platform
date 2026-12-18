@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/scheduler"
@@ -53,8 +54,7 @@ func (s *Service) readTasks(ctx context.Context, id *string) ([]domain.Task, err
 		if err != nil {
 			return err
 		}
-		attachPlacementsAndQueueReasons(tasks, nodes)
-		return nil
+		return attachPlacementsAndQueueReasons(tasks, nodes, s.policies.Queue)
 	})
 	if err != nil {
 		return nil, &InternalError{cause: err}
@@ -62,14 +62,17 @@ func (s *Service) readTasks(ctx context.Context, id *string) ([]domain.Task, err
 	return tasks, nil
 }
 
-func attachPlacementsAndQueueReasons(tasks []domain.Task, nodes []domain.NodeOccupancy) {
-	reasons := scheduler.QueueReasons(nodes, tasks)
+func attachPlacementsAndQueueReasons(tasks []domain.Task, nodes []domain.NodeOccupancy, policy domain.QueuePolicy) error {
+	reasons := scheduler.QueueReasons(nodes, tasks, policy)
 	running := make(map[string]*domain.Task)
 	for i, task := range tasks {
 		if task.Status == domain.Running {
 			running[task.ID] = &tasks[i]
 		}
 		tasks[i].QueueReason = reasons[task.ID]
+		if task.Status == domain.Queued && tasks[i].QueueReason == nil {
+			return fmt.Errorf("queued task %s fits under queue policy %q, check startup scheduling", task.ID, policy)
+		}
 	}
 	for _, node := range nodes {
 		for _, slot := range node.Slots {
@@ -84,4 +87,5 @@ func attachPlacementsAndQueueReasons(tasks []domain.Task, nodes []domain.NodeOcc
 			p.SlotNumbers = append(p.SlotNumbers, slot.Number)
 		}
 	}
+	return nil
 }
