@@ -42,6 +42,7 @@ func NewHandler(store Store, tasks *service.Service, opts Options) http.Handler 
 	api.HandleFunc("GET /api/system", h.getSystem)
 	api.HandleFunc("POST /api/tasks", h.submitTask)
 	api.HandleFunc("GET /api/tasks", h.listTasks)
+	api.HandleFunc("GET /api/cluster", h.getCluster)
 	return assembleHandler(api, nonAPI, opts.Logger)
 }
 

@@ -56,10 +56,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/cluster": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取各节点的槽位归属和资源汇总 */
+        get: operations["getCluster"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        Cluster: {
+            totalCapacity: number;
+            totalFree: number;
+            /** @description 空闲槽位最多的单个节点的空闲量 */
+            maxNodeFree: number;
+            /** @description 按节点名字节序排列 */
+            nodes: components["schemas"]["Node"][];
+        };
+        Node: {
+            name: string;
+            capacity: number;
+            free: number;
+            /** @description 按槽位编号升序排列 */
+            slots: components["schemas"]["Slot"][];
+        };
+        Slot: {
+            index: number;
+            /**
+             * Format: uuid
+             * @description 占用该槽位的任务，空闲时为 null
+             */
+            taskId: string | null;
+            /** @description 占用该槽位的任务名称，空闲时为 null */
+            taskName: string | null;
+        };
         TaskList: {
             items: components["schemas"]["Task"][];
             total: number;
@@ -294,6 +336,27 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InvalidArgument"] | components["schemas"]["GpuRequestExceedsLimit"];
+                };
+            };
+            500: components["responses"]["500"];
+        };
+    };
+    getCluster: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 节点占用与汇总，全部在同一时刻读出 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Cluster"];
                 };
             };
             500: components["responses"]["500"];

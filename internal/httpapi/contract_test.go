@@ -68,18 +68,20 @@ func TestHTTPContract(t *testing.T) {
 	}
 	covered := make(map[string]bool)
 	for _, tc := range []struct {
-		method, path        string
-		status              int
-		code                string
-		body                string
-		closeDB             bool
-		checkTasksUnchanged bool
+		method, path   string
+		status         int
+		code           string
+		body           string
+		closeDB        bool
+		checkUnchanged bool
 	}{
 		{method: "GET", path: "/healthz", status: 200},
 		{method: "GET", path: "/api/system", status: 200},
 		{method: "GET", path: "/api/tasks", status: 200},
 		{method: "POST", path: "/api/tasks", status: 201, body: `{"name":"train","requestedGpus":1}`},
-		{method: "GET", path: "/api/missing", status: 404, code: "NOT_FOUND", checkTasksUnchanged: true},
+		{method: "GET", path: "/api/cluster", status: 200},
+		{method: "GET", path: "/api/cluster", status: 500, code: "INTERNAL", closeDB: true},
+		{method: "GET", path: "/api/missing", status: 404, code: "NOT_FOUND", checkUnchanged: true},
 		{method: "GET", path: "/api//missing", status: 404, code: "NOT_FOUND"},
 		{method: "GET", path: "/api/../healthz", status: 404, code: "NOT_FOUND"},
 		{method: "GET", path: "/api", status: 404, code: "NOT_FOUND"},
@@ -114,9 +116,9 @@ func TestHTTPContract(t *testing.T) {
 				}
 			}
 			handler := platform.handler(httpapi.Options{Web: web})
-			if tc.checkTasksUnchanged {
+			if tc.checkUnchanged {
 				submitTask(t, handler, "existing", 1)
-				defer assertTasksUnchanged(t, handler, listTasks(t, handler))
+				defer assertUnchanged(t, handler, observe(t, handler))
 			}
 			res := httptest.NewRecorder()
 			handler.ServeHTTP(res, req)

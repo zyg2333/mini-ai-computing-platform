@@ -77,8 +77,78 @@ paths:
                 $ref: "#/components/schemas/Task"
         "500":
           $ref: "#/components/responses/500"
+  /api/cluster:
+    get:
+      operationId: getCluster
+      summary: 获取各节点的槽位归属和资源汇总
+      responses:
+        "200":
+          description: 节点占用与汇总，全部在同一时刻读出
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Cluster"
+        "500":
+          $ref: "#/components/responses/500"
 components:
   schemas:
+    Cluster:
+      type: object
+      required: [totalCapacity, totalFree, maxNodeFree, nodes]
+      additionalProperties: false
+      properties:
+        totalCapacity:
+          type: integer
+          minimum: 1
+        totalFree:
+          type: integer
+          minimum: 0
+        maxNodeFree:
+          type: integer
+          minimum: 0
+          description: 空闲槽位最多的单个节点的空闲量
+        nodes:
+          type: array
+          minItems: 1
+          description: 按节点名字节序排列
+          items:
+            $ref: "#/components/schemas/Node"
+    Node:
+      type: object
+      required: [name, capacity, free, slots]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        capacity:
+          type: integer
+          minimum: 1
+        free:
+          type: integer
+          minimum: 0
+        slots:
+          type: array
+          minItems: 1
+          description: 按槽位编号升序排列
+          items:
+            $ref: "#/components/schemas/Slot"
+    Slot:
+      type: object
+      required: [index, taskId, taskName]
+      additionalProperties: false
+      properties:
+        index:
+          type: integer
+          minimum: 0
+        taskId:
+          type: string
+          format: uuid
+          nullable: true
+          description: 占用该槽位的任务，空闲时为 null
+        taskName:
+          type: string
+          nullable: true
+          description: 占用该槽位的任务名称，空闲时为 null
     TaskList:
       type: object
       required: [items, total, page, pageSize, statusCounts]

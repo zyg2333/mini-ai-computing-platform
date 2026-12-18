@@ -76,6 +76,37 @@ func (s *Service) TaskPage(ctx context.Context) (TaskPage, error) {
 	return page, nil
 }
 
+// Cluster is the node occupancy read on one snapshot, with the name of each
+// task holding a slot and the free capacity summary.
+type Cluster struct {
+	Nodes         []domain.NodeOccupancy
+	TaskNames     map[string]string // By ID, for every task holding a slot.
+	TotalCapacity int
+	TotalFree     int
+	MaxNodeFree   int
+}
+
+func (s *Service) Cluster(ctx context.Context) (Cluster, error) {
+	var c Cluster
+	err := s.db.Read(ctx, func(tx *store.Tx) error {
+		var err error
+		if c.Nodes, err = tx.NodeOccupancy(ctx); err != nil {
+			return err
+		}
+		c.TaskNames, err = tx.SlotHolderNames(ctx)
+		return err
+	})
+	if err != nil {
+		return Cluster{}, &InternalError{cause: err}
+	}
+	for _, node := range c.Nodes {
+		c.TotalCapacity += node.Capacity
+		c.TotalFree += node.Free
+		c.MaxNodeFree = max(c.MaxNodeFree, node.Free)
+	}
+	return c, nil
+}
+
 func (s *Service) readTasks(ctx context.Context, id *string) ([]domain.Task, error) {
 	var tasks []domain.Task
 	err := s.db.Read(ctx, func(tx *store.Tx) error {

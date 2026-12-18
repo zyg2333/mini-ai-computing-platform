@@ -113,3 +113,23 @@ func nodeOccupancy(ctx context.Context, q rowsQuerier) ([]domain.NodeOccupancy, 
 	}
 	return nodes, rows.Err()
 }
+
+// SlotHolderNames maps the ID of each task holding a slot to its name.
+func (t *Tx) SlotHolderNames(ctx context.Context) (map[string]string, error) {
+	rows, err := t.tx.QueryContext(ctx, `
+		SELECT DISTINCT t.id, t.name
+		FROM slots s JOIN tasks t ON t.id = s.task_id`)
+	if err != nil {
+		return nil, fmt.Errorf("read slot holder names: %w", err)
+	}
+	defer rows.Close()
+	names := make(map[string]string)
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		names[id] = name
+	}
+	return names, rows.Err()
+}

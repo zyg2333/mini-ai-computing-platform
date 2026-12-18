@@ -110,14 +110,25 @@ func TestDefaultTaskPageCountsAllStatusesAndReturnsNewestTwenty(t *testing.T) {
 	}
 }
 
-func assertTasksUnchanged(t *testing.T, h http.Handler, before taskList) {
+// platformState is everything a rejected request must leave unchanged.
+type platformState struct {
+	tasks   taskList
+	cluster cluster
+}
+
+func observe(t *testing.T, h http.Handler) platformState {
 	t.Helper()
-	if after := listTasks(t, h); !reflect.DeepEqual(before, after) {
-		t.Errorf("tasks changed after rejection: %+v", after)
+	return platformState{listTasks(t, h), getCluster(t, h)}
+}
+
+func assertUnchanged(t *testing.T, h http.Handler, before platformState) {
+	t.Helper()
+	if after := observe(t, h); !reflect.DeepEqual(before, after) {
+		t.Errorf("state changed after rejection:\nbefore %+v\nafter  %+v", before, after)
 	}
 }
 
-func TestRejectedSubmissionsIdentifyInvalidFieldsAndLeaveTasksUnchanged(t *testing.T) {
+func TestRejectedSubmissionsIdentifyInvalidFieldsAndLeaveStateUnchanged(t *testing.T) {
 	for _, tc := range []struct {
 		body  string
 		field any
@@ -145,7 +156,7 @@ func TestRejectedSubmissionsIdentifyInvalidFieldsAndLeaveTasksUnchanged(t *testi
 		t.Run(tc.body, func(t *testing.T) {
 			h := newTestPlatform(t).handler(httpapi.Options{})
 			submitTask(t, h, "existing", 1)
-			before := listTasks(t, h)
+			before := observe(t, h)
 			var got struct {
 				Code, Message string
 				Details       struct {
@@ -157,17 +168,17 @@ func TestRejectedSubmissionsIdentifyInvalidFieldsAndLeaveTasksUnchanged(t *testi
 			if got.Code != "INVALID_ARGUMENT" || got.Details.Field != tc.field || got.Details.Reason == "" {
 				t.Errorf("invalid argument = %+v, want field %v and reason", got, tc.field)
 			}
-			assertTasksUnchanged(t, h, before)
+			assertUnchanged(t, h, before)
 		})
 	}
 }
 
-func TestSubmissionAboveLimitReportsCapacityAndLeavesTasksUnchanged(t *testing.T) {
+func TestSubmissionAboveLimitReportsCapacityAndLeavesStateUnchanged(t *testing.T) {
 	for _, gpus := range []string{"5", "2147483648", "9223372036854775807"} {
 		t.Run(gpus, func(t *testing.T) {
 			h := newTestPlatform(t).handler(httpapi.Options{})
 			submitTask(t, h, "existing", 1)
-			before := listTasks(t, h)
+			before := observe(t, h)
 			var got struct {
 				Code    string
 				Details struct{ Limit int }
@@ -176,7 +187,7 @@ func TestSubmissionAboveLimitReportsCapacityAndLeavesTasksUnchanged(t *testing.T
 			if got.Code != "GPU_REQUEST_EXCEEDS_LIMIT" || got.Details.Limit != 4 {
 				t.Errorf("over limit response = %+v", got)
 			}
-			assertTasksUnchanged(t, h, before)
+			assertUnchanged(t, h, before)
 		})
 	}
 }
