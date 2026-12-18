@@ -54,7 +54,8 @@ body {
   overflow-wrap: anywhere;
   background: white;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  /* 单行时呈胶囊形，错误提示换行后仍是圆角矩形。 */
+  border-radius: 1rem;
 }
 
 .system-status[data-state="success"] {
@@ -92,7 +93,7 @@ body {
   color: var(--muted);
   background: white;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: 1rem;
   overflow: hidden;
 }
 
@@ -123,14 +124,14 @@ body {
 .overview dl {
   margin: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  grid-template-columns: repeat(5, 1fr);
   overflow: hidden;
   background: white;
   border: 1px solid var(--line);
   border-radius: 8px;
 }
 
-/* 换行时用阴影画格线，外缘的线被容器裁掉。 */
+/* 用阴影画格线，外缘的线被容器裁掉。 */
 .overview dl > div {
   padding: 1rem 1.25rem;
   box-shadow:
@@ -160,7 +161,34 @@ body {
     padding-inline: 1rem;
   }
 
+  /* 窄窗口下拆成可换行的独立标签，避免被裁掉。 */
   .system-settings {
+    flex-wrap: wrap;
+    gap: 0.375rem;
     margin-left: 0;
+    background: none;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .system-settings li,
+  .system-settings li + li {
+    background: white;
+    border: 1px solid var(--line);
+    border-radius: 1rem;
+  }
+
+  /* 前三项来自节点占用，后两项来自任务列表，分两行排列。 */
+  .overview dl {
+    grid-template-columns: repeat(6, 1fr);
+  }
+
+  .overview dl > div {
+    grid-column: span 2;
+    padding: 0.75rem;
+  }
+
+  .overview dl > div:nth-child(n + 4) {
+    grid-column: span 3;
   }
 }
