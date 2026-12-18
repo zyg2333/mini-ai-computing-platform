@@ -68,26 +68,28 @@ func TestHTTPContract(t *testing.T) {
 	}
 	covered := make(map[string]bool)
 	for _, tc := range []struct {
-		method, path string
-		status       int
-		code         string
+		method, path        string
+		status              int
+		code                string
+		body                string
+		closeDB             bool
+		checkTasksUnchanged bool
 	}{
-		{"GET", "/healthz", 200, ""},
-		{"GET", "/api/system", 200, ""},
-		{"GET", "/api/tasks", 200, ""},
-		{"POST", "/api/tasks", 201, ""},
-		{"GET", "/api/missing", 404, "NOT_FOUND"},
-		{"GET", "/api//missing", 404, "NOT_FOUND"},
-		{"GET", "/api/../healthz", 404, "NOT_FOUND"},
-		{"GET", "/api", 404, "NOT_FOUND"},
-		{"GET", "/api/", 404, "NOT_FOUND"},
-		{"GET", "/api//", 404, "NOT_FOUND"},
-		{"POST", "/api/system", 405, "METHOD_NOT_ALLOWED"},
-		{"GET", "/api/system", 500, "INTERNAL"},
+		{method: "GET", path: "/healthz", status: 200},
+		{method: "GET", path: "/api/system", status: 200},
+		{method: "GET", path: "/api/tasks", status: 200},
+		{method: "POST", path: "/api/tasks", status: 201, body: `{"name":"train","requestedGpus":1}`},
+		{method: "GET", path: "/api/missing", status: 404, code: "NOT_FOUND", checkTasksUnchanged: true},
+		{method: "GET", path: "/api//missing", status: 404, code: "NOT_FOUND"},
+		{method: "GET", path: "/api/../healthz", status: 404, code: "NOT_FOUND"},
+		{method: "GET", path: "/api", status: 404, code: "NOT_FOUND"},
+		{method: "GET", path: "/api/", status: 404, code: "NOT_FOUND"},
+		{method: "GET", path: "/api//", status: 404, code: "NOT_FOUND"},
+		{method: "POST", path: "/api/system", status: 405, code: "METHOD_NOT_ALLOWED"},
+		{method: "GET", path: "/api/system", status: 500, code: "INTERNAL", closeDB: true},
 	} {
-		req := httptest.NewRequest(tc.method, tc.path, nil)
-		if tc.method == "POST" && tc.path == "/api/tasks" {
-			req = httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{"name":"train","requestedGpus":1}`))
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		if tc.body != "" {
 			req.Header.Set("Content-Type", "application/json")
 		}
 		route, _, err := router.FindRoute(req)
@@ -106,13 +108,13 @@ func TestHTTPContract(t *testing.T) {
 		}
 		t.Run(fmt.Sprintf("%s %s %d", tc.method, tc.path, tc.status), func(t *testing.T) {
 			platform := newTestPlatform(t)
-			if tc.status == 500 {
+			if tc.closeDB {
 				if err := platform.db.Close(); err != nil {
 					t.Fatal(err)
 				}
 			}
 			handler := platform.handler(httpapi.Options{Web: web})
-			if tc.path == "/api/missing" {
+			if tc.checkTasksUnchanged {
 				submitTask(t, handler, "existing", 1)
 				defer assertTasksUnchanged(t, handler, listTasks(t, handler))
 			}
