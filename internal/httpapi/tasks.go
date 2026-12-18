@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"time"
 
@@ -109,12 +110,15 @@ func (h *handler) submitTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, invalidArgument(new("name"), "任务名称必填且必须是字符串"))
 		return
 	}
-	var gpus *int
+	var gpus *int64
 	if err := json.Unmarshal(fields["requestedGpus"], &gpus); err != nil || gpus == nil {
 		writeJSON(w, http.StatusBadRequest, invalidArgument(new("requestedGpus"), "申请 GPU 数必填且必须是整数"))
 		return
 	}
-	task, err := h.tasks.Submit(r.Context(), *name, *gpus)
+	// The API accepts int64 even on 32-bit hosts. Saturate before converting
+	// so out-of-range requests still reach the service's capacity check.
+	requested := int(min(max(*gpus, math.MinInt), math.MaxInt))
+	task, err := h.tasks.Submit(r.Context(), *name, requested)
 	if err != nil {
 		writeTaskError(w, r, err)
 		return

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -16,7 +15,6 @@ import (
 	"github.com/getkin/kin-openapi/routers/legacy"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
-	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
 func loadContract(t *testing.T) (*openapi3.T, routers.Router) {
@@ -53,12 +51,6 @@ func serveContractJSON(t *testing.T, handler http.Handler, req *http.Request, ou
 
 func TestHTTPContract(t *testing.T) {
 	doc, router := loadContract(t)
-	platform := newTestPlatform(t)
-	s := platform.db
-	closed := openTestStore(t, store.Migrations())
-	if err := closed.Close(); err != nil {
-		t.Fatal(err)
-	}
 	// Even a file at the exact request path must not shadow an API or health response.
 	web := fstest.MapFS{
 		"healthz":     {Data: []byte("static")},
@@ -77,22 +69,21 @@ func TestHTTPContract(t *testing.T) {
 	covered := make(map[string]bool)
 	for _, tc := range []struct {
 		method, path string
-		db           httpapi.Store
 		status       int
 		code         string
 	}{
-		{"GET", "/healthz", s, 200, ""},
-		{"GET", "/api/system", s, 200, ""},
-		{"GET", "/api/tasks", s, 200, ""},
-		{"POST", "/api/tasks", s, 201, ""},
-		{"GET", "/api/missing", s, 404, "NOT_FOUND"},
-		{"GET", "/api//missing", s, 404, "NOT_FOUND"},
-		{"GET", "/api/../healthz", s, 404, "NOT_FOUND"},
-		{"GET", "/api", s, 404, "NOT_FOUND"},
-		{"GET", "/api/", s, 404, "NOT_FOUND"},
-		{"GET", "/api//", s, 404, "NOT_FOUND"},
-		{"POST", "/api/system", s, 405, "METHOD_NOT_ALLOWED"},
-		{"GET", "/api/system", closed, 500, "INTERNAL"},
+		{"GET", "/healthz", 200, ""},
+		{"GET", "/api/system", 200, ""},
+		{"GET", "/api/tasks", 200, ""},
+		{"POST", "/api/tasks", 201, ""},
+		{"GET", "/api/missing", 404, "NOT_FOUND"},
+		{"GET", "/api//missing", 404, "NOT_FOUND"},
+		{"GET", "/api/../healthz", 404, "NOT_FOUND"},
+		{"GET", "/api", 404, "NOT_FOUND"},
+		{"GET", "/api/", 404, "NOT_FOUND"},
+		{"GET", "/api//", 404, "NOT_FOUND"},
+		{"POST", "/api/system", 405, "METHOD_NOT_ALLOWED"},
+		{"GET", "/api/system", 500, "INTERNAL"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		if tc.method == "POST" && tc.path == "/api/tasks" {
@@ -114,14 +105,16 @@ func TestHTTPContract(t *testing.T) {
 			covered[route.Method+" "+route.Path] = true
 		}
 		t.Run(fmt.Sprintf("%s %s %d", tc.method, tc.path, tc.status), func(t *testing.T) {
-			handler := platform.handlerOn(tc.db, httpapi.Options{Web: web})
+			platform := newTestPlatform(t)
+			if tc.status == 500 {
+				if err := platform.db.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			handler := platform.handler(httpapi.Options{Web: web})
 			if tc.path == "/api/missing" {
-				before := listTasks(t, handler)
-				defer func() {
-					if after := listTasks(t, handler); !reflect.DeepEqual(before, after) {
-						t.Errorf("tasks changed after unknown API path: %+v", after)
-					}
-				}()
+				submitTask(t, handler, "existing", 1)
+				defer assertTasksUnchanged(t, handler, listTasks(t, handler))
 			}
 			res := httptest.NewRecorder()
 			handler.ServeHTTP(res, req)
@@ -159,14 +152,7 @@ func TestHTTPContract(t *testing.T) {
 
 func validateJSONResponse(t *testing.T, route *routers.Route, req *http.Request, resp *http.Response) {
 	t.Helper()
-	// ValidateResponse skips body validation when the contract omits the schema.
-	ref := route.Operation.Responses.Status(resp.StatusCode)
-	if ref == nil {
-		t.Fatalf("undocumented status %d", resp.StatusCode)
-	}
-	if media := ref.Value.Content["application/json"]; media == nil || media.Schema == nil {
-		t.Fatalf("missing JSON response schema for status %d", resp.StatusCode)
-	}
+	responseSchema(t, route, resp.StatusCode)
 	if err := openapi3filter.ValidateResponse(t.Context(), &openapi3filter.ResponseValidationInput{
 		RequestValidationInput: &openapi3filter.RequestValidationInput{Request: req, Route: route},
 		Status:                 resp.StatusCode,
@@ -176,6 +162,20 @@ func validateJSONResponse(t *testing.T, route *routers.Route, req *http.Request,
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// ValidateResponse skips body validation when the contract omits the schema.
+func responseSchema(t *testing.T, route *routers.Route, status int) *openapi3.Schema {
+	t.Helper()
+	ref := route.Operation.Responses.Status(status)
+	if ref == nil || ref.Value == nil {
+		t.Fatalf("undocumented status %d", status)
+	}
+	media := ref.Value.Content["application/json"]
+	if media == nil || media.Schema == nil || media.Schema.Value == nil {
+		t.Fatalf("missing JSON response schema for status %d", status)
+	}
+	return media.Schema.Value
 }
 
 func TestSubmitContractRejectsIncompleteOrMismatchedErrors(t *testing.T) {
@@ -195,7 +195,7 @@ func TestSubmitContractRejectsIncompleteOrMismatchedErrors(t *testing.T) {
 		{400, `{"code":"GPU_REQUEST_EXCEEDS_LIMIT","message":"limit"}`},
 		{500, `{"code":"INVALID_ARGUMENT","message":"invalid"}`},
 	} {
-		schema := route.Operation.Responses.Status(tc.status).Value.Content["application/json"].Schema.Value
+		schema := responseSchema(t, route, tc.status)
 		var body any
 		if err := json.Unmarshal([]byte(tc.body), &body); err != nil {
 			t.Fatal(err)
