@@ -13,6 +13,17 @@ import (
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service/servicetest"
 )
 
+func requireTotalFree(t *testing.T, nodes []domain.NodeOccupancy, want int) {
+	t.Helper()
+	total := 0
+	for _, node := range nodes {
+		total += node.Free
+	}
+	if total != want {
+		t.Errorf("free slots = %d, want %d", total, want)
+	}
+}
+
 func TestCompleteReleasesSlotsAndAdmitsWaitingTask(t *testing.T) {
 	// A second completion must preserve the first end time even as the clock advances.
 	svc := startTasks(t, "", servicetest.WithTaskIDs(), withAdvancingClock(fixedTime))
@@ -40,9 +51,7 @@ func TestCompleteReleasesSlotsAndAdmitsWaitingTask(t *testing.T) {
 	if got := after.tasks[1]; !reflect.DeepEqual(got, b) || !reflect.DeepEqual(after.history[b.ID], bHistory) {
 		t.Errorf("B changed: %+v, events %+v", got, after.history[b.ID])
 	}
-	if free := after.nodes[0].Free + after.nodes[1].Free; free != 3 {
-		t.Errorf("free slots = %d, want 3", free)
-	}
+	requireTotalFree(t, after.nodes, 3)
 	slots := domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0, 1, 2, 3}}
 	wantHistory := []domain.TaskEvent{
 		{Kind: domain.Submitted, OccurredAt: a.SubmittedAt, Details: domain.EventDetails{Name: "A", RequestedGPUs: 4}},

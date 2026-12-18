@@ -42,9 +42,7 @@ func TestCancelAfterCompletionReleasesSlotsOnlyOnce(t *testing.T) {
 	at := fixedTime.Add(5 * time.Second)
 	cancelTask(t, svc, c, at)
 	after := snapshot(t, svc)
-	if free := after.nodes[0].Free + after.nodes[1].Free; free != 4 {
-		t.Errorf("free slots = %d, want 4", free)
-	}
+	requireTotalFree(t, after.nodes, 4)
 	if got := getTask(t, svc, b.ID); !reflect.DeepEqual(got, b) {
 		t.Errorf("B changed: %+v, want %+v", got, b)
 	}
@@ -83,9 +81,7 @@ func TestCancelRunningTaskAdmitsWaitingTaskAtTheSameTime(t *testing.T) {
 	requirePlacement(t, c, "node-a", 0)
 	requireAdmittedAt(t, c, at)
 	after := snapshot(t, svc)
-	if free := after.nodes[0].Free + after.nodes[1].Free; free != 3 {
-		t.Errorf("free slots = %d, want 3", free)
-	}
+	requireTotalFree(t, after.nodes, 3)
 	want := domain.TaskEvent{
 		Kind: domain.TaskCanceled, OccurredAt: at,
 		Details: domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0, 1, 2, 3}},
@@ -116,9 +112,7 @@ func TestCancelQueueHead(t *testing.T) {
 			cancelTask(t, svc, d, at)
 			requirePlacement(t, getTask(t, svc, e.ID), "node-b", 1)
 			after := snapshot(t, svc)
-			if free := after.nodes[0].Free + after.nodes[1].Free; free != 0 {
-				t.Errorf("free slots = %d, want 0", free)
-			}
+			requireTotalFree(t, after.nodes, 0)
 			wantHistory[d.ID] = []domain.TaskEvent{
 				{Kind: domain.Submitted, OccurredAt: d.SubmittedAt, Details: domain.EventDetails{Name: "D", RequestedGPUs: 2}},
 				{Kind: domain.TaskCanceled, OccurredAt: at},
