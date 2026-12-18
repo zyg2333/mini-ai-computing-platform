@@ -7,7 +7,12 @@ import {
 } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
-import { emptyList, renderApp, unresponsiveFetch } from "./testApp";
+import {
+  emptyList,
+  freeCluster,
+  renderApp,
+  unresponsiveFetch,
+} from "./testApp";
 
 type Task = components["schemas"]["Task"];
 type TaskList = components["schemas"]["TaskList"];
@@ -155,17 +160,40 @@ test("名称按 Unicode 码点计数，允许继续输入超过 64 个字符", (
   expect(form.getByText("65/64")).toBeTruthy();
 });
 
+/** 按“方法 路径”统计任务和节点占用的请求次数。 */
 function renderSubmission(post: (request: Request) => Promise<Response>) {
   const requests: string[] = [];
+  const record = (request: Request) =>
+    requests.push(`${request.method} ${new URL(request.url).pathname}`);
   renderApp({
     tasks: async (request) => {
-      requests.push(request.method);
+      record(request);
       if (request.method === "POST") return post(request);
       return Response.json(emptyList);
     },
+    cluster: async (request) => {
+      record(request);
+      return Response.json(freeCluster(["node-a", 4], ["node-b", 2]));
+    },
   });
-  return requests;
+  return {
+    count() {
+      const counts: Record<string, number> = {};
+      for (const r of requests) counts[r] = (counts[r] ?? 0) + 1;
+      return counts;
+    },
+  };
 }
+
+// 首次加载各查询一次。
+const loaded = { "GET /api/tasks": 1, "GET /api/cluster": 1 };
+const submitted = { ...loaded, "POST /api/tasks": 1 };
+// 结果未知时重新获取列表和节点占用。
+const refreshed = {
+  "GET /api/tasks": 2,
+  "GET /api/cluster": 2,
+  "POST /api/tasks": 1,
+};
 
 test.each([
   ["requestedGpus", "train", "0", "申请 GPU 数至少为 1"],
@@ -174,7 +202,7 @@ test.each([
   ["runSeconds", "train", "1", "请求包含未定义的字段"],
   [null, "train", "1", "请求体必须是一个 JSON 对象"],
 ] as const)(
-  "校验失败显示在对应输入框或表单下方，保留输入且不查询 %#",
+  "校验失败显示在对应输入框或表单下方，保留输入且不查询列表和节点占用 %#",
   async (field, name, gpuCount, message) => {
     const error: components["schemas"]["InvalidArgument"] = {
       code: "INVALID_ARGUMENT",
@@ -182,7 +210,7 @@ test.each([
       details: { field, reason: message },
     };
     const bodies: unknown[] = [];
-    const requests = renderSubmission(async (request) => {
+    const { count } = renderSubmission(async (request) => {
       bodies.push(await request.json());
       return Response.json(error, { status: 400 });
     });
@@ -204,20 +232,20 @@ test.each([
     expect(bodies).toEqual([{ name, requestedGpus: Number(gpuCount) }]);
     expect(nameInput.value).toBe(name);
     expect(gpus.value).toBe(gpuCount);
-    expect(requests).toEqual(["GET", "POST"]);
+    expect(count()).toEqual(submitted);
     expect(button.disabled).toBe(false);
   },
 );
 
 test.each([4, 8])(
-  "超过上限 %i 时在 GPU 字段下显示接口给出的上限，保留输入且不查询",
+  "超过上限 %i 时在 GPU 字段下显示接口给出的上限，保留输入且不查询列表和节点占用",
   async (limit) => {
     const error: components["schemas"]["GpuRequestExceedsLimit"] = {
       code: "GPU_REQUEST_EXCEEDS_LIMIT",
       message: "申请 GPU 数超出上限",
       details: { limit },
     };
-    const requests = renderSubmission(async () =>
+    const { count } = renderSubmission(async () =>
       Response.json(error, { status: 400 }),
     );
     const { form, nameInput, gpus, button } = fillTask("train", "9");
@@ -229,7 +257,7 @@ test.each([4, 8])(
     ).toBe(gpus);
     expect(nameInput.value).toBe("train");
     expect(gpus.value).toBe("9");
-    expect(requests).toEqual(["GET", "POST"]);
+    expect(count()).toEqual(submitted);
   },
 );
 
@@ -238,7 +266,7 @@ test("提交进行中时禁用按钮，重复点击和按回车只发一次请�
   const pending = new Promise<void>((resolve) => {
     finish = resolve;
   });
-  const requests = renderSubmission(async () => {
+  const { count } = renderSubmission(async () => {
     await pending;
     return Response.json(running, { status: 201 });
   });
@@ -252,14 +280,12 @@ test("提交进行中时禁用按钮，重复点击和按回车只发一次请�
   await act(async () => {
     fireEvent.submit(nameInput.form!);
   });
-  expect(requests).toEqual(["GET", "POST"]);
+  expect(count()).toEqual(submitted);
   finish();
   await form.findByText("已放行 train-v1 到 node-a 槽位 0–3");
   expect(button.disabled).toBe(false);
   fireEvent.click(button);
-  await waitFor(() =>
-    expect(requests.filter((r) => r === "POST")).toHaveLength(2),
-  );
+  await waitFor(() => expect(count()["POST /api/tasks"]).toBe(2));
 });
 
 test.each([
@@ -277,28 +303,31 @@ test.each([
         { status: 500 },
       ),
   ],
-] as const)("提交%s时结果未知，保留输入，刷新列表但不重试", async (_, post) => {
-  vi.useFakeTimers({
-    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
-  });
-  const requests = renderSubmission(post);
-  const { form, nameInput, gpus, button } = fillTask("train-v1", "4");
-  await act(async () => {
-    fireEvent.click(button);
-    await vi.advanceTimersByTimeAsync(50);
-  });
-  expect(form.getByText("提交结果未知，请先查看任务列表")).toBeTruthy();
-  expect(screen.queryByText(/重试提交|未做任何更改/)).toBeNull();
-  expect(nameInput.value).toBe("train-v1");
-  expect(gpus.value).toBe("4");
-  expect(button.disabled).toBe(false);
-  expect(requests).toEqual(["GET", "POST", "GET"]);
-  await act(() => vi.advanceTimersByTimeAsync(15000));
-  expect(requests.filter((method) => method === "POST")).toHaveLength(1);
-});
+] as const)(
+  "提交%s时结果未知，保留输入，刷新列表和节点占用但不重试",
+  async (_, post) => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+    });
+    const { count } = renderSubmission(post);
+    const { form, nameInput, gpus, button } = fillTask("train-v1", "4");
+    await act(async () => {
+      fireEvent.click(button);
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(form.getByText("提交结果未知，请先查看任务列表")).toBeTruthy();
+    expect(screen.queryByText(/重试提交|未做任何更改/)).toBeNull();
+    expect(nameInput.value).toBe("train-v1");
+    expect(gpus.value).toBe("4");
+    expect(button.disabled).toBe(false);
+    expect(count()).toEqual(refreshed);
+    await act(() => vi.advanceTimersByTimeAsync(15000));
+    expect(count()["POST /api/tasks"]).toBe(1);
+  },
+);
 
-test("提交超时后提示结果未知，并重新查询列表", async () => {
-  const requests = renderSubmission(unresponsiveFetch());
+test("提交超时后提示结果未知，并重新查询列表和节点占用", async () => {
+  const { count } = renderSubmission(unresponsiveFetch());
   const { form, button, nameInput, gpus } = fillTask("train", "2");
   fireEvent.click(button);
   await form.findByText(
@@ -306,7 +335,7 @@ test("提交超时后提示结果未知，并重新查询列表", async () => {
     {},
     { timeout: 4500 },
   );
-  expect(requests).toEqual(["GET", "POST", "GET"]);
+  await waitFor(() => expect(count()).toEqual(refreshed));
   expect(nameInput.value).toBe("train");
   expect(gpus.value).toBe("2");
   expect(button.disabled).toBe(false);
@@ -335,16 +364,16 @@ test("初次列表请求未返回时提交成功，也要重新查询并显示�
 
 test("第一项提交已发出但按钮尚未重绘时也不重复提交", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const requests = renderSubmission(() => new Promise(() => {}));
+  const { count } = renderSubmission(() => new Promise(() => {}));
   const { button } = fillTask("train-v1", "4");
   await act(async () => {
     fireEvent.click(button);
   });
-  expect(requests).toEqual(["GET", "POST"]);
+  expect(count()).toEqual(submitted);
   await act(async () => {
     fireEvent.click(button);
   });
-  expect(requests).toEqual(["GET", "POST"]);
+  expect(count()).toEqual(submitted);
 });
 
 test.each(["4.0000000000000001", "9223372036854775807"])(

@@ -156,6 +156,79 @@ body {
   opacity: 0.65;
 }
 
+/* 卡片按容量分配宽度，各节点的槽位等宽；放不下时换行。 */
+.nodes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.node {
+  flex: var(--capacity) 1 calc(var(--capacity) * 8.5rem);
+  min-width: 0;
+}
+
+.console .node h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.node h3 strong {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.slots {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+  gap: 0.5rem;
+}
+
+.slot {
+  box-sizing: border-box;
+  height: 2.75rem;
+  padding: 0 0.625rem;
+  display: flex;
+  align-items: center;
+  font-size: 0.8125rem;
+  border: 1px dashed var(--line);
+  border-radius: 6px;
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  transition: outline-color 0.3s;
+}
+
+.slot-taken {
+  color: hsl(var(--task-hue) 45% 28%);
+  background: hsl(var(--task-hue) 80% 96%);
+  border: 1px solid hsl(var(--task-hue) 55% 85%);
+  border-left: 3px solid hsl(var(--task-hue) 55% 55%);
+}
+
+.slot-task {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slot-id {
+  flex: none;
+  white-space: pre;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+
+.slot.slot-changed {
+  outline: 2px solid #5046cc;
+}
+
 .submit-task {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(11rem, 1fr) 7rem;

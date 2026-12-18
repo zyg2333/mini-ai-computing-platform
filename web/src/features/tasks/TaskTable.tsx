@@ -1,5 +1,6 @@
 import type { UseQueryResult } from "@tanstack/react-query";
-import { Button, Table, Tag, type TableColumnsType } from "antd";
+import { Table, Tag, type TableColumnsType } from "antd";
+import { QueryNotice } from "../../components/QueryNotice";
 import type { components } from "../../api/schema";
 import { type Task, taskLocation, waitDuration } from "./display";
 
@@ -53,22 +54,7 @@ type TaskList = components["schemas"]["TaskList"];
 export function TaskTable({ query }: { query: UseQueryResult<TaskList> }) {
   return (
     <>
-      {query.isError && (
-        <div role="alert">
-          <span>
-            {query.isRefetchError
-              ? `未能更新，以下为 ${new Date(query.dataUpdatedAt).toTimeString().slice(0, 8)} 的数据`
-              : "加载失败"}
-          </span>
-          <Button
-            type="link"
-            disabled={query.isFetching}
-            onClick={() => void query.refetch()}
-          >
-            重新加载
-          </Button>
-        </div>
-      )}
+      <QueryNotice query={query} />
       {!query.isLoadingError && (
         <Table<Task>
           className={query.isRefetchError ? "stale-data" : undefined}

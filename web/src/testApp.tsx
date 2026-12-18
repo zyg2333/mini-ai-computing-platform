@@ -71,12 +71,36 @@ export const emptyList: components["schemas"]["TaskList"] = {
   statusCounts: { QUEUED: 0, RUNNING: 0, COMPLETED: 0, CANCELED: 0 },
 };
 
+type Cluster = components["schemas"]["Cluster"];
+
+/** 按 `名称:容量` 生成全部空闲的节点占用。 */
+export function freeCluster(...nodes: [string, number][]): Cluster {
+  const capacity = nodes.reduce((sum, [, n]) => sum + n, 0);
+  return {
+    totalCapacity: capacity,
+    totalFree: capacity,
+    maxNodeFree: Math.max(...nodes.map(([, n]) => n)),
+    nodes: nodes.map(([name, n]) => ({
+      name,
+      capacity: n,
+      free: n,
+      slots: Array.from({ length: n }, (_, index) => ({
+        index,
+        taskId: null,
+        taskName: null,
+      })),
+    })),
+  };
+}
+
 export function renderApp({
   system,
   tasks,
+  cluster,
 }: {
   system?: Fetch;
   tasks?: Fetch;
+  cluster?: Fetch;
 }) {
   const api = createApiClient(async (request) => {
     switch (new URL(request.url).pathname) {
@@ -85,6 +109,10 @@ export function renderApp({
       case "/api/tasks":
         if (tasks) return tasks(request);
         if (request.method === "GET") return Response.json(emptyList);
+        break;
+      case "/api/cluster":
+        if (cluster) return cluster(request);
+        return Response.json(freeCluster(["node-a", 4], ["node-b", 2]));
     }
     return Response.json(
       { code: "NOT_FOUND", message: "Not Found" },

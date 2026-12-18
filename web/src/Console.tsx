@@ -1,19 +1,23 @@
-import { Card, Empty } from "antd";
+import { Card } from "antd";
 import { type ReactNode, useId } from "react";
 import { SubmitTaskForm } from "./features/tasks/SubmitTaskForm";
 import { TaskTable } from "./features/tasks/TaskTable";
 import type { ApiClient } from "./api/client";
+import { NodeOccupancy } from "./features/cluster/NodeOccupancy";
+import { useCluster } from "./features/cluster/useCluster";
 import { SystemSettings } from "./features/system/SystemSettings";
 import { SystemStatus } from "./features/system/SystemStatus";
 import { useTasks } from "./features/tasks/useTasks";
 
 export function Console({ api }: { api: ApiClient }) {
   const { tasks, refreshTasks } = useTasks(api);
+  const { cluster, refreshCluster } = useCluster(api);
   const counts = tasks.data?.statusCounts;
+  const resources = cluster.data;
   const overview = [
-    ["总容量", null],
-    ["全局空闲", null],
-    ["单节点最多空闲", null],
+    ["总容量", resources?.totalCapacity, cluster.isRefetchError],
+    ["全局空闲", resources?.totalFree, cluster.isRefetchError],
+    ["单节点最多空闲", resources?.maxNodeFree, cluster.isRefetchError],
     ["运行", counts?.RUNNING, tasks.isRefetchError],
     ["排队", counts?.QUEUED, tasks.isRefetchError],
   ] as const;
@@ -43,10 +47,16 @@ export function Console({ api }: { api: ApiClient }) {
           </dl>
         </section>
         <Panel title="节点占用">
-          <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={false} />
+          <NodeOccupancy query={cluster} />
         </Panel>
         <Panel title="提交任务">
-          <SubmitTaskForm api={api} refresh={refreshTasks} />
+          <SubmitTaskForm
+            api={api}
+            refresh={() => {
+              void refreshTasks();
+              void refreshCluster();
+            }}
+          />
         </Panel>
         <Panel title="任务">
           <TaskTable query={tasks} />
