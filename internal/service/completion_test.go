@@ -2,7 +2,10 @@ package service_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -22,6 +25,15 @@ func requireTotalFree(t *testing.T, nodes []domain.NodeOccupancy, want int) {
 	if total != want {
 		t.Errorf("free slots = %d, want %d", total, want)
 	}
+}
+
+func completeTask(t *testing.T, svc *service.Service, task domain.Task) domain.Task {
+	t.Helper()
+	result, err := svc.Complete(t.Context(), task.ID)
+	if err != nil || !result.Changed || result.Task.Status != domain.Completed {
+		t.Fatalf("complete %s = %+v, %v, want changed to COMPLETED", task.Name, result, err)
+	}
+	return result.Task
 }
 
 func TestCompleteReleasesSlotsAndAdmitsWaitingTask(t *testing.T) {
@@ -111,6 +123,136 @@ func TestCompleteAdmitsMultipleTasksAtTheSameTime(t *testing.T) {
 		}
 	}
 	requireSubmittedAt(t, submit(t, svc, "F", 2), at.Add(time.Second))
+}
+
+func fillNodesWithTwoGPUTasks(t *testing.T, svc *service.Service) (domain.Task, domain.Task, domain.Task) {
+	t.Helper()
+	t1 := submit(t, svc, "T1", 2)
+	t2 := submit(t, svc, "T2", 2)
+	t3 := submit(t, svc, "T3", 2)
+	requirePlacement(t, t1, "node-b", 0, 1)
+	requirePlacement(t, t2, "node-a", 0, 1)
+	requirePlacement(t, t3, "node-a", 2, 3)
+	return t1, t2, t3
+}
+
+func TestCompleteUpdatesQueueReasonAfterEachRelease(t *testing.T) {
+	svc := startTasks(t, "", servicetest.WithTaskIDs())
+	t1, t2, t3 := fillNodesWithTwoGPUTasks(t, svc)
+	x := submit(t, svc, "X", 4)
+	requireQueued(t, x, domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 0})
+
+	completeTask(t, svc, t1)
+	insufficient := domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 2}
+	requireQueued(t, getTask(t, svc, x.ID), insufficient)
+	requireQueued(t, listTasks(t, svc)[3], insufficient)
+
+	completeTask(t, svc, t2)
+	fragmented := domain.QueueReason{Kind: domain.Fragmented, TotalFree: 4, MaxNodeFree: 2}
+	requireQueued(t, getTask(t, svc, x.ID), fragmented)
+	requireQueued(t, listTasks(t, svc)[3], fragmented)
+
+	completeTask(t, svc, t3)
+	requirePlacement(t, getTask(t, svc, x.ID), "node-a", 0, 1, 2, 3)
+	want := []domain.TaskEvent{
+		{Kind: domain.Submitted, OccurredAt: fixedTime, Details: domain.EventDetails{Name: "X", RequestedGPUs: 4}},
+		{Kind: domain.Admitted, OccurredAt: fixedTime, Details: domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0, 1, 2, 3}}},
+	}
+	if got := events(t, svc, x.ID); !reflect.DeepEqual(got, want) {
+		t.Errorf("X events = %+v, want %+v", got, want)
+	}
+}
+
+func TestCompleteLeavesFragmentedCapacityForNewSubmission(t *testing.T) {
+	svc := startTasks(t, "", servicetest.WithTaskIDs())
+	t1, t2, _ := fillNodesWithTwoGPUTasks(t, svc)
+	completeTask(t, svc, t1)
+	completeTask(t, svc, t2)
+
+	x := submit(t, svc, "X", 4)
+	want := domain.QueueReason{Kind: domain.Fragmented, TotalFree: 4, MaxNodeFree: 2}
+	requireQueued(t, x, want)
+	requireQueued(t, getTask(t, svc, x.ID), want)
+	requireQueued(t, listTasks(t, svc)[3], want)
+}
+
+func TestCompleteRollsBackWhenAdmissionEventFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "platform.db")
+	svc := startPlatform(t, path, nil, servicetest.WithTaskIDs()).svc
+	a := submit(t, svc, "A", 4)
+	b := submit(t, svc, "B", 2)
+	c := submit(t, svc, "C", 1)
+	requirePlacement(t, a, "node-a", 0, 1, 2, 3)
+	requirePlacement(t, b, "node-b", 0, 1)
+	requireQueued(t, c, domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 0})
+	before := snapshot(t, svc)
+
+	// ABORT fails only the INSERT, leaving the service responsible for rollback.
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const failure = "injected C admission failure"
+	trigger := fmt.Sprintf(`
+		CREATE TRIGGER fail_c_admission BEFORE INSERT ON task_events
+		WHEN NEW.task_id = '%s' AND NEW.kind = '%s'
+		BEGIN
+			SELECT RAISE(ABORT, '%s');
+		END`, c.ID, domain.Admitted, failure)
+	if _, err := db.ExecContext(t.Context(), trigger); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := svc.Complete(t.Context(), a.ID)
+	internal, ok := errors.AsType[*service.InternalError](err)
+	if !ok || result.Changed {
+		t.Fatalf("complete A = %+v, %v, want internal error without change", result, err)
+	}
+	if cause := errors.Unwrap(internal); cause == nil || !strings.Contains(cause.Error(), failure) {
+		t.Fatalf("completion failed for an unexpected reason: %v", cause)
+	}
+	requireUnchanged(t, svc, before)
+	requirePlacement(t, getTask(t, svc, a.ID), "node-a", 0, 1, 2, 3)
+	requireQueued(t, getTask(t, svc, c.ID), domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 0})
+	servicetest.CheckInvariants(t, svc, domain.RunnableFirst)
+
+	if _, err := db.ExecContext(t.Context(), "DROP TRIGGER fail_c_admission"); err != nil {
+		t.Fatal(err)
+	}
+	completed := completeTask(t, svc, a)
+	if completed.EndedAt == nil || *completed.EndedAt != fixedTime || completed.Placement != nil {
+		t.Errorf("A after retry = %+v, want end time %v and no placement", completed, fixedTime)
+	}
+	requirePlacement(t, getTask(t, svc, c.ID), "node-a", 0)
+	after := snapshot(t, svc)
+	requireTotalFree(t, after.nodes, 3)
+	if !reflect.DeepEqual(after.tasks[1], b) || !reflect.DeepEqual(after.history[b.ID], before.history[b.ID]) {
+		t.Errorf("B changed on retry: %+v, events %+v", after.tasks[1], after.history[b.ID])
+	}
+}
+
+func TestCompleteAdmitsInSubmissionOrderWithEqualTimestamps(t *testing.T) {
+	svc := startTasks(t, "", servicetest.WithTaskIDs(1, 2, 3, 5, 4))
+	requirePlacement(t, submit(t, svc, "A", 3), "node-a", 0, 1, 2)
+	requirePlacement(t, submit(t, svc, "B", 2), "node-b", 0, 1)
+	z := submit(t, svc, "Z", 1)
+	requirePlacement(t, z, "node-a", 3)
+
+	x := submit(t, svc, "X", 1)
+	y := submit(t, svc, "Y", 1)
+	requireSubmittedAt(t, x, fixedTime)
+	requireSubmittedAt(t, y, fixedTime)
+	if y.ID >= x.ID {
+		t.Fatalf("expected Y's ID %q to sort before X's ID %q", y.ID, x.ID)
+	}
+	full := domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 0}
+	requireQueued(t, x, full)
+	requireQueued(t, y, full)
+
+	completeTask(t, svc, z)
+	requirePlacement(t, getTask(t, svc, x.ID), "node-a", 3)
+	requireQueued(t, getTask(t, svc, y.ID), full)
 }
 
 func requireStateConflict(t *testing.T, err error, want service.StateConflictError, operationName string) {
