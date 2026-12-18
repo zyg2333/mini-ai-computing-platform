@@ -27,13 +27,18 @@ func requireTotalFree(t *testing.T, nodes []domain.NodeOccupancy, want int) {
 	}
 }
 
-func completeTask(t *testing.T, svc *service.Service, task domain.Task) domain.Task {
+func completeTask(t *testing.T, svc *service.Service, task domain.Task, at time.Time) {
 	t.Helper()
 	result, err := svc.Complete(t.Context(), task.ID)
-	if err != nil || !result.Changed || result.Task.Status != domain.Completed {
-		t.Fatalf("complete %s = %+v, %v, want changed to COMPLETED", task.Name, result, err)
+	if err != nil || !result.Changed {
+		t.Fatalf("complete %s = %+v, %v, want changed", task.Name, result, err)
 	}
-	return result.Task
+	want := task
+	want.Status, want.EndedAt, want.Placement = domain.Completed, &at, nil
+	stored := getTask(t, svc, task.ID)
+	if !reflect.DeepEqual(result.Task, want) || !reflect.DeepEqual(stored, want) {
+		t.Errorf("completed %s = %+v, stored %+v, want %+v", task.Name, result.Task, stored, want)
+	}
 }
 
 func TestCompleteReleasesSlotsAndAdmitsWaitingTask(t *testing.T) {
@@ -47,17 +52,8 @@ func TestCompleteReleasesSlotsAndAdmitsWaitingTask(t *testing.T) {
 	requireQueued(t, c, domain.QueueReason{Kind: domain.InsufficientTotal})
 	bHistory := events(t, svc, b.ID)
 
-	result, err := svc.Complete(t.Context(), a.ID)
-	if err != nil || !result.Changed {
-		t.Fatalf("complete A = %+v, %v, want changed", result, err)
-	}
-	want := a
 	endedAt := fixedTime.Add(4 * time.Second)
-	want.Status, want.EndedAt, want.Placement = domain.Completed, &endedAt, nil
-	stored := getTask(t, svc, a.ID)
-	if !reflect.DeepEqual(result.Task, want) || !reflect.DeepEqual(stored, want) {
-		t.Errorf("completed A = %+v, stored %+v, want %+v", result.Task, stored, want)
-	}
+	completeTask(t, svc, a, endedAt)
 	requirePlacement(t, getTask(t, svc, c.ID), "node-a", 0)
 	after := snapshot(t, svc)
 	if got := after.tasks[1]; !reflect.DeepEqual(got, b) || !reflect.DeepEqual(after.history[b.ID], bHistory) {
@@ -142,17 +138,17 @@ func TestCompleteUpdatesQueueReasonAfterEachRelease(t *testing.T) {
 	x := submit(t, svc, "X", 4)
 	requireQueued(t, x, domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 0})
 
-	completeTask(t, svc, t1)
+	completeTask(t, svc, t1, fixedTime)
 	insufficient := domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 2}
 	requireQueued(t, getTask(t, svc, x.ID), insufficient)
 	requireQueued(t, listTasks(t, svc)[3], insufficient)
 
-	completeTask(t, svc, t2)
+	completeTask(t, svc, t2, fixedTime)
 	fragmented := domain.QueueReason{Kind: domain.Fragmented, TotalFree: 4, MaxNodeFree: 2}
 	requireQueued(t, getTask(t, svc, x.ID), fragmented)
 	requireQueued(t, listTasks(t, svc)[3], fragmented)
 
-	completeTask(t, svc, t3)
+	completeTask(t, svc, t3, fixedTime)
 	requirePlacement(t, getTask(t, svc, x.ID), "node-a", 0, 1, 2, 3)
 	want := []domain.TaskEvent{
 		{Kind: domain.Submitted, OccurredAt: fixedTime, Details: domain.EventDetails{Name: "X", RequestedGPUs: 4}},
@@ -166,8 +162,8 @@ func TestCompleteUpdatesQueueReasonAfterEachRelease(t *testing.T) {
 func TestCompleteLeavesFragmentedCapacityForNewSubmission(t *testing.T) {
 	svc := startTasks(t, "", servicetest.WithTaskIDs())
 	t1, t2, _ := fillNodesWithTwoGPUTasks(t, svc)
-	completeTask(t, svc, t1)
-	completeTask(t, svc, t2)
+	completeTask(t, svc, t1, fixedTime)
+	completeTask(t, svc, t2, fixedTime)
 
 	x := submit(t, svc, "X", 4)
 	want := domain.QueueReason{Kind: domain.Fragmented, TotalFree: 4, MaxNodeFree: 2}
@@ -220,10 +216,7 @@ func TestCompleteRollsBackWhenAdmissionEventFails(t *testing.T) {
 	if _, err := db.ExecContext(t.Context(), "DROP TRIGGER fail_c_admission"); err != nil {
 		t.Fatal(err)
 	}
-	completed := completeTask(t, svc, a)
-	if completed.EndedAt == nil || *completed.EndedAt != fixedTime || completed.Placement != nil {
-		t.Errorf("A after retry = %+v, want end time %v and no placement", completed, fixedTime)
-	}
+	completeTask(t, svc, a, fixedTime)
 	requirePlacement(t, getTask(t, svc, c.ID), "node-a", 0)
 	after := snapshot(t, svc)
 	requireTotalFree(t, after.nodes, 3)
@@ -250,7 +243,7 @@ func TestCompleteAdmitsInSubmissionOrderWithEqualTimestamps(t *testing.T) {
 	requireQueued(t, x, full)
 	requireQueued(t, y, full)
 
-	completeTask(t, svc, z)
+	completeTask(t, svc, z, fixedTime)
 	requirePlacement(t, getTask(t, svc, x.ID), "node-a", 3)
 	requireQueued(t, getTask(t, svc, y.ID), full)
 }
