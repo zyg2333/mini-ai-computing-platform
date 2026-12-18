@@ -33,8 +33,7 @@ mini-ai-computing-platform/
 ├── .github/
 │   ├── pull_request_template.md         变更范围、关联需求或票据、验证与局限
 │   └── workflows/
-│       ├── ci.yml                      无集群基线
-│       └── kind.yml                    [选] 单独触发的集群验证
+│       └── ci.yml                      无集群基线，kind 验证只在本地按脚本运行
 ├── .scratch/                           按功能跟踪规格与工单
 │   ├── platform-bootstrap/             工程基线
 │   ├── task-lifecycle/                 功能名示例
@@ -57,7 +56,7 @@ mini-ai-computing-platform/
 │   │   └── triage-labels.md            [初] 任务分流
 │   ├── adr/                            [选] 记录首条架构决策时创建
 │   │   └── 0001-slot-ledger.md         [选] 编号示例
-│   ├── verification.md                 需求、命令、结果和缺口
+│   ├── verification.md                 需求、测试与运行命令
 │   ├── k8s-design.md                   五项设计问题与示例清单
 │   ├── ai-usage.md                     AI 协作与实际核验
 │   └── evidence/                       脱敏后的门禁和实验记录
@@ -80,7 +79,7 @@ mini-ai-computing-platform/
 │   ├── scheduler/
 │   │   ├── scheduler.go                纯调度轮与决策
 │   │   ├── placement.go                Best Fit、First Fit
-│   │   ├── queue.go                    可运行优先、严格先来、保护
+│   │   ├── queue.go                    可运行优先、严格先来，节点保护仅供基准
 │   │   ├── scheduler_test.go
 │   │   └── invariants_test.go          独立不变量检查
 │   ├── service/
@@ -116,7 +115,7 @@ mini-ai-computing-platform/
 │   │   └── testdata/                   固定种子、人工算例
 │   ├── jobmanifest/
 │   │   ├── builder.go                  任务到 Job 的离线映射
-│   │   ├── export.go                   YAML 导出
+│   │   ├── yaml.go                     YAML 序列化，派发与 REQ-008 示例共用
 │   │   ├── builder_test.go
 │   │   └── testdata/                   人工审核的清单
 │   └── k8s/                            实际连接集群时建立
@@ -170,8 +169,7 @@ mini-ai-computing-platform/
 │   │   ├── lib/                        [选] 通用格式与时间函数
 │   │   └── styles/global.css
 │   ├── e2e/
-│   │   ├── tasks.spec.ts
-│   │   └── cluster.spec.ts
+│   │   └── main-path.spec.ts           AC-01 至 AC-04 主路径
 │   └── dist/                           [产] 正式构建产物
 ├── scripts/
 │   ├── smoke.sh                        用构建产物验证同端口托管和优雅退出
@@ -217,7 +215,7 @@ Git 不跟踪空目录。`docs/adr/` 在记录首条决策时创建。测试默�
 | 新增页面或 URL | `web/src/pages`、`router.tsx` | 通用布局、正式托管的深链接、前进后退与 404 |
 | 任务表格、详情、刷新 | `web/src/features/tasks` | 同一组件由抽屉与独立页面复用。联动刷新集群资源 |
 | 通用控件与工具 | `web/src/components`、`lib` | 出现跨业务复用时提取。通用组件不导入业务特性 |
-| Job 规格变化 | `internal/jobmanifest` | 托管与独立实验清单分别核验，导出和创建共用映射 |
+| Job 规格变化 | `internal/jobmanifest` | 托管清单与独立示例分别核验，派发和 REQ-008 示例共用映射 |
 | 集群观测和状态恢复 | `internal/k8s` 读写对象，`internal/service` 判断业务结果 | 模拟客户端和真实集群分别验收 |
 | 实验与部署 | `internal/bench` 放方法，`scripts/` 放动作，`deploy/` 放配置 | 可复现的结果精选至 `docs/evidence/`，原始输出留本地 |
 
