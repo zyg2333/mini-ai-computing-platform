@@ -163,6 +163,13 @@ func requirePlacement(t *testing.T, task domain.Task, node string, numbers ...in
 	}
 }
 
+func requireSubmittedAt(t *testing.T, task domain.Task, want time.Time) {
+	t.Helper()
+	if task.SubmittedAt != want {
+		t.Errorf("%s submitted at %v, want %v", task.Name, task.SubmittedAt, want)
+	}
+}
+
 func requireAdmittedAt(t *testing.T, task domain.Task, want time.Time) {
 	t.Helper()
 	if task.AdmittedAt == nil || *task.AdmittedAt != want {
@@ -348,7 +355,8 @@ func TestRestartWithRunnableFirstAdmitsInSubmissionOrder(t *testing.T) {
 	strict.checkAndClose()
 
 	restartTime := fixedTime.Add(time.Hour)
-	restarted := startPlatform(t, path, nil, withAdvancingClock(restartTime))
+	clock := withAdvancingClock(restartTime)
+	restarted := startPlatform(t, path, nil, clock)
 	svc := restarted.svc
 	admittedE := getTask(t, svc, e.ID)
 	admittedF := getTask(t, svc, f.ID)
@@ -374,7 +382,12 @@ func TestRestartWithRunnableFirstAdmitsInSubmissionOrder(t *testing.T) {
 	restarted.checkAndClose()
 
 	// I7: repeating the round must not add admissions or events.
-	requireUnchanged(t, startPlatform(t, path, nil).svc, after)
+	again := startPlatform(t, path, nil, clock, servicetest.WithTaskIDs(5))
+	requireUnchanged(t, again.svc, after)
+
+	// Both restarts share the clock. The next submission should get its third tick.
+	g := submit(t, again.svc, "G", 1)
+	requireSubmittedAt(t, g, restartTime.Add(2*time.Second))
 }
 
 func TestSubmitAdmitsMultipleTasksBeforeExplainingQueue(t *testing.T) {
@@ -575,9 +588,7 @@ func TestSubmissionAndAdmissionHistory(t *testing.T) {
 	// Startup uses the first tick. Each submission takes the next one.
 	atA := startedAt.Add(time.Second)
 	a := submit(t, svc, "A", 4)
-	if a.SubmittedAt != atA {
-		t.Errorf("A submitted at %v, want %v", a.SubmittedAt, atA)
-	}
+	requireSubmittedAt(t, a, atA)
 	requireAdmittedAt(t, a, atA)
 	if got := getTask(t, svc, a.ID); !reflect.DeepEqual(got, a) {
 		t.Errorf("stored A = %+v, want %+v", got, a)
@@ -611,4 +622,8 @@ func TestSubmissionAndAdmissionHistory(t *testing.T) {
 			t.Errorf("events after C for %s = %+v, want %+v", id, got, want)
 		}
 	}
+
+	// C stayed queued. An extra clock read during its submission would delay D's timestamp.
+	d := submit(t, svc, "D", 2)
+	requireSubmittedAt(t, d, atC.Add(time.Second))
 }
