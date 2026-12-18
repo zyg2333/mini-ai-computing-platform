@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/scheduler"
@@ -11,6 +14,10 @@ import (
 )
 
 func (s *Service) Submit(ctx context.Context, name string, gpus int) (domain.Task, error) {
+	name = strings.TrimSpace(name)
+	if err := validateTaskName(name); err != nil {
+		return domain.Task{}, err
+	}
 	if gpus < 1 {
 		return domain.Task{}, &InvalidRequestError{Field: "requestedGPUs", Reason: "申请 GPU 数至少为 1"}
 	}
@@ -79,4 +86,27 @@ func (s *Service) Submit(ctx context.Context, name string, gpus int) (domain.Tas
 		return domain.Task{}, &InternalError{cause: err}
 	}
 	return task, nil
+}
+
+func validateTaskName(name string) error {
+	const maxRunes = 64
+	if name == "" {
+		return invalidTaskName("任务名称不能为空")
+	}
+	if utf8.RuneCountInString(name) > maxRunes {
+		return invalidTaskName(fmt.Sprintf("任务名称不能超过 %d 个字符（按 Unicode 码点计算）", maxRunes))
+	}
+	for _, r := range name {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(" -_.", r) {
+			return invalidTaskName("任务名称含有不允许的字符")
+		}
+	}
+	return nil
+}
+
+func invalidTaskName(reason string) error {
+	return &InvalidRequestError{
+		Field:  "name",
+		Reason: reason + "。可使用 Unicode 字母、十进制数字、-、_ 和 .，空白字符只允许半角空格（U+0020）",
+	}
 }
