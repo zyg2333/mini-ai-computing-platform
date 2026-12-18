@@ -99,11 +99,19 @@ func (h *handler) submitTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, invalidArgument(nil, "请求体必须是一个 JSON 对象"))
 		return
 	}
+	// Report the lexicographically first unknown key, independent of map order.
+	var unknown *string
 	for field := range fields {
-		if field != "name" && field != "requestedGpus" {
-			writeJSON(w, http.StatusBadRequest, invalidArgument(&field, "请求包含未定义的字段"))
-			return
+		if field == "name" || field == "requestedGpus" {
+			continue
 		}
+		if unknown == nil || field < *unknown {
+			unknown = &field
+		}
+	}
+	if unknown != nil {
+		writeJSON(w, http.StatusBadRequest, invalidArgument(unknown, "请求包含未定义的字段"))
+		return
 	}
 	var name *string
 	if err := json.Unmarshal(fields["name"], &name); err != nil || name == nil {

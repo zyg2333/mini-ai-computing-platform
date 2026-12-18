@@ -126,6 +126,8 @@ func TestRejectedSubmissionsIdentifyInvalidFieldsAndLeaveTasksUnchanged(t *testi
 		{`{"name":"X","requestedGpus":-1}`, "requestedGpus"},
 		{`{"name":"!","requestedGpus":1}`, "name"},
 		{`{"name":"X","requestedGpus":1,"runSeconds":60}`, "runSeconds"},
+		{`{"name":"X","requestedGpus":1,"runSeconds":1,"priority":2}`, "priority"},
+		{`{"priority":2,"runSeconds":1,"name":"X","requestedGpus":1}`, "priority"},
 		{`{"name":"X","requestedGPUs":1}`, "requestedGPUs"},
 		{`{"name":"X","requestedGpus":"4"}`, "requestedGpus"},
 		{`{"name":"X","requestedGpus":4.5}`, "requestedGpus"},
