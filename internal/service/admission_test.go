@@ -39,6 +39,12 @@ func fixedIDs(ids ...string) service.Option {
 
 func startTasks(t *testing.T, nodes string, options ...service.Option) *service.Service {
 	t.Helper()
+	svc, _ := startTasksWithStore(t, nodes, options...)
+	return svc
+}
+
+func startTasksWithStore(t *testing.T, nodes string, options ...service.Option) (*service.Service, *store.Store) {
+	t.Helper()
 	var args []string
 	if nodes != "" {
 		args = []string{"--nodes=" + nodes}
@@ -61,7 +67,7 @@ func startTasks(t *testing.T, nodes string, options ...service.Option) *service.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { checkInvariants(t, svc) })
-	return svc
+	return svc, db
 }
 
 func submit(t *testing.T, svc *service.Service, name string, gpus int) domain.Task {
@@ -208,6 +214,38 @@ func TestRunnableFirst(t *testing.T) {
 	if got := events(t, svc, d.ID); len(got) != 1 || got[0].Kind != domain.Submitted {
 		t.Errorf("D history = %+v, want only submission", got)
 	}
+}
+
+func TestSubmitAdmitsMultipleTasksBeforeExplainingQueue(t *testing.T) {
+	svc, db := startTasksWithStore(t, "", sequentialIDs())
+	submit(t, svc, "P", 3)
+	submit(t, svc, "R", 3)
+
+	// Seed the backlog that strict FIFO would leave behind R. Normal
+	// runnable-first submissions would admit E and F in separate rounds.
+	const e = "00000000-0000-4000-8000-000000000005"
+	const f = "00000000-0000-4000-8000-000000000004"
+	ctx := t.Context()
+	if err := db.Write(ctx, func(tx *store.Tx) error {
+		for _, task := range []domain.Task{
+			{ID: e, Name: "E", RequestedGPUs: 1, Status: domain.Queued, SubmittedAt: fixedTime},
+			{ID: f, Name: "F", RequestedGPUs: 1, Status: domain.Queued, SubmittedAt: fixedTime},
+		} {
+			if err := tx.InsertTask(ctx, task); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	g := submit(t, svc, "G", 3)
+	requirePlacement(t, getTask(t, svc, e), "node-a", 3)
+	requirePlacement(t, getTask(t, svc, f), "node-b", 0)
+	// The submission result must reflect the round's final free count.
+	// A subsequent lookup alone would recompute it from the committed slots.
+	requireQueued(t, g, domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 1})
 }
 
 type platformState struct {
