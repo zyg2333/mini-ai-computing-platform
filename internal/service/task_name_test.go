@@ -24,7 +24,7 @@ func TestSubmitTaskName(t *testing.T) {
 		{"Unicode letters and decimal digits", "αé٣", "αé٣"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := startTasks(t, "", sequentialIDs())
+			svc := startTasks(t, "", servicetest.WithTaskIDs())
 			task := submit(t, svc, tc.input, 1)
 			saved := getTask(t, svc, task.ID)
 			if task.Name != tc.want || saved.Name != tc.want {
@@ -39,7 +39,7 @@ func TestSubmitTaskName(t *testing.T) {
 }
 
 func TestDuplicateTaskNames(t *testing.T) {
-	svc := startTasks(t, "", sequentialIDs())
+	svc := startTasks(t, "", servicetest.WithTaskIDs())
 	first := submit(t, svc, " train ", 4)
 	// Cleanup only checks the state after the second submission.
 	servicetest.CheckInvariants(t, svc, domain.RunnableFirst)
@@ -74,7 +74,7 @@ func TestRejectInvalidTaskName(t *testing.T) {
 		{"non-decimal number", "x²", disallowed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := startTasks(t, "", sequentialIDs())
+			svc := startTasks(t, "", servicetest.WithTaskIDs())
 			submit(t, svc, "A", 2)
 			before := snapshot(t, svc)
 			_, err := svc.Submit(t.Context(), tc.input, 1)

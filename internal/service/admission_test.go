@@ -20,25 +20,6 @@ import (
 
 var fixedTime = time.Date(2026, 12, 18, 10, 30, 25, 123456789, time.UTC)
 
-func sequentialIDs() service.Option {
-	next := 0
-	return service.WithIDGenerator(func() (string, error) {
-		next++
-		return fmt.Sprintf("00000000-0000-4000-8000-%012d", next), nil
-	})
-}
-
-func fixedIDs(ids ...string) service.Option {
-	return service.WithIDGenerator(func() (string, error) {
-		if len(ids) == 0 {
-			return "", errors.New("no more test IDs")
-		}
-		id := ids[0]
-		ids = ids[1:]
-		return id, nil
-	})
-}
-
 func startTasks(t *testing.T, nodes string, options ...service.Option) *service.Service {
 	t.Helper()
 	var args []string
@@ -95,7 +76,7 @@ func submit(t *testing.T, svc *service.Service, name string, gpus int) domain.Ta
 }
 
 func TestSubmitAndAdmit(t *testing.T) {
-	svc := startTasks(t, "", sequentialIDs())
+	svc := startTasks(t, "", servicetest.WithTaskIDs())
 	a := submit(t, svc, "A", 4)
 	want := domain.Task{
 		ID: "00000000-0000-4000-8000-000000000001", Name: "A", RequestedGPUs: 4,
@@ -139,7 +120,7 @@ func listTasks(t *testing.T, svc *service.Service) []domain.Task {
 }
 
 func TestQueueWhenFull(t *testing.T) {
-	svc := startTasks(t, "", sequentialIDs())
+	svc := startTasks(t, "", servicetest.WithTaskIDs())
 	a := submit(t, svc, "A", 4)
 	requirePlacement(t, a, "node-a", 0, 1, 2, 3)
 	b := submit(t, svc, "B", 2)
@@ -181,7 +162,7 @@ func requireQueued(t *testing.T, task domain.Task, want domain.QueueReason) {
 }
 
 func TestFragmentedCapacity(t *testing.T) {
-	svc := startTasks(t, "", sequentialIDs())
+	svc := startTasks(t, "", servicetest.WithTaskIDs())
 	requirePlacement(t, submit(t, svc, "P", 3), "node-a", 0, 1, 2)
 	r := submit(t, svc, "R", 3)
 	want := domain.QueueReason{Kind: domain.Fragmented, TotalFree: 3, MaxNodeFree: 2}
@@ -208,7 +189,7 @@ func TestBestFit(t *testing.T) {
 		{"byte order", "n2:2,n10:2", 1, "n10", []int{0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := startTasks(t, tc.nodes, sequentialIDs())
+			svc := startTasks(t, tc.nodes, servicetest.WithTaskIDs())
 			task := submit(t, svc, "A", tc.gpus)
 			requirePlacement(t, task, tc.node, tc.slots...)
 			requirePlacement(t, getTask(t, svc, task.ID), tc.node, tc.slots...)
@@ -217,15 +198,23 @@ func TestBestFit(t *testing.T) {
 }
 
 func TestFirstFit(t *testing.T) {
-	svc := startPlatform(t, "", []string{"--placement=first-fit"}, sequentialIDs()).svc
+	svc := startPlatform(t, "", []string{"--placement=first-fit"}, servicetest.WithTaskIDs()).svc
 	task := submit(t, svc, "A", 2)
 	requirePlacement(t, task, "node-a", 0, 1)
 	requirePlacement(t, getTask(t, svc, task.ID), "node-a", 0, 1)
 }
 
+func TestFirstFitSkipsSmallNodesInByteOrder(t *testing.T) {
+	args := []string{"--placement=first-fit", "--nodes=n2:2,n10:4,9:1"}
+	svc := startPlatform(t, "", args, servicetest.WithTaskIDs()).svc
+	requirePlacement(t, submit(t, svc, "A", 2), "n10", 0, 1)
+	requirePlacement(t, submit(t, svc, "B", 2), "n10", 2, 3)
+	requirePlacement(t, submit(t, svc, "C", 2), "n2", 0, 1)
+}
+
 func TestRunnableFirst(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
-	platform := startPlatform(t, path, nil, sequentialIDs())
+	platform := startPlatform(t, path, nil, servicetest.WithTaskIDs())
 	svc := platform.svc
 	requirePlacement(t, submit(t, svc, "A", 4), "node-a", 0, 1, 2, 3)
 	requirePlacement(t, submit(t, svc, "B", 1), "node-b", 0)
@@ -246,7 +235,7 @@ func TestRunnableFirst(t *testing.T) {
 }
 
 func TestStrictFIFO(t *testing.T) {
-	svc := startPlatform(t, "", []string{"--queue-policy=strict-fifo"}, sequentialIDs()).svc
+	svc := startPlatform(t, "", []string{"--queue-policy=strict-fifo"}, servicetest.WithTaskIDs()).svc
 	requirePlacement(t, submit(t, svc, "A", 4), "node-a", 0, 1, 2, 3)
 	requirePlacement(t, submit(t, svc, "B", 1), "node-b", 0)
 	insufficient := domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 1}
@@ -262,20 +251,28 @@ func TestStrictFIFO(t *testing.T) {
 	requireQueued(t, tasks[4], insufficient)
 }
 
+func TestStrictFIFOReportsFragmentationBehindHead(t *testing.T) {
+	svc := startPlatform(t, "", []string{"--queue-policy=strict-fifo"}, servicetest.WithTaskIDs()).svc
+	requirePlacement(t, submit(t, svc, "P", 3), "node-a", 0, 1, 2)
+	requireQueued(t, submit(t, svc, "R", 4), domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 3})
+	want := domain.QueueReason{Kind: domain.Fragmented, TotalFree: 3, MaxNodeFree: 2}
+	task := submit(t, svc, "S", 3)
+	requireQueued(t, task, want)
+	requireQueued(t, getTask(t, svc, task.ID), want)
+}
+
 func TestRestartWithRunnableFirstAdmitsInSubmissionOrder(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
-	strict := startPlatform(t, path, []string{"--queue-policy=strict-fifo"}, fixedIDs(
-		"00000000-0000-4000-8000-000000000001",
-		"00000000-0000-4000-8000-000000000002",
-		"00000000-0000-4000-8000-000000000004",
-		"00000000-0000-4000-8000-000000000003",
-	))
+	strict := startPlatform(t, path, []string{"--queue-policy=strict-fifo"}, servicetest.WithTaskIDs(1, 2, 4, 3))
 	p := submit(t, strict.svc, "P", 3)
 	requirePlacement(t, p, "node-a", 0, 1, 2)
 	r := submit(t, strict.svc, "R", 3)
 	requireQueued(t, r, domain.QueueReason{Kind: domain.Fragmented, TotalFree: 3, MaxNodeFree: 2})
 	e := submit(t, strict.svc, "E", 1)
 	f := submit(t, strict.svc, "F", 1)
+	if f.ID >= e.ID {
+		t.Fatalf("expected F's ID %q to sort before E's ID %q", f.ID, e.ID)
+	}
 	requireQueued(t, e, domain.QueueReason{Kind: domain.BlockedByHead})
 	requireQueued(t, f, domain.QueueReason{Kind: domain.BlockedByHead})
 	before := snapshot(t, strict.svc)
@@ -307,7 +304,7 @@ func TestRestartWithRunnableFirstAdmitsInSubmissionOrder(t *testing.T) {
 }
 
 func TestSubmitAdmitsMultipleTasksBeforeExplainingQueue(t *testing.T) {
-	platform := startPlatform(t, "", nil, sequentialIDs())
+	platform := startPlatform(t, "", nil, servicetest.WithTaskIDs())
 	svc, db := platform.svc, platform.db
 	submit(t, svc, "P", 3)
 	submit(t, svc, "R", 3)
@@ -379,7 +376,7 @@ func TestRequestedGPUs(t *testing.T) {
 		{"above configured limit", "node-a:2,node-b:2", 3, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			svc := startTasks(t, tc.nodes, sequentialIDs())
+			svc := startTasks(t, tc.nodes, servicetest.WithTaskIDs())
 			submit(t, svc, "A", 2)
 			before := snapshot(t, svc)
 			_, err := svc.Submit(t.Context(), "invalid", tc.gpus)
@@ -397,7 +394,7 @@ func TestRequestedGPUs(t *testing.T) {
 		})
 	}
 	t.Run("at limit when full", func(t *testing.T) {
-		svc := startTasks(t, "", sequentialIDs())
+		svc := startTasks(t, "", servicetest.WithTaskIDs())
 		submit(t, svc, "A", 4)
 		submit(t, svc, "B", 2)
 		task := submit(t, svc, "C", 4)
@@ -445,7 +442,7 @@ func TestIDGenerationFailure(t *testing.T) {
 
 func TestLookupRequiresExactTaskID(t *testing.T) {
 	const id = "9d58a71a-76d6-49c9-8144-74a9054e33b6"
-	svc := startTasks(t, "", fixedIDs(id))
+	svc := startTasks(t, "", service.WithIDGenerator(func() (string, error) { return id, nil }))
 	task := submit(t, svc, "A", 1)
 	if task.ID != id || !reflect.DeepEqual(getTask(t, svc, id), task) {
 		t.Fatalf("expected submitted task at %s", id)
@@ -468,12 +465,7 @@ func TestLookupRequiresExactTaskID(t *testing.T) {
 
 func TestSubmissionOrderWithEqualTimestamps(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
-	platform := startPlatform(t, path, nil, fixedIDs(
-		"00000000-0000-4000-8000-000000000001",
-		"00000000-0000-4000-8000-000000000002",
-		"00000000-0000-4000-8000-000000000004",
-		"00000000-0000-4000-8000-000000000003",
-	))
+	platform := startPlatform(t, path, nil, servicetest.WithTaskIDs(1, 2, 4, 3))
 	svc := platform.svc
 	a := submit(t, svc, "A", 4)
 	b := submit(t, svc, "B", 2)
@@ -504,7 +496,7 @@ func events(t *testing.T, svc *service.Service, id string) []domain.TaskEvent {
 }
 
 func TestSubmissionAndAdmissionHistory(t *testing.T) {
-	svc := startTasks(t, "", sequentialIDs())
+	svc := startTasks(t, "", servicetest.WithTaskIDs())
 	a := submit(t, svc, "A", 4)
 	wantA := []domain.TaskEvent{
 		{Kind: domain.Submitted, OccurredAt: fixedTime, Details: domain.EventDetails{Name: "A", RequestedGPUs: 4}},

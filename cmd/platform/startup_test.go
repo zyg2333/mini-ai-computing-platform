@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -160,13 +159,8 @@ func seedBlockedTask(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	next := 0
-	svc := service.New(db, service.WithPolicies(cfg.Policies),
-		service.WithClock(func() time.Time { return time.Unix(0, 0) }),
-		service.WithIDGenerator(func() (string, error) {
-			next++
-			return fmt.Sprintf("00000000-0000-4000-8000-%012d", next), nil
-		}))
+	svc := service.New(db, service.WithPolicies(cfg.Policies), servicetest.WithTaskIDs(),
+		service.WithClock(func() time.Time { return time.Unix(0, 0) }))
 	if err := svc.Start(t.Context(), cfg.Mode, cfg.Topology); err != nil {
 		t.Fatal(err)
 	}

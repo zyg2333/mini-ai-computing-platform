@@ -34,12 +34,20 @@ func Parse(args []string) (Config, error) {
 	flags.StringVar(&cfg.WebDir, "web-dir", "", "static web directory containing index.html (empty for API only)")
 	logLevel := flags.String("log-level", "info", "minimum runtime log level (debug, info, warn, error)")
 	nodes := flags.String("nodes", "node-a:4,node-b:2", "comma-separated node names and GPU capacities (name:capacity)")
-	modes := []string{string(domain.ModeSim), string(domain.ModeK8s)}
-	mode := flags.String("mode", string(domain.ModeSim), "execution mode ("+strings.Join(modes, ", ")+")")
-	queues := []string{string(domain.RunnableFirst), string(domain.StrictFIFO)}
-	queue := flags.String("queue-policy", string(domain.RunnableFirst), "queue policy ("+strings.Join(queues, ", ")+")")
-	placements := []string{string(domain.BestFit), string(domain.FirstFit)}
-	placement := flags.String("placement", string(domain.BestFit), "placement policy ("+strings.Join(placements, ", ")+")")
+	var mode, queue, placement string
+	choices := []struct {
+		name, description string
+		value             *string
+		allowed           []string // The first value is the default.
+	}{
+		{"mode", "execution mode", &mode, []string{string(domain.ModeSim), string(domain.ModeK8s)}},
+		{"queue-policy", "queue policy", &queue, []string{string(domain.RunnableFirst), string(domain.StrictFIFO)}},
+		{"placement", "placement policy", &placement, []string{string(domain.BestFit), string(domain.FirstFit)}},
+	}
+	for _, choice := range choices {
+		usage := choice.description + " (" + strings.Join(choice.allowed, ", ") + ")"
+		flags.StringVar(choice.value, choice.name, choice.allowed[0], usage)
+	}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			flags.SetOutput(os.Stderr)
@@ -61,19 +69,15 @@ func Parse(args []string) (Config, error) {
 		return Config{}, err
 	}
 	cfg.Topology = topology
-	if !slices.Contains(modes, *mode) {
-		return Config{}, fmt.Errorf("--mode=%q 无效，请选择 %s", *mode, strings.Join(modes, " 或 "))
+	for _, choice := range choices {
+		if !slices.Contains(choice.allowed, *choice.value) {
+			return Config{}, fmt.Errorf("--%s=%q 无效，请选择 %s", choice.name, *choice.value, strings.Join(choice.allowed, " 或 "))
+		}
 	}
-	cfg.Mode = domain.ExecutionMode(*mode)
-	if !slices.Contains(queues, *queue) {
-		return Config{}, fmt.Errorf("--queue-policy=%q 无效，请选择 %s", *queue, strings.Join(queues, " 或 "))
-	}
-	if !slices.Contains(placements, *placement) {
-		return Config{}, fmt.Errorf("--placement=%q 无效，请选择 %s", *placement, strings.Join(placements, " 或 "))
-	}
+	cfg.Mode = domain.ExecutionMode(mode)
 	cfg.Policies = domain.SchedulingPolicies{
-		Queue:     domain.QueuePolicy(*queue),
-		Placement: domain.PlacementPolicy(*placement),
+		Queue:     domain.QueuePolicy(queue),
+		Placement: domain.PlacementPolicy(placement),
 	}
 	return cfg, nil
 }
