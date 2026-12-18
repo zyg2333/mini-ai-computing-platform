@@ -4,24 +4,31 @@
 
 **Blocked by:** 02: 提交任务与任务表格（AC-01 至 AC-03 的提交与列表部分）
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 规格：`.scratch/task-lifecycle-console/spec.md`（节点占用、布局中的概览与节点占用、显示规则中的节点与容量、刷新与轮询的刷新范围表、联动中的变化高亮；验收例 11 的节点占用部分、12 的 H 部分、3 与 4 中拒绝提交后节点占用不变、13 的变化高亮）
 
-- [ ] 契约：`GET /api/cluster` 返回 `totalCapacity`、`totalFree`、`maxNodeFree`，以及按节点名字节序排列的 `nodes[{name, capacity, free, slots}]`；`slots` 按编号升序，每项为 `{index, taskId, taskName}`，空闲槽位的 `taskId` 和 `taskName` 为 `null`。全部内容在一个读事务中读出。重新生成前端类型
-- [ ] 服务层的**节点占用**补上槽位所属任务的名称和汇总值，不新增迁移
-- [ ] 页面：
+- [x] 契约：`GET /api/cluster` 返回 `totalCapacity`、`totalFree`、`maxNodeFree`，以及按节点名字节序排列的 `nodes[{name, capacity, free, slots}]`；`slots` 按编号升序，每项为 `{index, taskId, taskName}`，空闲槽位的 `taskId` 和 `taskName` 为 `null`。全部内容在一个读事务中读出。重新生成前端类型
+- [x] 服务层的**节点占用**补上槽位所属任务的名称和汇总值，不新增迁移
+- [x] 页面：
   - 每个节点一张卡片，标题为“名称 · 容量 · 空闲”，下面是槽位网格。已占用的槽位显示“任务名称 · ID 前 8 位”，空闲槽位显示为空
   - 概览中的总容量、全局空闲、单节点最多空闲来自本接口
   - 节点和容量全部来自接口，不在前端写死默认拓扑
-- [ ] 变化高亮：比较节点占用连续两次成功获取的结果，归属发生变化的槽位加描边高亮，3 秒后消失；首次加载不高亮
-- [ ] 提交成功或结果未知之后，重新获取的范围加入节点占用；`INVALID_ARGUMENT` 和 `GPU_REQUEST_EXCEEDS_LIMIT` 之后仍不发出查询
-- [ ] HTTP 测试（真实服务和临时 SQLite，响应按契约校验）：
+- [x] 变化高亮：比较节点占用连续两次成功获取的结果，归属发生变化的槽位加描边高亮，3 秒后消失；首次加载不高亮
+- [x] 提交成功或结果未知之后，重新获取的范围加入节点占用；`INVALID_ARGUMENT` 和 `GPU_REQUEST_EXCEEDS_LIMIT` 之后仍不发出查询
+- [x] HTTP 测试（真实服务和临时 SQLite，响应按契约校验）：
   - 前置为 A（4 个）、B（2 个）都在运行：node-a 的每个槽位的 `taskName` 为 A 的名称，`totalCapacity=6`，`totalFree=0`，`maxNodeFree=0`，节点按名称排列
   - 验收例 1 中各步之后的 `totalFree` 依次为 2、0、0
   - 验收例 3、4 中被拒绝的提交（申请 0 个、契约边界各例、申请 5 个）前后，`/api/cluster` 的响应完全相同（02 中这些用例只核对了任务列表）
   - 验收例 12 的 H 部分：以 `node-a:2,node-b:2` 组装，`/api/cluster` 的容量与配置一致，申请 3 个返回 `GPU_REQUEST_EXCEEDS_LIMIT`，`limit` 为 2
-- [ ] 组件测试（注入模拟的 fetch，用假定时器）：
+- [x] 组件测试（注入模拟的 fetch，用假定时器）：
   - 两次节点占用响应中某个槽位的归属不同：该槽位加上高亮，3 秒后移除；首次加载不高亮
   - 槽位显示任务名称和短 ID；空闲槽位为空
   - 给定非默认拓扑的响应，页面显示的节点数和容量与响应一致
+
+## Comments
+
+- 运行 `go test -race ./internal/httpapi` 验证节点占用接口、拒绝提交后状态不变和非默认拓扑。运行 `npm --prefix web test -- src/Cluster.test.tsx src/Tasks.test.tsx` 验证槽位网格、变化高亮和刷新范围。
+- 在空库和默认拓扑下依次提交 A（4 个）、B（2 个）、C（1 个）。node-a 的 4 个槽位显示 A，node-b 的 2 个槽位显示 B，概览显示总容量 6、全局空闲 0、单节点最多空闲 0。每次提交后，刚拿到槽位的格子描边约 3 秒。再以 `--nodes=node-a:2,node-b:2` 和新数据库启动，页面应显示两张容量为 2 的卡片。
+- 验收例 12 的浏览器手工检查尚未进行：实现时没有可用的浏览器。检查结果按规格记入验证文档。
+- 节点占用首次加载失败和刷新失败的显示已经随本票实现，与任务列表共用 `web/src/components/QueryNotice.tsx`。07 只需补上轮询，以及轮询成功后恢复正常显示的测试。
