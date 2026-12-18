@@ -30,7 +30,9 @@ function occupy(
 
 function nodeCard(name: string) {
   const panel = within(screen.getByRole("region", { name: "节点占用" }));
-  return panel.getByRole("article", { name: new RegExp(`^${name} `) });
+  return panel.getByRole("article", {
+    name: (heading) => heading.startsWith(`${name} · `),
+  });
 }
 
 function slotTexts(node: HTMLElement) {
@@ -80,21 +82,25 @@ function outlined(slot: HTMLElement) {
   return parseFloat(width) > 0 && style !== "none" && color !== "transparent";
 }
 
-test("提交后节点占用中归属变化的槽位描边 3 秒，首次加载不描边", async () => {
+test("换主、占用和归还的槽位都描边 3 秒，首次加载不描边", async () => {
   vi.useFakeTimers({
     toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
   });
   const task = { id: trainId, name: "train-v1" };
+  const free = freeCluster(["node-a", 4], ["node-b", 2]);
+  const old = { id: "a0123456-8910-4000-8000-000000000003", name: "old" };
+  const evaluation = {
+    id: "b0123456-8910-4000-8000-000000000002",
+    name: "eval",
+  };
   const initial = occupy(
-    freeCluster(["node-a", 4], ["node-b", 2]),
+    occupy(free, "node-a", [0], old),
     "node-b",
     [0],
-    {
-      id: "b0123456-8910-4000-8000-000000000002",
-      name: "eval",
-    },
+    evaluation,
   );
-  const after = occupy(initial, "node-a", [0, 1], task);
+  // node-a 槽位 0 换主、槽位 1 被占用、node-b 槽位 0 被归还，其余不变。
+  const after = occupy(free, "node-a", [0, 1], task);
   let submitted = false;
   const clusterRequests: string[] = [];
   renderApp({
@@ -130,6 +136,7 @@ test("提交后节点占用中归属变化的槽位描边 3 秒，首次加载�
         .map((slot, index) => (outlined(slot) ? `${name}/${index}` : null))
         .filter(Boolean),
     );
+  expect(slotTexts(nodeCard("node-a"))[0]).toBe("old · a0123456");
   expect(slotTexts(nodeCard("node-b"))[0]).toBe("eval · b0123456");
   expect(highlighted()).toEqual([]);
 
@@ -151,9 +158,11 @@ test("提交后节点占用中归属变化的槽位描边 3 秒，首次加载�
     "",
     "",
   ]);
-  expect(highlighted()).toEqual(["node-a/0", "node-a/1"]);
+  expect(slotTexts(nodeCard("node-b"))).toEqual(["", ""]);
+  const changed = ["node-a/0", "node-a/1", "node-b/0"];
+  expect(highlighted()).toEqual(changed);
   await act(() => vi.advanceTimersByTimeAsync(2900));
-  expect(highlighted()).toEqual(["node-a/0", "node-a/1"]);
+  expect(highlighted()).toEqual(changed);
   await act(() => vi.advanceTimersByTimeAsync(100));
   expect(highlighted()).toEqual([]);
 });

@@ -156,16 +156,22 @@ body {
   opacity: 0.65;
 }
 
-/* 卡片按容量分配宽度，各节点的槽位等宽；放不下时换行。 */
+/* 槽位等宽，节点卡片的宽度随容量变化；放不下时卡片和槽位依次换行。 */
 .nodes {
   display: flex;
   flex-wrap: wrap;
-  gap: 1rem;
+  align-items: flex-start;
+  gap: 0.75rem;
 }
 
 .node {
-  flex: var(--capacity) 1 calc(var(--capacity) * 8.5rem);
+  --slot-width: 10rem;
+  box-sizing: border-box;
   min-width: 0;
+  max-width: 100%;
+  padding: 0.75rem;
+  background: var(--page);
+  border-radius: 8px;
 }
 
 .console .node h3 {
@@ -185,19 +191,22 @@ body {
   margin: 0;
   padding: 0;
   list-style: none;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
 }
 
 .slot {
+  flex: 0 1 var(--slot-width);
+  min-width: 0;
   box-sizing: border-box;
   height: 2.75rem;
   padding: 0 0.625rem;
   display: flex;
   align-items: center;
   font-size: 0.8125rem;
-  border: 1px dashed var(--line);
+  background: white;
+  border: 1px dashed #c9ccdb;
   border-radius: 6px;
   outline: 2px solid transparent;
   outline-offset: 2px;
@@ -225,8 +234,15 @@ body {
   opacity: 0.75;
 }
 
+/* 用正文色描边，与任意任务底色都能区分。 */
 .slot.slot-changed {
-  outline: 2px solid #5046cc;
+  outline: 2px solid var(--ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slot {
+    transition: none;
+  }
 }
 
 .submit-task {
@@ -262,6 +278,10 @@ body {
 
   .top-bar {
     position: static;
+  }
+
+  .node {
+    --slot-width: 8rem;
   }
 
   .top-bar-inner,

@@ -5,7 +5,7 @@ import type { components } from "../../api/schema";
 import { QueryNotice } from "../../components/QueryNotice";
 
 type Cluster = components["schemas"]["Cluster"];
-type Node = components["schemas"]["Node"];
+type ClusterNode = components["schemas"]["Node"];
 type Slot = components["schemas"]["Slot"];
 
 export function NodeOccupancy({ query }: { query: UseQueryResult<Cluster> }) {
@@ -24,12 +24,10 @@ export function NodeOccupancy({ query }: { query: UseQueryResult<Cluster> }) {
   );
 }
 
-function NodeCard({ node }: { node: Node }) {
+function NodeCard({ node }: { node: ClusterNode }) {
   const id = useId();
-  // 卡片宽度按容量分配，各节点的槽位大小一致。
-  const style = { "--capacity": node.capacity } as CSSProperties;
   return (
-    <article className="node" aria-labelledby={id} style={style}>
+    <article className="node" aria-labelledby={id}>
       <h3 id={id}>
         <strong>{node.name}</strong>
         {` · 容量 ${node.capacity} · 空闲 ${node.free}`}
@@ -45,8 +43,9 @@ function NodeCard({ node }: { node: Node }) {
 
 const highlightMs = 3000;
 
-// 同一任务的槽位用同一种颜色，相邻任务一眼可分。
-const taskHues = [250, 160, 30, 200, 330, 100, 280, 10];
+// 槽位底色由任务 ID 决定，刷新后不变，只辅助区分，归属以文字为准。
+// 避开红色和绿色，以免误读为错误或成功。
+const taskHues = [250, 190, 40, 295, 75, 330];
 
 function SlotCell({ slot }: { slot: Slot }) {
   // 槽位首次渲染时的归属来自首次加载，不算变化。
@@ -66,7 +65,13 @@ function SlotCell({ slot }: { slot: Slot }) {
   const classes = ["slot"];
   if (changes > settled) classes.push("slot-changed");
   if (!slot.taskId) {
-    return <li className={classes.join(" ")} title={`槽位 ${slot.index}`} />;
+    return (
+      <li
+        className={classes.join(" ")}
+        title={`槽位 ${slot.index}`}
+        aria-label={`槽位 ${slot.index}：空闲`}
+      />
+    );
   }
   classes.push("slot-taken");
   const shortId = slot.taskId.slice(0, 8);
@@ -76,6 +81,7 @@ function SlotCell({ slot }: { slot: Slot }) {
       className={classes.join(" ")}
       style={{ "--task-hue": hue } as CSSProperties}
       title={`槽位 ${slot.index} · ${slot.taskName} · ${shortId}`}
+      aria-label={`槽位 ${slot.index}：${slot.taskName} · ${shortId}`}
     >
       <span className="slot-task">{slot.taskName}</span>
       <span className="slot-id"> · {shortId}</span>
