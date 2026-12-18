@@ -21,8 +21,8 @@ var states = map[TaskStatus]struct {
 	terminal bool
 }{
 	"":        {next: []TaskStatus{Queued, Running}},
-	Queued:    {next: []TaskStatus{Running}},
-	Running:   {next: []TaskStatus{Completed}},
+	Queued:    {next: []TaskStatus{Running, Canceled}},
+	Running:   {next: []TaskStatus{Completed, Canceled}},
 	Completed: {terminal: true},
 	Canceled:  {terminal: true},
 }

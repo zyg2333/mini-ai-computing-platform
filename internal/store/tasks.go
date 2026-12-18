@@ -99,18 +99,31 @@ func (t *Tx) Admit(ctx context.Context, id string, placement domain.Placement, a
 	return t.appendEvent(ctx, id, domain.Admitted, at, placementDetails(placement))
 }
 
-func (t *Tx) Complete(ctx context.Context, id string, requestedGPUs int, at time.Time) error {
+func (t *Tx) EndTask(ctx context.Context, current domain.Task, target domain.TaskStatus, at time.Time) error {
+	var kind domain.EventKind
+	switch target {
+	case domain.Completed:
+		kind = domain.TaskCompleted
+	case domain.Canceled:
+		kind = domain.TaskCanceled
+	default:
+		return fmt.Errorf("unknown terminal status %q", target)
+	}
 	result, err := t.tx.ExecContext(ctx, `
 		UPDATE tasks SET status = ?, ended_at = ? WHERE id = ? AND status = ?`,
-		domain.Completed, at.Format(time.RFC3339Nano), id, domain.Running)
+		target, at.Format(time.RFC3339Nano), current.ID, current.Status)
 	if err := requireOneRow(result, err); err != nil {
-		return fmt.Errorf("complete task %s: %w", id, err)
+		return fmt.Errorf("end task %s: %w", current.ID, err)
 	}
-	released, err := t.releaseSlots(ctx, id, requestedGPUs)
-	if err != nil {
-		return fmt.Errorf("release slots for task %s: %w", id, err)
+	var details domain.EventDetails
+	if current.Status == domain.Running {
+		released, err := t.releaseSlots(ctx, current.ID, current.RequestedGPUs)
+		if err != nil {
+			return fmt.Errorf("release slots for task %s: %w", current.ID, err)
+		}
+		details = placementDetails(released)
 	}
-	return t.appendEvent(ctx, id, domain.TaskCompleted, at, placementDetails(released))
+	return t.appendEvent(ctx, current.ID, kind, at, details)
 }
 
 func placementDetails(p domain.Placement) domain.EventDetails {

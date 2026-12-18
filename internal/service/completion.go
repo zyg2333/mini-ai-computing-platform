@@ -13,6 +13,14 @@ type TaskChange struct {
 }
 
 func (s *Service) Complete(ctx context.Context, id string) (TaskChange, error) {
+	return s.endTask(ctx, id, domain.Completed, OperationComplete)
+}
+
+func (s *Service) Cancel(ctx context.Context, id string) (TaskChange, error) {
+	return s.endTask(ctx, id, domain.Canceled, OperationCancel)
+}
+
+func (s *Service) endTask(ctx context.Context, id string, target domain.TaskStatus, operation TaskOperation) (TaskChange, error) {
 	if !canonicalID(id) {
 		return TaskChange{}, &TaskNotFoundError{ID: id}
 	}
@@ -29,17 +37,18 @@ func (s *Service) Complete(ctx context.Context, id string) (TaskChange, error) {
 			rejection = &TaskNotFoundError{ID: id}
 			return rejection
 		}
-		result.Task = tasks[0]
-		result.Changed, err = result.Task.EndAs(domain.Completed)
+		current := tasks[0]
+		result.Task = current
+		result.Changed, err = result.Task.EndAs(target)
 		if err != nil {
-			rejection = &StateConflictError{ID: id, Status: result.Task.Status, Operation: OperationComplete}
+			rejection = &StateConflictError{ID: id, Status: current.Status, Operation: operation}
 			return rejection
 		}
 		if !result.Changed {
 			return nil
 		}
 		at := s.now().UTC()
-		if err := tx.Complete(ctx, id, result.Task.RequestedGPUs, at); err != nil {
+		if err := tx.EndTask(ctx, current, target, at); err != nil {
 			return err
 		}
 		result.Task.EndedAt = &at

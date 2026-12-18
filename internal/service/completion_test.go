@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -122,6 +123,15 @@ func TestCompleteQueuedTaskReportsConflict(t *testing.T) {
 }
 
 func TestCompleteRequiresExactTaskID(t *testing.T) {
+	testEndRequiresExactTaskID(t, (*service.Service).Complete)
+}
+
+func TestCancelRequiresExactTaskID(t *testing.T) {
+	testEndRequiresExactTaskID(t, (*service.Service).Cancel)
+}
+
+func testEndRequiresExactTaskID(t *testing.T, end func(*service.Service, context.Context, string) (service.TaskChange, error)) {
+	t.Helper()
 	const id = "9d58a71a-76d6-49c9-8144-74a9054e33b6"
 	ids := []string{id, "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"}
 	svc := startTasks(t, "", service.WithIDGenerator(func() (string, error) {
@@ -140,9 +150,9 @@ func TestCompleteRequiresExactTaskID(t *testing.T) {
 		"00000000-0000-4000-8000-000000000004",
 		strings.ToUpper(id), strings.ReplaceAll(id, "-", ""),
 	} {
-		_, err := svc.Complete(t.Context(), key)
+		_, err := end(svc, t.Context(), key)
 		if missing, ok := errors.AsType[*service.TaskNotFoundError](err); !ok || missing.ID != key {
-			t.Errorf("complete %q returned %T: %v, want task not found", key, err, err)
+			t.Errorf("end %q returned %T: %v, want task not found", key, err, err)
 		}
 		requireUnchanged(t, svc, before)
 	}

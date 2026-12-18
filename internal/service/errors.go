@@ -34,7 +34,10 @@ func (e *TaskNotFoundError) Error() string {
 
 type TaskOperation string
 
-const OperationComplete TaskOperation = "complete"
+const (
+	OperationComplete TaskOperation = "complete"
+	OperationCancel   TaskOperation = "cancel"
+)
 
 type StateConflictError struct {
 	ID        string
@@ -44,8 +47,11 @@ type StateConflictError struct {
 
 func (e *StateConflictError) Error() string {
 	message := fmt.Sprintf("状态冲突，任务当前为 %s", e.Status)
-	if e.Operation == OperationComplete {
+	switch e.Operation {
+	case OperationComplete:
 		return message + "，无法标记为完成"
+	case OperationCancel:
+		return message + "，无法取消"
 	}
 	return message
 }
