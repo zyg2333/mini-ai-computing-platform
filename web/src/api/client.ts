@@ -1,11 +1,11 @@
 import createClient, { type ClientOptions } from "openapi-fetch";
 import type { components, paths } from "./schema";
 
-export type SubmitTaskFields = Record<
-  keyof components["schemas"]["SubmitTask"],
-  string
->;
-
+type SubmitTask = components["schemas"]["SubmitTask"];
+// 申请量以数字原文传入，避免序列化前丢失精度。
+export type TaskSubmission = Omit<SubmitTask, "requestedGpus"> & {
+  requestedGpus: string;
+};
 type ErrorBody = components["schemas"]["Error"];
 
 export class ApiError extends Error {
@@ -43,6 +43,17 @@ function querySignal(signal: AbortSignal) {
   return AbortSignal.any([signal, AbortSignal.timeout(3000)]);
 }
 
+// JS 浮点数可能把小数舍入成整数，或把 int64 舍入到越界。
+// 仅替换首个字段的占位值，其余字段始终交给 JSON.stringify 处理。
+function serializeTask(body: SubmitTask, literal: string) {
+  const { requestedGpus, ...rest } = body;
+  if (String(requestedGpus) === literal) return JSON.stringify(body);
+  const json = JSON.stringify({ requestedGpus: null, ...rest });
+  if (!/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(literal))
+    return json;
+  return json.replace('"requestedGpus":null', `"requestedGpus":${literal}`);
+}
+
 export function createApiClient(fetch?: ClientOptions["fetch"]) {
   const client = createClient<paths>({
     // Node 的 Request 需要绝对 URL，用当前页面的源解析契约中的相对路径。
@@ -55,20 +66,11 @@ export function createApiClient(fetch?: ClientOptions["fetch"]) {
         client.GET("/api/system", { signal: querySignal(signal) }),
       );
     },
-    submitTask({ name, requestedGpus }: SubmitTaskFields) {
-      const raw = requestedGpus.replace(/^(-?)0+(?=\d)/, "$1");
+    submitTask({ requestedGpus, ...fields }: TaskSubmission) {
       return readResponse(
         client.POST("/api/tasks", {
-          body: { name, requestedGpus: Number(raw) },
-          // JS 浮点数可能把小数舍入成合法整数，或把 int64 舍入到越界。
-          // 只允许 JSON 数字原样写入，其余输入仍交给服务端判错。
-          bodySerializer: (body) => {
-            if (String(body.requestedGpus) === raw) return JSON.stringify(body);
-            const number = /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(raw)
-              ? raw
-              : "null";
-            return `{"name":${JSON.stringify(body.name)},"requestedGpus":${number}}`;
-          },
+          body: { ...fields, requestedGpus: Number(requestedGpus) },
+          bodySerializer: (task) => serializeTask(task, requestedGpus),
           signal: AbortSignal.timeout(3000),
         }),
       );

@@ -369,9 +369,10 @@ test.each(["4.0000000000000001", "9223372036854775807"])(
           };
       return Response.json(error, { status: 400 });
     });
-    const { button } = fillTask("train", value);
+    const { button } = fillTask("训练  任务", "00" + value);
     fireEvent.click(button);
     await waitFor(() => expect(body).toContain(`"requestedGpus":${value}`));
+    expect(JSON.parse(body).name).toBe("训练  任务");
   },
 );
 

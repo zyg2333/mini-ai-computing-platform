@@ -4,7 +4,7 @@ import { useRef } from "react";
 import {
   ApiError,
   type ApiClient,
-  type SubmitTaskFields,
+  type TaskSubmission,
 } from "../../api/client";
 import { taskLocation } from "./display";
 
@@ -46,19 +46,22 @@ export function SubmitTaskForm({
   const task = submission.data;
   const rejection = rejectedSubmission(submission.error);
 
-  function fieldError(field: keyof SubmitTaskFields) {
+  function fieldError(field: keyof TaskSubmission) {
     if (rejection?.field === field) {
       return { validateStatus: "error" as const, help: rejection.message };
     }
   }
-  function submit(fields: SubmitTaskFields) {
+  function submit(fields: TaskSubmission) {
     if (submitting.current) return;
     submitting.current = true;
-    submission.mutate(fields);
+    submission.mutate({
+      ...fields,
+      requestedGpus: fields.requestedGpus.replace(/^(-?)0+(?=\d)/, "$1"),
+    });
   }
   return (
     <>
-      <Form<SubmitTaskFields>
+      <Form<TaskSubmission>
         name="submit-task"
         className="submit-task"
         layout="vertical"
