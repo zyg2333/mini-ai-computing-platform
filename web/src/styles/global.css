@@ -161,6 +161,11 @@ body {
     padding-inline: 1rem;
   }
 
+  /* 平台名称宽于窗口时按单词换行，避免整页横向滚动。 */
+  .brand {
+    white-space: normal;
+  }
+
   /* 窄窗口下拆成可换行的独立标签，避免被裁掉。 */
   .system-settings {
     flex-wrap: wrap;
