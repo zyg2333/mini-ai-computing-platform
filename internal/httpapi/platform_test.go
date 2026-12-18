@@ -39,7 +39,7 @@ type testPlatform struct {
 func newTestPlatform(t *testing.T, flags ...string) *testPlatform {
 	t.Helper()
 	db := openTestStore(t, store.Migrations())
-	cfg, err := config.Parse(append([]string{"--db", "unused"}, flags...))
+	cfg, err := config.Parse(flags)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,8 +50,8 @@ func newTestPlatform(t *testing.T, flags ...string) *testPlatform {
 	return &testPlatform{db: db, tasks: tasks, cfg: cfg}
 }
 
-// handler fills in the startup settings. Version defaults to dev and the logger
-// discards output.
+// handler always reports the platform's own mode and policies, replacing any
+// set in opts. Version defaults to dev and the logger discards output.
 func (p *testPlatform) handler(opts httpapi.Options) http.Handler {
 	return p.handlerOn(p.db, opts)
 }
