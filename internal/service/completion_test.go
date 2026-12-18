@@ -226,16 +226,28 @@ func TestCompleteRollsBackWhenAdmissionEventFails(t *testing.T) {
 }
 
 func TestCompleteAdmitsInSubmissionOrderWithEqualTimestamps(t *testing.T) {
-	svc := startTasks(t, "", servicetest.WithTaskIDs(1, 2, 3, 5, 4))
+	testCompleteAdmitsInSubmissionOrder(t, fixedTime)
+}
+
+func TestCompleteAdmitsInSubmissionOrderWhenClockMovesBack(t *testing.T) {
+	testCompleteAdmitsInSubmissionOrder(t, fixedTime.Add(-time.Second))
+}
+
+func testCompleteAdmitsInSubmissionOrder(t *testing.T, ySubmittedAt time.Time) {
+	t.Helper()
+	now := fixedTime
+	clock := service.WithClock(func() time.Time { return now })
+	svc := startTasks(t, "", servicetest.WithTaskIDs(1, 2, 3, 5, 4), clock)
 	requirePlacement(t, submit(t, svc, "A", 3), "node-a", 0, 1, 2)
 	requirePlacement(t, submit(t, svc, "B", 2), "node-b", 0, 1)
 	z := submit(t, svc, "Z", 1)
 	requirePlacement(t, z, "node-a", 3)
 
 	x := submit(t, svc, "X", 1)
+	now = ySubmittedAt
 	y := submit(t, svc, "Y", 1)
 	requireSubmittedAt(t, x, fixedTime)
-	requireSubmittedAt(t, y, fixedTime)
+	requireSubmittedAt(t, y, ySubmittedAt)
 	if y.ID >= x.ID {
 		t.Fatalf("expected Y's ID %q to sort before X's ID %q", y.ID, x.ID)
 	}
@@ -243,6 +255,7 @@ func TestCompleteAdmitsInSubmissionOrderWithEqualTimestamps(t *testing.T) {
 	requireQueued(t, x, full)
 	requireQueued(t, y, full)
 
+	now = fixedTime
 	completeTask(t, svc, z, fixedTime)
 	requirePlacement(t, getTask(t, svc, x.ID), "node-a", 3)
 	requireQueued(t, getTask(t, svc, y.ID), full)
