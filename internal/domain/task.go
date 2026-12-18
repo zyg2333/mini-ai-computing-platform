@@ -104,3 +104,14 @@ type EventDetails struct {
 	NodeName      string `json:"nodeName,omitempty"`
 	SlotNumbers   []int  `json:"slotNumbers,omitempty"`
 }
+
+// WaitSeconds stops at admission, or at termination if never admitted.
+func (t Task) WaitSeconds(observedAt time.Time) int64 {
+	end := observedAt
+	if t.AdmittedAt != nil {
+		end = *t.AdmittedAt
+	} else if t.EndedAt != nil {
+		end = *t.EndedAt
+	}
+	return max(0, int64(end.Sub(t.SubmittedAt)/time.Second))
+}

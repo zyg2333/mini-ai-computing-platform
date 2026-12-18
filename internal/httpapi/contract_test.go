@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -82,6 +83,8 @@ func TestHTTPContract(t *testing.T) {
 	}{
 		{"GET", "/healthz", s, 200, ""},
 		{"GET", "/api/system", s, 200, ""},
+		{"GET", "/api/tasks", s, 200, ""},
+		{"POST", "/api/tasks", s, 201, ""},
 		{"GET", "/api/missing", s, 404, "NOT_FOUND"},
 		{"GET", "/api//missing", s, 404, "NOT_FOUND"},
 		{"GET", "/api/../healthz", s, 404, "NOT_FOUND"},
@@ -92,6 +95,10 @@ func TestHTTPContract(t *testing.T) {
 		{"GET", "/api/system", closed, 500, "INTERNAL"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
+		if tc.method == "POST" && tc.path == "/api/tasks" {
+			req = httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{"name":"train","requestedGpus":1}`))
+			req.Header.Set("Content-Type", "application/json")
+		}
 		route, _, err := router.FindRoute(req)
 		if tc.status == 404 || tc.status == 405 {
 			if err == nil {
@@ -101,10 +108,21 @@ func TestHTTPContract(t *testing.T) {
 		} else if err != nil {
 			t.Fatalf("%s %s: %v", tc.method, tc.path, err)
 		} else {
+			if err := openapi3filter.ValidateRequest(t.Context(), &openapi3filter.RequestValidationInput{Request: req, Route: route}); err != nil {
+				t.Fatal(err)
+			}
 			covered[route.Method+" "+route.Path] = true
 		}
 		t.Run(fmt.Sprintf("%s %s %d", tc.method, tc.path, tc.status), func(t *testing.T) {
 			handler := platform.handlerOn(tc.db, httpapi.Options{Web: web})
+			if tc.path == "/api/missing" {
+				before := listTasks(t, handler)
+				defer func() {
+					if after := listTasks(t, handler); !reflect.DeepEqual(before, after) {
+						t.Errorf("tasks changed after unknown API path: %+v", after)
+					}
+				}()
+			}
 			res := httptest.NewRecorder()
 			handler.ServeHTTP(res, req)
 			resp := res.Result()
@@ -157,5 +175,33 @@ func validateJSONResponse(t *testing.T, route *routers.Route, req *http.Request,
 		Options:                &openapi3filter.Options{IncludeResponseStatus: true},
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSubmitContractRejectsIncompleteOrMismatchedErrors(t *testing.T) {
+	_, router := loadContract(t)
+	req := httptest.NewRequest("POST", "/api/tasks", nil)
+	route, _, err := router.FindRoute(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{400, `{"code":"INVALID_ARGUMENT","message":"invalid","details":{"reason":"invalid"}}`},
+		{400, `{"code":"INVALID_ARGUMENT","message":"invalid","details":{"field":null}}`},
+		{400, `{"code":"GPU_REQUEST_EXCEEDS_LIMIT","message":"limit","details":{}}`},
+		{400, `{"code":"GPU_REQUEST_EXCEEDS_LIMIT","message":"limit"}`},
+		{500, `{"code":"INVALID_ARGUMENT","message":"invalid"}`},
+	} {
+		schema := route.Operation.Responses.Status(tc.status).Value.Content["application/json"].Schema.Value
+		var body any
+		if err := json.Unmarshal([]byte(tc.body), &body); err != nil {
+			t.Fatal(err)
+		}
+		if err := schema.VisitJSON(body); err == nil {
+			t.Errorf("contract accepted %d %s", tc.status, tc.body)
+		}
 	}
 }

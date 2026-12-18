@@ -26,7 +26,7 @@ func (t *Tx) InsertTask(ctx context.Context, task domain.Task) error {
 }
 
 func (t *Tx) Queue(ctx context.Context) ([]domain.Task, error) {
-	return t.queryTasks(ctx, " WHERE status = ?", domain.Queued)
+	return t.queryTasks(ctx, " WHERE status = ? ORDER BY submission_seq", domain.Queued)
 }
 
 // Tasks returns tasks in submission order, optionally filtered by ID.
@@ -34,12 +34,36 @@ func (t *Tx) Tasks(ctx context.Context, id *string) ([]domain.Task, error) {
 	if id != nil {
 		return t.queryTasks(ctx, " WHERE id = ?", *id)
 	}
-	return t.queryTasks(ctx, "")
+	return t.queryTasks(ctx, " ORDER BY submission_seq")
 }
 
-func (t *Tx) queryTasks(ctx context.Context, where string, args ...any) ([]domain.Task, error) {
+func (t *Tx) LatestTasks(ctx context.Context, limit int) ([]domain.Task, error) {
+	return t.queryTasks(ctx, " ORDER BY submission_seq DESC LIMIT ?", limit)
+}
+
+func (t *Tx) TaskStatusCounts(ctx context.Context) (map[domain.TaskStatus]int, error) {
+	rows, err := t.tx.QueryContext(ctx, "SELECT status, COUNT(*) FROM tasks GROUP BY status")
+	if err != nil {
+		return nil, fmt.Errorf("count tasks by status: %w", err)
+	}
+	defer rows.Close()
+	counts := map[domain.TaskStatus]int{
+		domain.Queued: 0, domain.Running: 0, domain.Completed: 0, domain.Canceled: 0,
+	}
+	for rows.Next() {
+		var status domain.TaskStatus
+		var count int
+		if err := rows.Scan(&status, &count); err != nil {
+			return nil, err
+		}
+		counts[status] = count
+	}
+	return counts, rows.Err()
+}
+
+func (t *Tx) queryTasks(ctx context.Context, clause string, args ...any) ([]domain.Task, error) {
 	const query = "SELECT id, name, requested_gpus, status, submitted_at, admitted_at, ended_at FROM tasks"
-	rows, err := t.tx.QueryContext(ctx, query+where+" ORDER BY submission_seq", args...)
+	rows, err := t.tx.QueryContext(ctx, query+clause, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read tasks: %w", err)
 	}

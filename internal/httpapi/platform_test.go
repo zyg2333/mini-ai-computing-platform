@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/config"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/service/servicetest"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
@@ -38,12 +40,22 @@ type testPlatform struct {
 
 func newTestPlatform(t *testing.T, flags ...string) *testPlatform {
 	t.Helper()
+	return testPlatformWith(t, flags)
+}
+
+func testPlatformWith(t *testing.T, flags []string, options ...service.Option) *testPlatform {
+	t.Helper()
 	db := openTestStore(t, store.Migrations())
 	cfg, err := config.Parse(flags)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tasks := service.New(db, service.WithPolicies(cfg.Policies))
+	defaults := []service.Option{
+		service.WithPolicies(cfg.Policies),
+		service.WithClock(func() time.Time { return time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC) }),
+		servicetest.WithTaskIDs(),
+	}
+	tasks := service.New(db, append(defaults, options...)...)
 	if err := tasks.Start(t.Context(), cfg.Mode, cfg.Topology); err != nil {
 		t.Fatal(err)
 	}

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/scheduler"
@@ -42,24 +43,63 @@ func (s *Service) ListTasks(ctx context.Context) ([]domain.Task, error) {
 	return s.readTasks(ctx, nil)
 }
 
+type TaskPage struct {
+	Items        []domain.Task
+	Total        int
+	PageSize     int
+	StatusCounts map[domain.TaskStatus]int
+	ObservedAt   time.Time
+}
+
+func (s *Service) TaskPage(ctx context.Context) (TaskPage, error) {
+	page := TaskPage{PageSize: 20}
+	err := s.db.Read(ctx, func(tx *store.Tx) error {
+		page.ObservedAt = s.now().UTC()
+		var err error
+		page.StatusCounts, err = tx.TaskStatusCounts(ctx)
+		if err != nil {
+			return err
+		}
+		for _, count := range page.StatusCounts {
+			page.Total += count
+		}
+		page.Items, err = tx.LatestTasks(ctx, page.PageSize)
+		if err != nil {
+			return err
+		}
+		return s.attachOccupancy(ctx, tx, page.Items)
+	})
+	if err != nil {
+		return TaskPage{}, &InternalError{cause: err}
+	}
+	return page, nil
+}
+
 func (s *Service) readTasks(ctx context.Context, id *string) ([]domain.Task, error) {
 	var tasks []domain.Task
 	err := s.db.Read(ctx, func(tx *store.Tx) error {
 		var err error
 		tasks, err = tx.Tasks(ctx, id)
-		if err != nil || len(tasks) == 0 {
-			return err
-		}
-		nodes, err := tx.NodeOccupancy(ctx)
 		if err != nil {
 			return err
 		}
-		return attachPlacementsAndQueueReasons(tasks, nodes, s.policies.Queue)
+		return s.attachOccupancy(ctx, tx, tasks)
 	})
 	if err != nil {
 		return nil, &InternalError{cause: err}
 	}
 	return tasks, nil
+}
+
+func (s *Service) attachOccupancy(ctx context.Context, tx *store.Tx, tasks []domain.Task) error {
+	if len(tasks) == 0 {
+		return nil
+	}
+	nodes, err := tx.NodeOccupancy(ctx)
+	if err != nil {
+		return err
+	}
+	return attachPlacementsAndQueueReasons(tasks, nodes, s.policies.Queue)
 }
 
 func attachPlacementsAndQueueReasons(tasks []domain.Task, nodes []domain.NodeOccupancy, policy domain.QueuePolicy) error {

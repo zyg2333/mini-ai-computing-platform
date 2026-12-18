@@ -38,10 +38,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 按提交序号倒序列出最近 20 项任务和全部状态计数 */
+        get: operations["listTasks"];
+        put?: never;
+        /** 提交任务，返回放行位置或排队原因 */
+        post: operations["submitTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        TaskList: {
+            items: components["schemas"]["Task"][];
+            total: number;
+            page: number;
+            pageSize: number;
+            statusCounts: {
+                QUEUED: number;
+                RUNNING: number;
+                COMPLETED: number;
+                CANCELED: number;
+            };
+        };
+        SubmitTask: {
+            name: string;
+            /** Format: int64 */
+            requestedGpus: number;
+        };
+        Task: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            requestedGpus: number;
+            /** @enum {string} */
+            status: "QUEUED" | "RUNNING" | "COMPLETED" | "CANCELED";
+            /** Format: date-time */
+            submittedAt: string;
+            /** Format: date-time */
+            admittedAt: string | null;
+            /** Format: date-time */
+            endedAt: string | null;
+            placement: {
+                nodeName: string;
+                slots: number[];
+            } | null;
+            queueReason: {
+                /** @enum {string} */
+                kind: "INSUFFICIENT_TOTAL" | "FRAGMENTED" | "BLOCKED_BY_HEAD";
+                totalFree: number | null;
+                maxNodeFree: number | null;
+            } | null;
+            waitSeconds: number;
+        };
         SystemInfo: {
             version: string;
             schemaVersion: number;
@@ -64,8 +124,24 @@ export interface components {
          * @enum {string}
          */
         PlacementPolicy: "best-fit" | "first-fit";
+        InvalidArgument: components["schemas"]["Error"] & {
+            /** @enum {string} */
+            code: "INVALID_ARGUMENT";
+            details: {
+                /** @description API 字段名，请求体整体有误时为 null */
+                field: string | null;
+                reason: string;
+            };
+        };
+        GpuRequestExceedsLimit: components["schemas"]["Error"] & {
+            /** @enum {string} */
+            code: "GPU_REQUEST_EXCEEDS_LIMIT";
+            details: {
+                limit: number;
+            };
+        };
         /** @enum {string} */
-        ErrorCode: "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "INTERNAL";
+        ErrorCode: "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "INTERNAL" | "INVALID_ARGUMENT" | "GPU_REQUEST_EXCEEDS_LIMIT";
         Error: {
             code: components["schemas"]["ErrorCode"];
             /** @description 供人阅读的提示，调用方按 code 判断错误类型 */
@@ -95,6 +171,18 @@ export interface components {
             };
             content: {
                 "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description 服务器内部错误（INTERNAL） */
+        500: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"] & {
+                    /** @enum {string} */
+                    code: "INTERNAL";
+                };
             };
         };
     };
@@ -153,15 +241,62 @@ export interface operations {
                     "application/json": components["schemas"]["SystemInfo"];
                 };
             };
-            /** @description 服务器内部错误（INTERNAL） */
-            500: {
+            500: components["responses"]["500"];
+        };
+    };
+    listTasks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 任务列表 */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["TaskList"];
                 };
             };
+            500: components["responses"]["500"];
+        };
+    };
+    submitTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmitTask"];
+            };
+        };
+        responses: {
+            /** @description 已接受任务 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            /** @description 提交请求不合法或申请量超过单节点上限 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvalidArgument"] | components["schemas"]["GpuRequestExceedsLimit"];
+                };
+            };
+            500: components["responses"]["500"];
         };
     };
 }

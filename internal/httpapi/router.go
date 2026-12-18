@@ -40,6 +40,8 @@ func NewHandler(store Store, tasks *service.Service, opts Options) http.Handler 
 	}
 	api := http.NewServeMux()
 	api.HandleFunc("GET /api/system", h.getSystem)
+	api.HandleFunc("POST /api/tasks", h.submitTask)
+	api.HandleFunc("GET /api/tasks", h.listTasks)
 	return assembleHandler(api, nonAPI, opts.Logger)
 }
 
@@ -115,10 +117,17 @@ func writeError(w http.ResponseWriter, status int) {
 	default:
 		status, code = http.StatusInternalServerError, "INTERNAL"
 	}
+	writeJSON(w, status, apiError{Code: code, Message: http.StatusText(status)})
+}
+
+type apiError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Details any    `json:"details,omitempty"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	}{code, http.StatusText(status)})
+	json.NewEncoder(w).Encode(body)
 }

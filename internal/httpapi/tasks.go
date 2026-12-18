@@ -1,0 +1,142 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
+)
+
+type taskView struct {
+	ID            string            `json:"id"`
+	Name          string            `json:"name"`
+	RequestedGPUs int               `json:"requestedGpus"`
+	Status        domain.TaskStatus `json:"status"`
+	SubmittedAt   time.Time         `json:"submittedAt"`
+	AdmittedAt    *time.Time        `json:"admittedAt"`
+	EndedAt       *time.Time        `json:"endedAt"`
+	Placement     *placement        `json:"placement"`
+	QueueReason   *queueReason      `json:"queueReason"`
+	WaitSeconds   int64             `json:"waitSeconds"`
+}
+
+type placement struct {
+	NodeName string `json:"nodeName"`
+	Slots    []int  `json:"slots"`
+}
+
+type queueReason struct {
+	Kind        domain.QueueReasonKind `json:"kind"`
+	TotalFree   *int                   `json:"totalFree"`
+	MaxNodeFree *int                   `json:"maxNodeFree"`
+}
+
+func viewTask(t domain.Task, observedAt time.Time) taskView {
+	view := taskView{
+		ID: t.ID, Name: t.Name, RequestedGPUs: t.RequestedGPUs, Status: t.Status,
+		SubmittedAt: t.SubmittedAt, AdmittedAt: t.AdmittedAt, EndedAt: t.EndedAt,
+		WaitSeconds: t.WaitSeconds(observedAt),
+	}
+	if p := t.Placement; p != nil {
+		view.Placement = &placement{NodeName: p.NodeName, Slots: p.SlotNumbers}
+	}
+	if r := t.QueueReason; r != nil {
+		view.QueueReason = &queueReason{Kind: r.Kind}
+		if r.Kind == domain.InsufficientTotal || r.Kind == domain.Fragmented {
+			view.QueueReason.TotalFree = &r.TotalFree
+		}
+		if r.Kind == domain.Fragmented {
+			view.QueueReason.MaxNodeFree = &r.MaxNodeFree
+		}
+	}
+	return view
+}
+
+func invalidArgument(field *string, reason string) apiError {
+	return apiError{
+		Code: "INVALID_ARGUMENT", Message: reason,
+		Details: struct {
+			Field  *string `json:"field"`
+			Reason string  `json:"reason"`
+		}{field, reason},
+	}
+}
+
+func writeTaskError(w http.ResponseWriter, r *http.Request, err error) {
+	switch e := err.(type) {
+	case *service.InvalidRequestError:
+		field := e.Field
+		if field == "requestedGPUs" {
+			field = "requestedGpus"
+		}
+		writeJSON(w, http.StatusBadRequest, invalidArgument(&field, e.Reason))
+	case *service.LimitExceededError:
+		writeJSON(w, http.StatusBadRequest, apiError{
+			Code: "GPU_REQUEST_EXCEEDS_LIMIT", Message: "申请 GPU 数超出上限",
+			Details: struct {
+				Limit int `json:"limit"`
+			}{e.Limit},
+		})
+	case *service.InternalError:
+		recordError(r, errors.Unwrap(e))
+		writeError(w, http.StatusInternalServerError)
+	default:
+		recordError(r, err)
+		writeError(w, http.StatusInternalServerError)
+	}
+}
+
+func (h *handler) submitTask(w http.ResponseWriter, r *http.Request) {
+	// Decode exact keys: encoding/json matches struct fields case-insensitively.
+	decoder := json.NewDecoder(r.Body)
+	var fields map[string]json.RawMessage
+	if err := decoder.Decode(&fields); err != nil || fields == nil || decoder.Decode(&struct{}{}) != io.EOF {
+		writeJSON(w, http.StatusBadRequest, invalidArgument(nil, "请求体必须是一个 JSON 对象"))
+		return
+	}
+	for field := range fields {
+		if field != "name" && field != "requestedGpus" {
+			writeJSON(w, http.StatusBadRequest, invalidArgument(&field, "请求包含未定义的字段"))
+			return
+		}
+	}
+	var name *string
+	if err := json.Unmarshal(fields["name"], &name); err != nil || name == nil {
+		writeJSON(w, http.StatusBadRequest, invalidArgument(new("name"), "任务名称必填且必须是字符串"))
+		return
+	}
+	var gpus *int
+	if err := json.Unmarshal(fields["requestedGpus"], &gpus); err != nil || gpus == nil {
+		writeJSON(w, http.StatusBadRequest, invalidArgument(new("requestedGpus"), "申请 GPU 数必填且必须是整数"))
+		return
+	}
+	task, err := h.tasks.Submit(r.Context(), *name, *gpus)
+	if err != nil {
+		writeTaskError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, viewTask(task, task.SubmittedAt))
+}
+
+func (h *handler) listTasks(w http.ResponseWriter, r *http.Request) {
+	page, err := h.tasks.TaskPage(r.Context())
+	if err != nil {
+		writeTaskError(w, r, err)
+		return
+	}
+	items := make([]taskView, len(page.Items))
+	for i, task := range page.Items {
+		items[i] = viewTask(task, page.ObservedAt)
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Items        []taskView                `json:"items"`
+		Total        int                       `json:"total"`
+		Page         int                       `json:"page"`
+		PageSize     int                       `json:"pageSize"`
+		StatusCounts map[domain.TaskStatus]int `json:"statusCounts"`
+	}{items, page.Total, 1, page.PageSize, page.StatusCounts})
+}
