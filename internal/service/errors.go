@@ -1,6 +1,10 @@
 package service
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
+)
 
 type InvalidRequestError struct {
 	Field  string
@@ -25,6 +29,16 @@ type TaskNotFoundError struct {
 
 func (e *TaskNotFoundError) Error() string {
 	return "任务不存在"
+}
+
+type StateConflictError struct {
+	ID        string
+	Status    domain.TaskStatus
+	Operation string
+}
+
+func (e *StateConflictError) Error() string {
+	return fmt.Sprintf("状态冲突，任务当前为 %s，无法执行 %s 操作", e.Status, e.Operation)
 }
 
 // InternalError keeps the underlying cause available to diagnostics only.

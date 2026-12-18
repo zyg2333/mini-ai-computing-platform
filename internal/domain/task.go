@@ -22,7 +22,7 @@ var states = map[TaskStatus]struct {
 }{
 	"":        {next: []TaskStatus{Queued, Running}},
 	Queued:    {next: []TaskStatus{Running}},
-	Running:   {},
+	Running:   {next: []TaskStatus{Completed}},
 	Completed: {terminal: true},
 	Canceled:  {terminal: true},
 }
@@ -43,16 +43,21 @@ type Task struct {
 	Status        TaskStatus
 	SubmittedAt   time.Time
 	AdmittedAt    *time.Time
+	EndedAt       *time.Time
 	Placement     *Placement
 	QueueReason   *QueueReason
 }
 
-func (t *Task) TransitionTo(next TaskStatus) error {
+// TransitionTo reports a change, a no-op for the current status, or a conflict.
+func (t *Task) TransitionTo(next TaskStatus) (bool, error) {
+	if t.Status == next {
+		return false, nil
+	}
 	if !slices.Contains(states[t.Status].next, next) {
-		return fmt.Errorf("invalid task transition %q to %q", t.Status, next)
+		return false, fmt.Errorf("invalid task transition %q to %q", t.Status, next)
 	}
 	t.Status = next
-	return nil
+	return true, nil
 }
 
 type QueueReasonKind string
@@ -72,8 +77,10 @@ type QueueReason struct {
 type EventKind string
 
 const (
-	Submitted EventKind = "SUBMITTED"
-	Admitted  EventKind = "ADMITTED"
+	Submitted     EventKind = "SUBMITTED"
+	Admitted      EventKind = "ADMITTED"
+	TaskCompleted EventKind = "COMPLETED"
+	TaskCanceled  EventKind = "CANCELED"
 )
 
 type TaskEvent struct {
@@ -82,7 +89,7 @@ type TaskEvent struct {
 	Details    EventDetails
 }
 
-// EventDetails records the facts at the time of submission or admission.
+// EventDetails records the request or the slots assigned or returned at the time of the event.
 type EventDetails struct {
 	Name          string `json:"name,omitempty"`
 	RequestedGPUs int    `json:"requestedGPUs,omitempty"`

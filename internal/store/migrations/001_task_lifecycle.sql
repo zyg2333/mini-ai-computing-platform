@@ -15,7 +15,8 @@ CREATE TABLE tasks (
     requested_gpus INTEGER NOT NULL CHECK (requested_gpus > 0),
     status TEXT NOT NULL CHECK (status IN ('QUEUED', 'RUNNING', 'COMPLETED', 'CANCELED')),
     submitted_at TEXT NOT NULL,
-    admitted_at TEXT
+    admitted_at TEXT,
+    ended_at TEXT
 ) STRICT;
 
 -- Current placement is given by the slots owned by a task.
@@ -33,7 +34,7 @@ CREATE TABLE task_events (
     task_id TEXT NOT NULL REFERENCES tasks(id),
     kind TEXT NOT NULL,
     occurred_at TEXT NOT NULL,
-    -- Snapshot the submitted name and GPU request, or the admitted node and slot numbers.
+    -- Snapshot the submitted request or the node and slots assigned or returned.
     payload TEXT NOT NULL CHECK (json_valid(payload))
 ) STRICT;
 

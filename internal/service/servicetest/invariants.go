@@ -4,6 +4,7 @@ package servicetest
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -55,6 +56,11 @@ func CheckInvariants(t *testing.T, svc *service.Service, policy domain.QueuePoli
 	}
 	seenQueued := false
 	for _, task := range tasks {
+		history, err := svc.TaskEvents(ctx, task.ID)
+		if err != nil {
+			t.Fatalf("I6: events for %s: %v", task.ID, err)
+		}
+		checkTaskHistory(t, task, history)
 		if !task.Status.IsTerminal() && task.RequestedGPUs > maxCapacity {
 			t.Errorf("I5: %s requests %d, limit %d", task.Name, task.RequestedGPUs, maxCapacity)
 		}
@@ -68,7 +74,7 @@ func CheckInvariants(t *testing.T, svc *service.Service, policy domain.QueuePoli
 		p := task.Placement
 		if task.Status != domain.Running {
 			if p != nil {
-				t.Errorf("I3: %s in %s has placement %+v", task.Name, task.Status, p)
+				t.Errorf("I3/I6: %s in %s has placement %+v", task.Name, task.Status, p)
 			}
 			continue
 		}
@@ -86,5 +92,63 @@ func CheckInvariants(t *testing.T, svc *service.Service, policy domain.QueuePoli
 	}
 	if len(owners) != 0 {
 		t.Errorf("I2/I3: occupied slots missing from running tasks: %v", owners)
+	}
+}
+
+func checkTaskHistory(t *testing.T, task domain.Task, history []domain.TaskEvent) {
+	t.Helper()
+	var want []domain.EventKind
+	switch task.Status {
+	case domain.Queued:
+		want = []domain.EventKind{domain.Submitted}
+	case domain.Running:
+		want = []domain.EventKind{domain.Submitted, domain.Admitted}
+	case domain.Completed:
+		want = []domain.EventKind{domain.Submitted, domain.Admitted, domain.TaskCompleted}
+	case domain.Canceled:
+		if task.AdmittedAt == nil {
+			want = []domain.EventKind{domain.Submitted, domain.TaskCanceled}
+		} else {
+			want = []domain.EventKind{domain.Submitted, domain.Admitted, domain.TaskCanceled}
+		}
+	default:
+		t.Errorf("I6: %s has unknown status %q", task.ID, task.Status)
+		return
+	}
+	kinds := make([]domain.EventKind, len(history))
+	for i, event := range history {
+		kinds[i] = event.Kind
+	}
+	if !slices.Equal(kinds, want) {
+		t.Errorf("I6: %s in %s has events %v, want %v", task.ID, task.Status, kinds, want)
+		return
+	}
+
+	var assigned domain.EventDetails
+	if len(history) > 1 && history[1].Kind == domain.Admitted {
+		admission := history[1]
+		if task.AdmittedAt == nil || *task.AdmittedAt != admission.OccurredAt {
+			t.Errorf("I6: %s admitted at %v, event at %v", task.ID, task.AdmittedAt, admission.OccurredAt)
+		}
+		assigned = admission.Details
+		if assigned.NodeName == "" || len(assigned.SlotNumbers) != task.RequestedGPUs {
+			t.Errorf("I6: %s requested %d GPUs, admission %+v", task.ID, task.RequestedGPUs, assigned)
+		}
+	} else if task.AdmittedAt != nil {
+		t.Errorf("I6: %s has admission time %v without admission", task.ID, task.AdmittedAt)
+	}
+
+	if task.Status == domain.Queued || task.Status == domain.Running {
+		if task.EndedAt != nil {
+			t.Errorf("I6: %s in %s has end time %v", task.ID, task.Status, task.EndedAt)
+		}
+		return
+	}
+	end := history[len(history)-1]
+	if task.EndedAt == nil || *task.EndedAt != end.OccurredAt {
+		t.Errorf("I6: %s ended at %v, event at %v", task.ID, task.EndedAt, end.OccurredAt)
+	}
+	if end.Details.NodeName != assigned.NodeName || !slices.Equal(end.Details.SlotNumbers, assigned.SlotNumbers) {
+		t.Errorf("I6: %s returned %+v, assigned %+v", task.ID, end.Details, assigned)
 	}
 }

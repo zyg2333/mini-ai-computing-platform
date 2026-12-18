@@ -46,7 +46,7 @@ func (s *Service) Submit(ctx context.Context, rawName string, gpus int) (domain.
 			ID: id, Name: name, RequestedGPUs: gpus,
 			SubmittedAt: s.now().UTC(),
 		}
-		if err := task.TransitionTo(domain.Queued); err != nil {
+		if _, err := task.TransitionTo(domain.Queued); err != nil {
 			return err
 		}
 		if err := tx.InsertTask(ctx, task); err != nil {
@@ -81,7 +81,7 @@ func (s *Service) schedule(ctx context.Context, tx *store.Tx, at time.Time, subm
 	}
 	for _, admission := range result.Admissions {
 		admitted := admission.Task
-		if err := admitted.TransitionTo(domain.Running); err != nil {
+		if _, err := admitted.TransitionTo(domain.Running); err != nil {
 			return err
 		}
 		if err := tx.Admit(ctx, admitted.ID, admission.Placement, at); err != nil {

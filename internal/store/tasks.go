@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
@@ -36,7 +37,7 @@ func (t *Tx) Tasks(ctx context.Context, id *string) ([]domain.Task, error) {
 }
 
 func (t *Tx) queryTasks(ctx context.Context, where string, args ...any) ([]domain.Task, error) {
-	const query = "SELECT id, name, requested_gpus, status, submitted_at, admitted_at FROM tasks"
+	const query = "SELECT id, name, requested_gpus, status, submitted_at, admitted_at, ended_at FROM tasks"
 	rows, err := t.tx.QueryContext(ctx, query+where+" ORDER BY submission_seq", args...)
 	if err != nil {
 		return nil, fmt.Errorf("read tasks: %w", err)
@@ -46,24 +47,33 @@ func (t *Tx) queryTasks(ctx context.Context, where string, args ...any) ([]domai
 	for rows.Next() {
 		var task domain.Task
 		var submitted string
-		var admitted *string
-		if err := rows.Scan(&task.ID, &task.Name, &task.RequestedGPUs, &task.Status, &submitted, &admitted); err != nil {
+		var admitted, ended *string
+		if err := rows.Scan(&task.ID, &task.Name, &task.RequestedGPUs, &task.Status, &submitted, &admitted, &ended); err != nil {
 			return nil, err
 		}
 		task.SubmittedAt, err = time.Parse(time.RFC3339Nano, submitted)
 		if err != nil {
 			return nil, err
 		}
-		if admitted != nil {
-			at, err := time.Parse(time.RFC3339Nano, *admitted)
-			if err != nil {
-				return nil, err
-			}
-			task.AdmittedAt = &at
+		task.AdmittedAt, err = parseOptionalTime(admitted)
+		if err != nil {
+			return nil, err
+		}
+		task.EndedAt, err = parseOptionalTime(ended)
+		if err != nil {
+			return nil, err
 		}
 		tasks = append(tasks, task)
 	}
 	return tasks, rows.Err()
+}
+
+func parseOptionalTime(value *string) (*time.Time, error) {
+	if value == nil {
+		return nil, nil
+	}
+	at, err := time.Parse(time.RFC3339Nano, *value)
+	return &at, err
 }
 
 func (t *Tx) Admit(ctx context.Context, id string, placement domain.Placement, at time.Time) error {
@@ -85,6 +95,51 @@ func (t *Tx) Admit(ctx context.Context, id string, placement domain.Placement, a
 	return t.appendEvent(ctx, id, domain.Admitted, at, domain.EventDetails{
 		NodeName: placement.NodeName, SlotNumbers: placement.SlotNumbers,
 	})
+}
+
+func (t *Tx) Complete(ctx context.Context, id string, requestedGPUs int, at time.Time) error {
+	result, err := t.tx.ExecContext(ctx, `
+		UPDATE tasks SET status = ?, ended_at = ? WHERE id = ? AND status = ?`,
+		domain.Completed, at.Format(time.RFC3339Nano), id, domain.Running)
+	if err := requireOneRow(result, err); err != nil {
+		return fmt.Errorf("complete task %s: %w", id, err)
+	}
+	released, err := t.releaseSlots(ctx, id, requestedGPUs)
+	if err != nil {
+		return fmt.Errorf("release slots for task %s: %w", id, err)
+	}
+	return t.appendEvent(ctx, id, domain.TaskCompleted, at, released)
+}
+
+func (t *Tx) releaseSlots(ctx context.Context, id string, requestedGPUs int) (domain.EventDetails, error) {
+	rows, err := t.tx.QueryContext(ctx, `
+		UPDATE slots SET task_id = NULL WHERE task_id = ? RETURNING node_name, slot_number`, id)
+	if err != nil {
+		return domain.EventDetails{}, err
+	}
+	defer rows.Close()
+	var released domain.EventDetails
+	for rows.Next() {
+		var node string
+		var number int
+		if err := rows.Scan(&node, &number); err != nil {
+			return domain.EventDetails{}, err
+		}
+		if len(released.SlotNumbers) > 0 && released.NodeName != node {
+			return domain.EventDetails{}, fmt.Errorf("slots span multiple nodes")
+		}
+		released.NodeName = node
+		released.SlotNumbers = append(released.SlotNumbers, number)
+	}
+	if err := rows.Err(); err != nil {
+		return domain.EventDetails{}, err
+	}
+	if n := len(released.SlotNumbers); n != requestedGPUs {
+		return domain.EventDetails{}, fmt.Errorf("released %d slots, expected %d", n, requestedGPUs)
+	}
+	// SQLite does not guarantee the order of RETURNING rows.
+	slices.Sort(released.SlotNumbers)
+	return released, nil
 }
 
 func requireOneRow(result sql.Result, err error) error {
