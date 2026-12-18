@@ -7,7 +7,7 @@ import {
 } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
-import { emptyList, renderApp } from "./testApp";
+import { emptyList, renderApp, unresponsiveFetch } from "./testApp";
 
 type Task = components["schemas"]["Task"];
 type TaskList = components["schemas"]["TaskList"];
@@ -298,16 +298,7 @@ test.each([
 });
 
 test("提交超时后提示结果未知，并重新查询列表", async () => {
-  const inFlight: Request[] = [];
-  const requests = renderSubmission(
-    (request) =>
-      new Promise((_, reject) => {
-        inFlight.push(request);
-        request.signal.addEventListener("abort", () =>
-          reject(request.signal.reason),
-        );
-      }),
-  );
+  const requests = renderSubmission(unresponsiveFetch());
   const { form, button, nameInput, gpus } = fillTask("train", "2");
   fireEvent.click(button);
   await form.findByText(
@@ -341,3 +332,45 @@ test("初次列表请求未返回时提交成功，也要重新查询并显示�
   fireEvent.click(fillTask("train-v1", "4").button);
   await screen.findByText("train-v1 · d4e5f6a7");
 });
+
+test("第一项提交已发出但按钮尚未重绘时也不重复提交", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const requests = renderSubmission(() => new Promise(() => {}));
+  const { button } = fillTask("train-v1", "4");
+  await act(async () => {
+    fireEvent.click(button);
+  });
+  expect(requests).toEqual(["GET", "POST"]);
+  await act(async () => {
+    fireEvent.click(button);
+  });
+  expect(requests).toEqual(["GET", "POST"]);
+});
+
+test.each(["4.0000000000000001", "9223372036854775807"])(
+  "按输入的精度提交 GPU 数 %s，交给后端判断",
+  async (value) => {
+    let body = "";
+    renderSubmission(async (request) => {
+      body = await request.text();
+      const error = value.includes(".")
+        ? {
+            code: "INVALID_ARGUMENT",
+            message: "申请 GPU 数必填且必须是整数",
+            details: {
+              field: "requestedGpus",
+              reason: "申请 GPU 数必填且必须是整数",
+            },
+          }
+        : {
+            code: "GPU_REQUEST_EXCEEDS_LIMIT",
+            message: "申请 GPU 数超出上限",
+            details: { limit: 4 },
+          };
+      return Response.json(error, { status: 400 });
+    });
+    const { button } = fillTask("train", value);
+    fireEvent.click(button);
+    await waitFor(() => expect(body).toContain(`"requestedGpus":${value}`));
+  },
+);

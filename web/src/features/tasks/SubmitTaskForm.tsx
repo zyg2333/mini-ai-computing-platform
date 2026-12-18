@@ -1,9 +1,12 @@
 import { useMutation } from "@tanstack/react-query";
 import { Alert, Button, Form, Input } from "antd";
-import { ApiError, type ApiClient } from "../../api/client";
+import { useRef } from "react";
+import {
+  ApiError,
+  type ApiClient,
+  type SubmitTaskFields,
+} from "../../api/client";
 import { taskLocation } from "./display";
-
-type Fields = { name: string; requestedGpus: string };
 
 function rejectedSubmission(error: Error | null) {
   if (!(error instanceof ApiError)) return;
@@ -29,29 +32,33 @@ export function SubmitTaskForm({
   api: ApiClient;
   refresh: () => void;
 }) {
+  // 连续两次提交可能早于 isPending 触发的下一次渲染。
+  const submitting = useRef(false);
   const submission = useMutation({
     mutationFn: api.submitTask,
     retry: false,
     networkMode: "always",
     onSettled: (_, error) => {
+      submitting.current = false;
       if (!rejectedSubmission(error)) refresh();
     },
   });
   const task = submission.data;
   const rejection = rejectedSubmission(submission.error);
 
-  function fieldError(field: keyof Fields) {
+  function fieldError(field: keyof SubmitTaskFields) {
     if (rejection?.field === field) {
       return { validateStatus: "error" as const, help: rejection.message };
     }
   }
-  function submit({ name, requestedGpus }: Fields) {
-    if (submission.isPending) return;
-    submission.mutate({ name, requestedGpus: Number(requestedGpus) });
+  function submit(fields: SubmitTaskFields) {
+    if (submitting.current) return;
+    submitting.current = true;
+    submission.mutate(fields);
   }
   return (
     <>
-      <Form<Fields>
+      <Form<SubmitTaskFields>
         name="submit-task"
         className="submit-task"
         layout="vertical"

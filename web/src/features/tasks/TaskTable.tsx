@@ -12,6 +12,7 @@ const columns: TableColumnsType<Task> = [
   {
     title: "任务",
     key: "task",
+    className: "task-name",
     render: (_, task) => `${task.name} · ${task.id.slice(0, 8)}`,
   },
   { title: "GPU", dataIndex: "requestedGpus", width: 68, align: "right" },

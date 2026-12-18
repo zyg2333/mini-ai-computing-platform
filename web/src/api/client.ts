@@ -1,6 +1,11 @@
 import createClient, { type ClientOptions } from "openapi-fetch";
 import type { components, paths } from "./schema";
 
+export type SubmitTaskFields = Record<
+  keyof components["schemas"]["SubmitTask"],
+  string
+>;
+
 type ErrorBody = components["schemas"]["Error"];
 
 export class ApiError extends Error {
@@ -50,9 +55,22 @@ export function createApiClient(fetch?: ClientOptions["fetch"]) {
         client.GET("/api/system", { signal: querySignal(signal) }),
       );
     },
-    submitTask(body: components["schemas"]["SubmitTask"]) {
+    submitTask({ name, requestedGpus }: SubmitTaskFields) {
+      const raw = requestedGpus.replace(/^(-?)0+(?=\d)/, "$1");
       return readResponse(
-        client.POST("/api/tasks", { body, signal: AbortSignal.timeout(3000) }),
+        client.POST("/api/tasks", {
+          body: { name, requestedGpus: Number(raw) },
+          // JS 浮点数可能把小数舍入成合法整数，或把 int64 舍入到越界。
+          // 只允许 JSON 数字原样写入，其余输入仍交给服务端判错。
+          bodySerializer: (body) => {
+            if (String(body.requestedGpus) === raw) return JSON.stringify(body);
+            const number = /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(raw)
+              ? raw
+              : "null";
+            return `{"name":${JSON.stringify(body.name)},"requestedGpus":${number}}`;
+          },
+          signal: AbortSignal.timeout(3000),
+        }),
       );
     },
     listTasks(signal: AbortSignal) {

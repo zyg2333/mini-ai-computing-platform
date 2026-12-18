@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
-import { renderApp, systemInfo } from "./testApp";
+import { renderApp, systemInfo, unresponsiveFetch } from "./testApp";
 
 function renderSystem(system: (request: Request) => Promise<Response>) {
   renderApp({ system });
@@ -113,18 +113,7 @@ test.each([
 });
 
 test("后端迟迟没有响应时结束加载并显示连接失败", async () => {
-  // 进行中的真实 fetch 会持有 Request。Request 只通过弱引用跟随调用方的
-  // signal，模拟的 fetch 不持有它时，垃圾回收会让超时的中止丢失。
-  const inFlight: Request[] = [];
-  renderSystem((request) => {
-    inFlight.push(request);
-    return new Promise((_, reject) => {
-      request.signal.addEventListener("abort", () =>
-        reject(request.signal.reason),
-      );
-    });
-  });
-
+  renderSystem(unresponsiveFetch());
   await screen.findByText("连接失败", {}, { timeout: 4500 });
 });
 

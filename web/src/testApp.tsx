@@ -21,6 +21,13 @@ export function systemInfo(overrides: Partial<SystemInfo> = {}): SystemInfo {
 
 // jsdom 没有布局引擎，Ant Design 的表格和表单会订阅尺寸与媒体查询。
 beforeEach(() => {
+  // 表格测量滚动条时会读取 jsdom 不支持的伪元素样式。
+  const getStyle = window.getComputedStyle.bind(window);
+  vi.stubGlobal(
+    "getComputedStyle",
+    (element: Element, pseudo?: string | null) =>
+      getStyle(element, pseudo === "::-webkit-scrollbar" ? null : pseudo),
+  );
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -41,6 +48,20 @@ afterEach(() => {
 });
 
 type Fetch = (request: Request) => Promise<Response>;
+
+// 模拟真实 fetch 持有进行中的 Request。Request 只通过弱引用跟随调用方
+// 的 signal，不持有它会导致垃圾回收后收不到超时中止事件。
+export function unresponsiveFetch(): Fetch {
+  const inFlight: Request[] = [];
+  return (request) => {
+    inFlight.push(request);
+    return new Promise((_, reject) => {
+      request.signal.addEventListener("abort", () =>
+        reject(request.signal.reason),
+      );
+    });
+  };
+}
 
 export const emptyList: components["schemas"]["TaskList"] = {
   items: [],
