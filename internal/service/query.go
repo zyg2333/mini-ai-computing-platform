@@ -46,13 +46,14 @@ func (s *Service) ListTasks(ctx context.Context) ([]domain.Task, error) {
 type TaskPage struct {
 	Items        []domain.Task
 	Total        int
+	Number       int
 	PageSize     int
 	StatusCounts map[domain.TaskStatus]int
 	ObservedAt   time.Time
 }
 
 func (s *Service) TaskPage(ctx context.Context) (TaskPage, error) {
-	page := TaskPage{PageSize: 20}
+	page := TaskPage{Number: 1, PageSize: 20}
 	err := s.db.Read(ctx, func(tx *store.Tx) error {
 		page.ObservedAt = s.now().UTC()
 		var err error
@@ -67,7 +68,7 @@ func (s *Service) TaskPage(ctx context.Context) (TaskPage, error) {
 		if err != nil {
 			return err
 		}
-		return s.attachOccupancy(ctx, tx, page.Items)
+		return s.loadPlacementsAndQueueReasons(ctx, tx, page.Items)
 	})
 	if err != nil {
 		return TaskPage{}, &InternalError{cause: err}
@@ -83,7 +84,7 @@ func (s *Service) readTasks(ctx context.Context, id *string) ([]domain.Task, err
 		if err != nil {
 			return err
 		}
-		return s.attachOccupancy(ctx, tx, tasks)
+		return s.loadPlacementsAndQueueReasons(ctx, tx, tasks)
 	})
 	if err != nil {
 		return nil, &InternalError{cause: err}
@@ -91,7 +92,7 @@ func (s *Service) readTasks(ctx context.Context, id *string) ([]domain.Task, err
 	return tasks, nil
 }
 
-func (s *Service) attachOccupancy(ctx context.Context, tx *store.Tx, tasks []domain.Task) error {
+func (s *Service) loadPlacementsAndQueueReasons(ctx context.Context, tx *store.Tx, tasks []domain.Task) error {
 	if len(tasks) == 0 {
 		return nil
 	}

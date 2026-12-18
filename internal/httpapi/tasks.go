@@ -150,5 +150,5 @@ func (h *handler) listTasks(w http.ResponseWriter, r *http.Request) {
 		Page         int                       `json:"page"`
 		PageSize     int                       `json:"pageSize"`
 		StatusCounts map[domain.TaskStatus]int `json:"statusCounts"`
-	}{items, page.Total, 1, page.PageSize, page.StatusCounts})
+	}{items, page.Total, page.Number, page.PageSize, page.StatusCounts})
 }
