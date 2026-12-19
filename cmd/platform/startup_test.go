@@ -113,7 +113,7 @@ func TestRunServesConfiguredModeAndSchedulingPolicies(t *testing.T) {
 }
 
 // Observe the saved state before another startup can initialize it.
-func nodeOccupancy(t *testing.T, path string) []domain.NodeOccupancy {
+func checkInvariantsAndReadOccupancy(t *testing.T, path string) []domain.NodeOccupancy {
 	t.Helper()
 	db, err := store.Open(t.Context(), path, store.Migrations())
 	if err != nil {
@@ -131,7 +131,7 @@ func nodeOccupancy(t *testing.T, path string) []domain.NodeOccupancy {
 
 func requireUnchangedOccupancy(t *testing.T, path string, before []domain.NodeOccupancy) {
 	t.Helper()
-	if got := nodeOccupancy(t, path); !reflect.DeepEqual(got, before) {
+	if got := checkInvariantsAndReadOccupancy(t, path); !reflect.DeepEqual(got, before) {
 		t.Fatalf("occupancy changed from %+v to %+v", before, got)
 	}
 }
@@ -142,13 +142,13 @@ func TestRunRejectsUnimplementedModeWithoutInitializingDatabase(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "k8s") || !strings.Contains(err.Error(), "尚未实现") {
 		t.Fatalf("run returned %v, want unimplemented k8s mode", err)
 	}
-	if got := nodeOccupancy(t, path); len(got) != 0 {
+	if got := checkInvariantsAndReadOccupancy(t, path); len(got) != 0 {
 		t.Fatalf("rejected startup saved nodes: %+v", got)
 	}
 
 	name := strings.Repeat("x", 63)
 	requireStartup(t, path, "--mode=sim", "--nodes="+name+":64")
-	got := nodeOccupancy(t, path)
+	got := checkInvariantsAndReadOccupancy(t, path)
 	if len(got) != 1 || got[0].Name != name || got[0].Capacity != 64 || got[0].Free != 64 || len(got[0].Slots) != 64 {
 		t.Fatalf("unexpected occupancy after retry with sim: %+v", got)
 	}
@@ -157,7 +157,7 @@ func TestRunRejectsUnimplementedModeWithoutInitializingDatabase(t *testing.T) {
 func TestRunRejectsModeChangeBeforeCheckingImplementation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
 	requireStartup(t, path, "--mode=sim")
-	before := nodeOccupancy(t, path)
+	before := checkInvariantsAndReadOccupancy(t, path)
 	err := run(t.Context(), []string{"--addr=invalid", "--db", path, "--mode=k8s"})
 	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "另一个 --db") ||
 		!strings.Contains(err.Error(), "sim") || !strings.Contains(err.Error(), "k8s") || strings.Contains(err.Error(), "尚未实现") {
@@ -171,9 +171,9 @@ func TestRunRejectsModeChangeBeforeCheckingImplementation(t *testing.T) {
 func TestRunAcceptsScaleUpAndRejectsScaleDown(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
 	requireStartup(t, path)
-	before := nodeOccupancy(t, path)
+	before := checkInvariantsAndReadOccupancy(t, path)
 	requireStartup(t, path, "--nodes=node-a:4,node-b:2,node-c:1")
-	expanded := nodeOccupancy(t, path)
+	expanded := checkInvariantsAndReadOccupancy(t, path)
 	want := append(before, domain.NodeOccupancy{Name: "node-c", Capacity: 1, Free: 1, Slots: []domain.Slot{{Number: 0}}})
 	if !reflect.DeepEqual(expanded, want) {
 		t.Fatalf("expanded occupancy = %+v, want %+v", expanded, want)
@@ -188,7 +188,7 @@ func TestRunAcceptsScaleUpAndRejectsScaleDown(t *testing.T) {
 func TestRunLogsScaleUpBeforeListenFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
 	requireStartup(t, path)
-	nodeOccupancy(t, path)
+	checkInvariantsAndReadOccupancy(t, path)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -218,7 +218,7 @@ func TestRunLogsScaleUpBeforeListenFailure(t *testing.T) {
 	}
 
 	output := restart("node-c:1,node-a:6,node-b:2")
-	expanded := nodeOccupancy(t, path)
+	expanded := checkInvariantsAndReadOccupancy(t, path)
 	if len(expanded) != 3 || expanded[0].Capacity != 6 || expanded[2].Name != "node-c" {
 		t.Fatalf("scale-up did not commit before listen failure: %+v", expanded)
 	}
@@ -237,7 +237,7 @@ func TestRunLogsScaleUpBeforeListenFailure(t *testing.T) {
 func TestRunAcceptsReorderedTopology(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
 	requireStartup(t, path)
-	before := nodeOccupancy(t, path)
+	before := checkInvariantsAndReadOccupancy(t, path)
 	requireStartup(t, path, "--nodes=node-b:2,node-a:4")
 	requireUnchangedOccupancy(t, path, before)
 }

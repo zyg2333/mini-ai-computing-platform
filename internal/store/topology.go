@@ -27,7 +27,7 @@ func (t *Tx) Initialize(ctx context.Context, mode domain.ExecutionMode, topology
 		return fmt.Errorf("save execution mode: %w", err)
 	}
 	for name, capacity := range topology {
-		if err := t.ExpandNode(ctx, name, 0, capacity); err != nil {
+		if err := t.ExpandNode(ctx, domain.NodeCapacityChange{Name: name, After: capacity}); err != nil {
 			return err
 		}
 	}
@@ -35,21 +35,23 @@ func (t *Tx) Initialize(ctx context.Context, mode domain.ExecutionMode, topology
 }
 
 // ExpandNode creates the node when its previous capacity is zero.
-func (t *Tx) ExpandNode(ctx context.Context, name string, previous, capacity int) error {
-	if previous == 0 {
-		if err := requireOneRow(t.tx.ExecContext(ctx, "INSERT INTO nodes (name, capacity) VALUES (?, ?)", name, capacity)); err != nil {
-			return fmt.Errorf("insert node %q: %w", name, err)
+func (t *Tx) ExpandNode(ctx context.Context, change domain.NodeCapacityChange) error {
+	if change.Before == 0 {
+		result, err := t.tx.ExecContext(ctx, "INSERT INTO nodes (name, capacity) VALUES (?, ?)", change.Name, change.After)
+		if err := requireOneRow(result, err); err != nil {
+			return fmt.Errorf("insert node %q: %w", change.Name, err)
 		}
 	} else {
-		result, err := t.tx.ExecContext(ctx, "UPDATE nodes SET capacity = ? WHERE name = ? AND capacity = ?", capacity, name, previous)
+		result, err := t.tx.ExecContext(ctx, "UPDATE nodes SET capacity = ? WHERE name = ? AND capacity = ?",
+			change.After, change.Name, change.Before)
 		if err := requireOneRow(result, err); err != nil {
-			return fmt.Errorf("expand node %q: %w", name, err)
+			return fmt.Errorf("expand node %q: %w", change.Name, err)
 		}
 	}
-	for number := previous; number < capacity; number++ {
-		result, err := t.tx.ExecContext(ctx, "INSERT INTO slots (node_name, slot_number) VALUES (?, ?)", name, number)
+	for number := change.Before; number < change.After; number++ {
+		result, err := t.tx.ExecContext(ctx, "INSERT INTO slots (node_name, slot_number) VALUES (?, ?)", change.Name, number)
 		if err := requireOneRow(result, err); err != nil {
-			return fmt.Errorf("insert slot %s/%d: %w", name, number, err)
+			return fmt.Errorf("insert slot %s/%d: %w", change.Name, number, err)
 		}
 	}
 	return nil

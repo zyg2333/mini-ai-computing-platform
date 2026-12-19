@@ -130,7 +130,7 @@ func TestRunReturnsListenErrorForOccupiedPort(t *testing.T) {
 	if !errors.Is(err, syscall.EADDRINUSE) {
 		t.Fatalf("run returned %v, want address already in use", err)
 	}
-	if got := nodeOccupancy(t, path); len(got) != 0 {
+	if got := checkInvariantsAndReadOccupancy(t, path); len(got) != 0 {
 		t.Errorf("failed listen saved nodes: %+v", got)
 	}
 	// With no committed mode, k8s must still report an unimplemented mode.

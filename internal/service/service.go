@@ -82,7 +82,7 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	var started bool
-	var changes []nodeChange
+	var changes []domain.NodeCapacityChange
 	err := s.db.Write(ctx, func(tx *store.Tx) error {
 		stored, err := tx.ExecutionMode(ctx)
 		if err != nil {
@@ -98,14 +98,12 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 			return nil
 		}
 		if stored == "" {
-			if err := tx.Initialize(ctx, mode, topology); err != nil {
-				return err
-			}
+			err = tx.Initialize(ctx, mode, topology)
 		} else {
 			changes, err = reconcileTopology(ctx, tx, topology)
-			if err != nil {
-				return err
-			}
+		}
+		if err != nil {
+			return err
 		}
 		started = true
 		return s.schedule(ctx, tx, s.now().UTC(), nil)
@@ -115,39 +113,44 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 	}
 	for _, change := range changes {
 		from := "none"
-		if change.previous != 0 {
-			from = strconv.Itoa(change.previous)
+		if change.Before != 0 {
+			from = strconv.Itoa(change.Before)
 		}
-		s.startupLog.InfoContext(ctx, "topology changed", "node", change.name, "from", from, "to", change.capacity)
+		s.startupLog.InfoContext(ctx, "topology changed", "node", change.Name, "from", from, "to", change.After)
 	}
 	return started, nil
 }
 
-type nodeChange struct {
-	name               string
-	previous, capacity int
-}
-
-func reconcileTopology(ctx context.Context, tx *store.Tx, requested domain.Topology) ([]nodeChange, error) {
+func reconcileTopology(ctx context.Context, tx *store.Tx, requested domain.Topology) ([]domain.NodeCapacityChange, error) {
 	stored, err := tx.Topology(ctx)
 	if err != nil {
 		return nil, err
 	}
+	changes, err := planScaleUp(stored, requested)
+	if err != nil {
+		return nil, err
+	}
+	for _, change := range changes {
+		if err := tx.ExpandNode(ctx, change); err != nil {
+			return nil, err
+		}
+	}
+	return changes, nil
+}
+
+func planScaleUp(stored, requested domain.Topology) ([]domain.NodeCapacityChange, error) {
 	for name, capacity := range stored {
 		if requested[name] < capacity {
 			return nil, errors.New("拓扑变化的对账尚未实现")
 		}
 	}
-	var changes []nodeChange
+	var changes []domain.NodeCapacityChange
 	for _, name := range slices.Sorted(maps.Keys(requested)) {
-		previous, capacity := stored[name], requested[name]
-		if capacity == previous {
-			continue
+		if previous, exists := stored[name]; !exists || requested[name] != previous {
+			changes = append(changes, domain.NodeCapacityChange{
+				Name: name, Before: previous, After: requested[name],
+			})
 		}
-		if err := tx.ExpandNode(ctx, name, previous, capacity); err != nil {
-			return nil, err
-		}
-		changes = append(changes, nodeChange{name, previous, capacity})
 	}
 	return changes, nil
 }

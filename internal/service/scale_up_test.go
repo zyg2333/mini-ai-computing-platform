@@ -150,7 +150,8 @@ func TestScaleUpRollsBackAndCanRetry(t *testing.T) {
 		{"insert first slot", addNode, "INSERT ON slots WHEN NEW.node_name = 'node-c'"},
 		{"update capacity", growNode, "UPDATE OF capacity ON nodes WHEN NEW.name = 'node-a'"},
 		{"insert last slot", growNode, "INSERT ON slots WHEN NEW.node_name = 'node-a' AND NEW.slot_number = 5"},
-		{"admission event", addNode, "INSERT ON task_events WHEN NEW.kind = 'ADMITTED'"},
+		{"admission event", addNode, `INSERT ON task_events
+			WHEN NEW.kind = 'ADMITTED' AND NEW.task_id = (SELECT id FROM tasks WHERE name = 'C')`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			restart := func(path string) platformState {
@@ -181,7 +182,7 @@ func TestScaleUpRollsBackAndCanRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = requireRejectedRestart(t, path, tc.nodes, before)
-			if !strings.Contains(err.Error(), marker) {
+			if cause := errors.Unwrap(err); cause == nil || !strings.Contains(cause.Error(), marker) {
 				t.Fatalf("startup failed for an unexpected reason: %v", err)
 			}
 			if _, err := db.ExecContext(t.Context(), "DROP TRIGGER fail_scale_up"); err != nil {
