@@ -26,8 +26,23 @@ test("a logged lock message alone is not a failed assertion", () => {
     assert.throws(() => failedRun({ Output: locked.Output }), /缺少断言/);
 });
 
+for (const message of [
+    "main_test.go:131: run returned <nil>, want address already in use",
+    "sqlite_test.go:48: busy_timeout = 0, want 5000",
+]) {
+    test(`an assertion is not an environment error: ${message}`, () => {
+        assert.deepEqual(failedRun({ OutputType: "error", Output: message }).failed, [`${pkg}:${name}`]);
+    });
+}
+
 test("an infrastructure failure or aborted test invalidates even a round with a failed assertion", () => {
-    for (const message of ["listen tcp: operation not permitted", "database or disk is full (13)"]) {
+    for (const message of [
+        "listen tcp: operation not permitted",
+        "database or disk is full (13)",
+        "run returned permission denied, want address already in use",
+        "address already in use",
+        "read tcp: i/o timeout",
+    ]) {
         assert.throws(() => failedRun(locked, { OutputType: "error", Output: message }),
             { message });
     }

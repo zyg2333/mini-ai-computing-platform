@@ -35,7 +35,7 @@ const variants = [
 // Go 1.27 marks t.Error/Fatal separately from t.Log in -json mode. An
 // infrastructure failure can also call t.Fatal, even in a finished package.
 const environmentErrors = [
-    /listen (tcp|udp)|bind:|address already in use|connection refused|context deadline exceeded|timed out|timeout|超时/i,
+    /listen (tcp|udp)|bind:|address already in use|connection refused|context deadline exceeded|timed out|\btimeout\b|超时/i,
     /permission denied|operation not permitted|no space left|too many open files|read-only file system|resource temporarily unavailable/i,
     // SQLite lock contention can be the very symptom a concurrency test reports.
     /database or disk is full|disk I\/O error|unable to open database|attempt to write a readonly database/i,
@@ -56,7 +56,9 @@ export function evaluate(events, code, expected) {
         if (e.Output?.includes("WARNING: DATA RACE")) races.add(e.Package);
         if (/^(panic:|fatal error:|signal:)/m.test(e.Output)) throw Error(e.Output.trim());
         if (e.OutputType?.startsWith("error")) {
-            if (environmentErrors.some(pattern => pattern.test(e.Output))) throw Error(e.Output.trim());
+            // Go assertions often name an expected error after ", want ".
+            const [actual] = e.Output.split(", want ", 1);
+            if (environmentErrors.some(pattern => pattern.test(actual))) throw Error(e.Output.trim());
             assertions.add(key);
         }
     }
