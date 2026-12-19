@@ -29,3 +29,7 @@
   - 引用已有的 HTTP 碎片用例，说明全新默认拓扑下需求基线 §4.1 的结果：资源碎片、全局空闲 4 个、单节点最多空闲 2 个（用户故事 29，规格验收例 11，不新增测试）
   - 按“预期、实测、测试没发现”分栏，并列出未验证项：断电持久性、随机序列不覆盖拓扑变化、并发提交
 - [ ] 原始输出可以留在本地，不入库；证据文档只收精选结论
+
+## Comments
+
+- 来自 03：基准和缺陷 A、B 的 20 轮并发测试，每轮运行 `go test -race -count=1 -v ./internal/service -run '^TestConcurrent(CompleteAndCancel|Completions)$'`。验收例 1 为 `TestConcurrentCompleteAndCancel`，验收例 2 为 `TestConcurrentCompletions`，各含 200 次独立并发。证据文档从未打补丁的基准中选取验收例 1 一轮的 `winners: complete=N cancel=M` 日志，记录完成胜和取消胜的次数，不设比例阈值。
