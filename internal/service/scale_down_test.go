@@ -73,6 +73,33 @@ func TestScaleDownRejectedWithoutChanges(t *testing.T) {
 			},
 		},
 		{
+			name:    "report tasks by first occupied slot after reuse",
+			nodes:   "node-a:2,node-b:2",
+			changes: []domain.NodeCapacityChange{{Name: "node-a", Before: 4, After: 2}},
+			seed: func(t *testing.T, svc *service.Service) []service.TopologyViolation {
+				submitAndCheck(t, svc, "P", 2)
+				t1 := submitAndCheck(t, svc, "T1", 1)
+				t2 := submitAndCheck(t, svc, "T2", 2)
+				completeAndCheck(t, svc, t1)
+				t3 := submitAndCheck(t, svc, "T3", 2)
+				// T3 reuses slot 0, so it precedes T2 despite its larger ID.
+				requirePlacement(t, t3, "node-a", 0, 3)
+				requirePlacement(t, t2, "node-a", 1, 2)
+				return []service.TopologyViolation{
+					{
+						TaskID: t3.ID, TaskName: "T3", Status: domain.Running,
+						Placement: domain.Placement{NodeName: "node-a", SlotNumbers: []int{0, 3}},
+						Reason:    service.OccupiesRemovedSlots, RemovedSlots: []int{3},
+					},
+					{
+						TaskID: t2.ID, TaskName: "T2", Status: domain.Running,
+						Placement: domain.Placement{NodeName: "node-a", SlotNumbers: []int{1, 2}},
+						Reason:    service.OccupiesRemovedSlots, RemovedSlots: []int{2},
+					},
+				}
+			},
+		},
+		{
 			name:    "only the queued request exceeds the limit",
 			nodes:   "node-a:2,node-b:2",
 			changes: []domain.NodeCapacityChange{{Name: "node-a", Before: 4, After: 2}},

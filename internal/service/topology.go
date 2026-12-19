@@ -64,14 +64,20 @@ func topologyViolations(requested domain.Topology, nodes []domain.NodeOccupancy,
 			continue
 		}
 		occupied := make(map[string][]int)
+		var holders []string
 		for _, slot := range node.Slots {
-			if slot.TaskID != "" {
-				occupied[slot.TaskID] = append(occupied[slot.TaskID], slot.Number)
+			id := slot.TaskID
+			if id == "" {
+				continue
 			}
+			// Slots arrive in number order. Keep each task's first appearance.
+			if _, seen := occupied[id]; !seen {
+				holders = append(holders, id)
+			}
+			occupied[id] = append(occupied[id], slot.Number)
 		}
-		for _, id := range slices.Sorted(maps.Keys(occupied)) {
+		for _, id := range holders {
 			slots := occupied[id]
-			// Slots are read in number order and need not be contiguous.
 			first, _ := slices.BinarySearch(slots, capacity)
 			if first < len(slots) {
 				violations = append(violations, TopologyViolation{
