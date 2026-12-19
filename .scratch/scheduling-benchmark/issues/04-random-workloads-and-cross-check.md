@@ -22,3 +22,4 @@
 ## Comments
 
 - 来自 02：在 `bench_test` 中复用 `internal/bench/online_test.go` 的 `checkOnlineAdmissions(t, topology, workload)`，按拓扑分别传入种子 1 的前 30 项 `[]bench.Task`。该函数已遍历 4 种在线组合。保留 6 组人工负载，更新证据中的随机测试命令和待完成清单。
+- 来自 03：`hand_cases.json` 现有 9 组负载。保留 `TestHandCasesMatchOnline` 对验收例 1–5 的 6 组负载的筛选，验收例 11–13 只测节点保护。随机交叉测试仍只跑 4 种在线组合。

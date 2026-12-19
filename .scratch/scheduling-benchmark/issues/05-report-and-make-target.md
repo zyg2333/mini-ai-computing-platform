@@ -25,3 +25,4 @@
 ## Comments
 
 - 来自 02：在 `docs/evidence/scheduling-benchmark.md` 补充报告运行方式并更新待完成清单。验收例 5 的两组同时刻负载保留在测试中，不进报告。
+- 来自 03：节点保护用 `domain.NodeProtection` 搭配 `domain.BestFit`。`domain.SchedulingPolicies.ProtectionThreshold` 的类型是 `time.Duration`，两组 M5 用零值，随机实验用 `20 * time.Second`。人工报告仅列验收例 1–4 的 10 行策略结果，例 5、11–13 不进报告。
