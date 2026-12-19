@@ -29,3 +29,5 @@
 ## Comments
 
 - 来自 03：列表和节点占用的失败与过时提示共用 `web/src/components/QueryNotice.tsx`，概览中的数字按各自查询的 `isRefetchError` 调暗。本票在此基础上加入“最近一次成功更新的时间”和详情块的提示，不要另写一套。
+- 来自 04：`web/src/Console.tsx` 的 `refreshAfterWrite` 触发写后刷新。`useTasks` 和 `useCluster` 会先取消旧查询，再重新获取数据。接入轮询时保留这一顺序，避免复用写操作之前的请求。
+- 来自 04：迟到响应测试可沿用 `web/src/TaskActions.test.tsx` 中的模拟 fetch 和假定时器。先挂起完成 A 前的轮询响应，等写后刷新显示 A 已完成、C 已放行，再返回旧数据，核对任务表格和槽位归属都没有回退。

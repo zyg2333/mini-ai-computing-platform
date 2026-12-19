@@ -31,7 +31,8 @@
   - 分页每页 20 项
   - 当前页为空且 `total > 0` 时，自动跳到最后一页
   - 提交后不改动当前的筛选、排序和页码
-- [ ] HTTP 测试（真实服务和临时 SQLite，注入确定的 ID 序列和时钟，响应按契约校验；需要“完成”或“取消”的前置状态，可以在测试中通过服务层构造）：
+- [ ] HTTP 测试（真实服务和临时 SQLite，注入确定的 ID 序列和时钟，响应按契约校验）：
+  - 需要完成或取消任务来构造前置状态时，复用 04 在 `internal/httpapi/completion_test.go` 中提供的 `changeTask`，通过 HTTP 调用 `complete` 或 `cancel` 并校验响应
   - 验收例 7：提交 25 项各 1 个 GPU 的任务，默认请求返回最新的 20 项且 `total=25`，`page=2` 返回 5 项，`page=3` 返回空的 `items` 且 `total=25`
   - 验收例 7：提交时间相同的 X、Y（Y 的 ID 按字典序在前），`sort=submitted&order=asc` 时 X 在 Y 前；按 `requestedGpus` 排序时，申请数相同的任务按提交序号升序排列
   - 验收例 7：`pageSize=0`、`pageSize=101`、`page=0`、`sort=name`、`status=FAILED`、出现未定义的参数名，都返回 400 `INVALID_ARGUMENT`，`details.field` 为对应的参数名
