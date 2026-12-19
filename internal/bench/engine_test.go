@@ -90,9 +90,7 @@ func TestRunHandCases(t *testing.T) {
 						t.Errorf("%s: got %+v, want %+v", c.Workload[i].Name, got.Tasks[i], want)
 					}
 				}
-				if !slices.Equal(got.Reservations, run.Reservations) {
-					t.Errorf("reservations: got %+v, want %+v", got.Reservations, run.Reservations)
-				}
+				checkReservations(t, got.Reservations, run.Reservations)
 				if got.Metrics != run.Metrics {
 					t.Errorf("metrics: got %+v, want %+v", got.Metrics, run.Metrics)
 				}
@@ -142,12 +140,16 @@ func TestRunReservesAtNanosecondThresholdAndRechecksNextRound(t *testing.T) {
 	}
 	// At T only b has a free slot and enough capacity. At T+2 the first
 	// head starts on a. The next round sees one free slot on both a and b.
-	want := []bench.Reservation{
+	checkReservations(t, got.Reservations, []bench.Reservation{
 		{NodeName: "node-b", ReservedAt: threshold, ReleasedAt: threshold + 2},
 		{NodeName: "node-a", ReservedAt: threshold + 3, ReleasedAt: threshold + 5},
-	}
-	if !slices.Equal(got.Reservations, want) {
-		t.Errorf("reservations: got %+v, want %+v", got.Reservations, want)
+	})
+}
+
+func checkReservations(t *testing.T, got, want []bench.Reservation) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Errorf("reservations: got %+v, want %+v", got, want)
 	}
 }
 
