@@ -21,20 +21,22 @@ import (
 
 func seedFullCluster(t *testing.T, path string) servicetest.Snapshot {
 	t.Helper()
-	p := startPlatform(t, path, nil, servicetest.WithTaskIDs())
-	servicetest.CheckInvariants(t, p.svc, domain.RunnableFirst)
-	a := submit(t, p.svc, "A", 4)
-	servicetest.CheckInvariants(t, p.svc, domain.RunnableFirst)
-	requirePlacement(t, a, "node-a", 0, 1, 2, 3)
-	b := submit(t, p.svc, "B", 2)
-	servicetest.CheckInvariants(t, p.svc, domain.RunnableFirst)
-	requirePlacement(t, b, "node-b", 0, 1)
-	c := submit(t, p.svc, "C", 1)
-	servicetest.CheckInvariants(t, p.svc, domain.RunnableFirst)
-	requireQueued(t, c, domain.QueueReason{Kind: domain.InsufficientTotal})
-	before := servicetest.ReadSnapshot(t, p.svc)
+	p, before := startFullCluster(t, path)
 	p.checkAndClose()
 	return before
+}
+
+func startFullCluster(t *testing.T, path string) (testPlatform, servicetest.Snapshot) {
+	t.Helper()
+	p := startPlatform(t, path, nil, servicetest.WithTaskIDs())
+	servicetest.CheckInvariants(t, p.svc, domain.RunnableFirst)
+	a := submitAndCheck(t, p.svc, "A", 4)
+	requirePlacement(t, a, "node-a", 0, 1, 2, 3)
+	b := submitAndCheck(t, p.svc, "B", 2)
+	requirePlacement(t, b, "node-b", 0, 1)
+	c := submitAndCheck(t, p.svc, "C", 1)
+	requireQueued(t, c, domain.QueueReason{Kind: domain.InsufficientTotal})
+	return p, servicetest.ReadSnapshot(t, p.svc)
 }
 
 func TestScaleUpExtendsSlotsAndRaisesLimit(t *testing.T) {
