@@ -14,6 +14,7 @@ import type { components } from "../../api/schema";
 import {
   localTime,
   statusColors,
+  statusLabels,
   type Task,
   taskLabel,
   taskLocation,
@@ -83,11 +84,11 @@ function columns(view: TaskListView): TableColumnsType<Task> {
 type TaskList = components["schemas"]["TaskList"];
 
 const filters = [
-  [undefined, "全部"],
-  ["QUEUED", "排队"],
-  ["RUNNING", "运行"],
-  ["COMPLETED", "已完成"],
-  ["CANCELED", "已取消"],
+  undefined,
+  "QUEUED",
+  "RUNNING",
+  "COMPLETED",
+  "CANCELED",
 ] as const;
 
 function StatusFilters({
@@ -109,16 +110,20 @@ function StatusFilters({
       role="group"
       aria-label="按状态筛选"
     >
-      {filters.map(([status, label]) => (
-        <Button
-          key={label}
-          type={selected === status ? "primary" : "default"}
-          aria-pressed={selected === status}
-          onClick={() => onSelect(status)}
-        >
-          {`${label} ${(status ? counts?.[status] : total) ?? "—"}`}
-        </Button>
-      ))}
+      {filters.map((status) => {
+        const label = status ? statusLabels[status] : "全部";
+        const count = status ? counts?.[status] : total;
+        return (
+          <Button
+            key={status ?? "all"}
+            type={selected === status ? "primary" : "default"}
+            aria-pressed={selected === status}
+            onClick={() => onSelect(status)}
+          >
+            {`${label} ${count ?? "—"}`}
+          </Button>
+        );
+      })}
     </div>
   );
 }

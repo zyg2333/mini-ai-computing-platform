@@ -5,6 +5,7 @@ import { TaskTable } from "./features/tasks/TaskTable";
 import type { ApiClient } from "./api/client";
 import { NodeOccupancy } from "./features/cluster/NodeOccupancy";
 import { useCluster } from "./features/cluster/useCluster";
+import { statusLabels } from "./features/tasks/display";
 import { SystemSettings } from "./features/system/SystemSettings";
 import { SystemStatus } from "./features/system/SystemStatus";
 import { TaskDetailDrawer } from "./features/tasks/TaskDetailDrawer";
@@ -42,8 +43,8 @@ export function Console({ api }: { api: ApiClient }) {
     ["总容量", resources?.totalCapacity, cluster.isRefetchError],
     ["全局空闲", resources?.totalFree, cluster.isRefetchError],
     ["单节点最多空闲", resources?.maxNodeFree, cluster.isRefetchError],
-    ["运行", counts?.RUNNING, tasks.isRefetchError],
-    ["排队", counts?.QUEUED, tasks.isRefetchError],
+    [statusLabels.RUNNING, counts?.RUNNING, tasks.isRefetchError],
+    [statusLabels.QUEUED, counts?.QUEUED, tasks.isRefetchError],
   ] as const;
   return (
     <div className={openId ? "page detail-open" : "page"}>

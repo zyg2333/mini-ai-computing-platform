@@ -3,6 +3,13 @@ import type { components } from "../../api/schema";
 export type Task = components["schemas"]["Task"];
 type Placement = components["schemas"]["Placement"];
 
+export const statusLabels: Record<Task["status"], string> = {
+  QUEUED: "排队",
+  RUNNING: "运行",
+  COMPLETED: "已完成",
+  CANCELED: "已取消",
+};
+
 export const statusColors = {
   RUNNING: "success",
   QUEUED: "processing",
