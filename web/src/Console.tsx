@@ -15,17 +15,20 @@ export function Console({ api }: { api: ApiClient }) {
   const { tasks, refreshTasks } = useTasks(api);
   const { cluster, refreshCluster } = useCluster(api);
   // 关闭后保留 ID，抽屉退出时仍显示原任务。
-  const [shown, setShown] = useState<{ id: string; open: boolean }>();
-  const openId = shown?.open ? shown.id : null;
+  const [detailTarget, setDetailTarget] = useState<{
+    id: string;
+    open: boolean;
+  }>();
+  const openId = detailTarget?.open ? detailTarget.id : null;
   const { detail, refreshDetail } = useTaskDetail(
     api,
-    shown?.id ?? null,
+    detailTarget?.id ?? null,
     openId !== null,
   );
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const linked = new Set([openId, hoveredId].filter((id) => id !== null));
   function openTask(id: string) {
-    setShown({ id, open: true });
+    setDetailTarget({ id, open: true });
   }
   // 写操作可能改变任何任务，所以打开着的详情总是一起刷新，即使操作的是另一项任务。
   function refreshAfterWrite() {
@@ -72,7 +75,7 @@ export function Console({ api }: { api: ApiClient }) {
           <SubmitTaskForm
             api={api}
             refresh={refreshAfterWrite}
-            onView={openTask}
+            onOpenTask={openTask}
           />
         </Panel>
         <Panel title="任务">
@@ -81,7 +84,7 @@ export function Console({ api }: { api: ApiClient }) {
             api={api}
             refresh={refreshAfterWrite}
             openId={openId}
-            onOpen={openTask}
+            onOpenTask={openTask}
             onHover={setHoveredId}
           />
         </Panel>
@@ -89,7 +92,7 @@ export function Console({ api }: { api: ApiClient }) {
       <TaskDetailDrawer
         query={detail}
         open={openId !== null}
-        onClose={() => setShown((s) => s && { ...s, open: false })}
+        onClose={() => setDetailTarget((t) => t && { ...t, open: false })}
       />
     </div>
   );

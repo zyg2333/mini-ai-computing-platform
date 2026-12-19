@@ -65,6 +65,10 @@ const columns: TableColumnsType<Task> = [
 
 type TaskList = components["schemas"]["TaskList"];
 
+function isActive(task: Task) {
+  return task.status === "RUNNING" || task.status === "QUEUED";
+}
+
 function useTaskActions(api: ApiClient, refresh: () => void) {
   const [notice, holder] = notification.useNotification();
   // 按任务同步拦截连击，按钮在下一次渲染时读取快照。
@@ -116,7 +120,7 @@ export function TaskTable({
   api,
   refresh,
   openId,
-  onOpen,
+  onOpenTask,
   onHover,
 }: {
   query: UseQueryResult<TaskList>;
@@ -124,7 +128,7 @@ export function TaskTable({
   refresh: () => void;
   /** 详情抽屉中打开的任务。 */
   openId: string | null;
-  onOpen: (id: string) => void;
+  onOpenTask: (id: string) => void;
   onHover: (id: string | null) => void;
 }) {
   const { run, pending, holder } = useTaskActions(api, refresh);
@@ -133,10 +137,11 @@ export function TaskTable({
     key: "actions",
     width: 128,
     // 点击操作不打开详情。确认框渲染在 body 中，但 React 事件沿组件树冒泡，
-    // 同样会经过这个单元格。
-    onCell: () => ({ onClick: (event) => event.stopPropagation() }),
+    // 同样会经过这个单元格。终态行没有操作，点击空白处仍打开详情。
+    onCell: (task) =>
+      isActive(task) ? { onClick: (event) => event.stopPropagation() } : {},
     render: (_, task) => {
-      if (task.status !== "RUNNING" && task.status !== "QUEUED") return null;
+      if (!isActive(task)) return null;
       const disabled = pending.includes(task.id);
       return (
         <>
@@ -187,7 +192,7 @@ export function TaskTable({
             task.id === openId ? "task-row task-row-open" : "task-row"
           }
           onRow={(task) => ({
-            onClick: () => onOpen(task.id),
+            onClick: () => onOpenTask(task.id),
             onMouseEnter: () => onHover(task.id),
             onMouseLeave: () => onHover(null),
           })}

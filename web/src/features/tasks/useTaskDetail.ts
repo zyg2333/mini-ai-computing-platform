@@ -9,7 +9,8 @@ export function useTaskDetail(
   open: boolean,
 ) {
   const { query, refresh } = useFreshQuery({
-    queryKey: ["task", id],
+    scope: "task",
+    params: [id],
     queryFn: id ? ({ signal }) => api.getTask(id, signal) : skipToken,
     enabled: open,
   });

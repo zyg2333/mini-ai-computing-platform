@@ -8,6 +8,7 @@ type TaskDetail = components["schemas"]["TaskDetail"];
 type TaskEvent = components["schemas"]["TaskEvent"];
 
 const at = (second: number) => `2026-01-01T10:00:0${second}Z`;
+const local = (iso: string) => new Date(iso).toLocaleString();
 
 const a: Task = {
   id: "a0123456-8910-4000-8000-000000000001",
@@ -78,16 +79,13 @@ function row(label: string) {
   return within(screen.getByText(label).closest("tr")!);
 }
 
-/** 时间线中每条事件的文字和发生时间。 */
+/** 时间线中每条事件的文字和按本地时区显示的发生时间。 */
 function timeline(drawer: HTMLElement) {
   return within(drawer)
     .getAllByRole("listitem")
     .map((item) => {
-      const time = item.querySelector("time");
-      return [
-        item.textContent!.replace(time?.textContent ?? "", ""),
-        time?.dateTime,
-      ];
+      const time = item.querySelector("time")!.textContent!;
+      return [item.textContent!.replace(time, ""), time];
     });
 }
 
@@ -110,19 +108,20 @@ test("点击任务行打开详情，显示可复制的完整 ID、字段和事�
   expect(within(drawer).getByText("4 GPU")).toBeTruthy();
   expect(within(drawer).getByText("等待 0秒")).toBeTruthy();
   expect(timeline(drawer)).toEqual([
-    ["提交A，申请 4 个 GPU", at(0)],
-    ["放行node-a 槽位 0–3", at(0)],
-    ["完成归还 node-a 槽位 0–3", at(5)],
+    ["提交A，申请 4 个 GPU", local(at(0))],
+    ["放行node-a 槽位 0–3", local(at(0))],
+    ["完成归还 node-a 槽位 0–3", local(at(5))],
   ]);
   fireEvent.click(within(drawer).getByRole("button", { name: "复制" }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(a.id));
 
-  fireEvent.click(row("C · c0123456").getByText("CANCELED"));
+  // 终态行的操作列是空的，点击它和点击行内其他位置一样。
+  fireEvent.click(row("C · c0123456").getAllByRole("cell").at(-1)!);
   const switched = await screen.findByRole("dialog", { name: "C" });
   await within(switched).findByText(c.id);
   expect(timeline(switched)).toEqual([
-    ["提交C，申请 1 个 GPU", at(2)],
-    ["取消未占用资源", at(4)],
+    ["提交C，申请 1 个 GPU", local(at(2))],
+    ["取消未占用资源", local(at(4))],
   ]);
 });
 
@@ -236,8 +235,8 @@ test("打开排队任务 C 的详情后在表格中完成 A，抽屉仍显示 C�
   // 当前放置和放行事件各一处。
   expect(within(drawer).getAllByText("node-a 槽位 0")).toHaveLength(2);
   expect(timeline(drawer)).toEqual([
-    ["提交C，申请 1 个 GPU", at(2)],
-    ["放行node-a 槽位 0", at(5)],
+    ["提交C，申请 1 个 GPU", local(at(2))],
+    ["放行node-a 槽位 0", local(at(5))],
   ]);
   const detailC = `GET /api/tasks/${c.id}`;
   expect(requests).toEqual([
@@ -257,38 +256,45 @@ const conflict: components["schemas"]["StateConflict"] = {
   details: { taskId: a.id, status: "COMPLETED", operation: "cancel" },
 };
 
+const unchanged = { changed: false, task: completedA };
+const notFound = () =>
+  Response.json(
+    { code: "TASK_NOT_FOUND", message: "找不到这项任务" },
+    { status: 404 },
+  );
+
 test.each([
-  ["changed=false", () => Response.json({ changed: false, task: completedA })],
-  ["409", () => Response.json(conflict, { status: 409 })],
-  [
-    "404",
-    () =>
-      Response.json(
-        { code: "TASK_NOT_FOUND", message: "找不到这项任务" },
-        { status: 404 },
+  ["完成", "changed=false", () => Response.json(unchanged)],
+  ["完成", "409", () => Response.json(conflict, { status: 409 })],
+  ["完成", "404", notFound],
+  ["取消", "changed=false", () => Response.json(unchanged)],
+] as const)(
+  "详情打开时%s得到 %s，重新请求列表、节点占用和详情",
+  async (action, _, write) => {
+    const { requests } = renderApp({
+      tasks: server(
+        () => [a],
+        () => [runningA],
+        write,
       ),
-  ],
-])("详情打开时完成得到 %s，重新请求列表、节点占用和详情", async (_, write) => {
-  const { requests } = renderApp({
-    tasks: server(
-      () => [a],
-      () => [runningA],
-      write,
-    ),
-  });
-  fireEvent.click(await screen.findByText("A · a0123456"));
-  await within(await screen.findByRole("dialog")).findByText(a.id);
-  const before = requests.length;
-  fireEvent.click(row("A · a0123456").getByRole("button", { name: "完成" }));
-  await waitFor(() => expect(requests.length).toBe(before + 4));
-  expect(requests.slice(before)).toEqual([
-    `POST /api/tasks/${a.id}/complete`,
-    "GET /api/tasks",
-    "GET /api/cluster",
-    `GET /api/tasks/${a.id}`,
-  ]);
-  expect(screen.getByRole("dialog", { name: "A" })).toBeTruthy();
-});
+    });
+    fireEvent.click(await screen.findByText("A · a0123456"));
+    await within(await screen.findByRole("dialog")).findByText(a.id);
+    const before = requests.length;
+    fireEvent.click(row("A · a0123456").getByRole("button", { name: action }));
+    if (action === "取消")
+      fireEvent.click(await screen.findByRole("button", { name: "确认取消" }));
+    await waitFor(() => expect(requests.length).toBe(before + 4));
+    const operation = action === "完成" ? "complete" : "cancel";
+    expect(requests.slice(before)).toEqual([
+      `POST /api/tasks/${a.id}/${operation}`,
+      "GET /api/tasks",
+      "GET /api/cluster",
+      `GET /api/tasks/${a.id}`,
+    ]);
+    expect(screen.getByRole("dialog", { name: "A" })).toBeTruthy();
+  },
+);
 
 test("点击提交反馈中的“查看”，打开不在当前列表中的新任务", async () => {
   const fresh = { ...c, id: "e0123456-8910-4000-8000-000000000005", name: "E" };
@@ -376,4 +382,31 @@ test("悬停在任务行上或打开详情时，高亮该任务占用的槽位",
   // 打开 A 的同时悬停在 B 上，两者的槽位都高亮。
   fireEvent.mouseEnter(screen.getByText("B · b0123456").closest("tr")!);
   expect(linkedA(shades())).toEqual(Array(6).fill(true));
+});
+
+test("两项操作同时进行时打开详情，先结束的操作也刷新打开着的详情", async () => {
+  const settle = new Map<string, () => void>();
+  const { requests } = renderApp({
+    tasks: server(
+      () => [b, a],
+      () => [runningA, runningB],
+      (request) =>
+        new Promise((resolve) => {
+          const path = new URL(request.url).pathname;
+          settle.set(path, () => resolve(Response.json(changed(completedA))));
+        }),
+    ),
+  });
+  await screen.findByText("A · a0123456");
+  fireEvent.click(row("A · a0123456").getByRole("button", { name: "完成" }));
+  fireEvent.click(row("B · b0123456").getByRole("button", { name: "取消" }));
+  fireEvent.click(await screen.findByRole("button", { name: "确认取消" }));
+  await waitFor(() => expect(settle.size).toBe(2));
+  fireEvent.click(screen.getByText("A · a0123456"));
+  await within(await screen.findByRole("dialog")).findByText(a.id);
+  const before = requests.length;
+  settle.get(`/api/tasks/${a.id}/complete`)!();
+  await waitFor(() =>
+    expect(requests.slice(before)).toContain(`GET /api/tasks/${a.id}`),
+  );
 });

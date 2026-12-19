@@ -15,12 +15,13 @@ body {
   background: var(--page);
 }
 
-/* 宽窗口下为详情抽屉让出右侧，表格的操作列不被遮住。 */
+/* 为详情抽屉让出右侧，表格的操作列和节点占用不被遮住。更窄的窗口放不下
+   两者，抽屉覆盖页面。 */
 .page {
   transition: padding-right 0.3s;
 }
 
-@media (min-width: 60rem) {
+@media (min-width: 48rem) {
   .page.detail-open {
     padding-right: var(--detail-width);
   }

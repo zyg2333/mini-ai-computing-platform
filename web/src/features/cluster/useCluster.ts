@@ -3,7 +3,7 @@ import { useFreshQuery } from "../../lib/useFreshQuery";
 
 export function useCluster(api: ApiClient) {
   const { query, refresh } = useFreshQuery({
-    queryKey: ["cluster"],
+    scope: "cluster",
     queryFn: ({ signal }) => api.getCluster(signal),
   });
   return { cluster: query, refreshCluster: refresh };

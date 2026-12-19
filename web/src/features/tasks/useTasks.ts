@@ -3,7 +3,7 @@ import { useFreshQuery } from "../../lib/useFreshQuery";
 
 export function useTasks(api: ApiClient) {
   const { query, refresh } = useFreshQuery({
-    queryKey: ["tasks"],
+    scope: "tasks",
     queryFn: ({ signal }) => api.listTasks(signal),
   });
   return { tasks: query, refreshTasks: refresh };

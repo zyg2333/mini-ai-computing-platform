@@ -7,11 +7,11 @@ import { isWriteRejection, submissionFeedback } from "./feedback";
 export function SubmitTaskForm({
   api,
   refresh,
-  onView,
+  onOpenTask,
 }: {
   api: ApiClient;
   refresh: () => void;
-  onView: (id: string) => void;
+  onOpenTask: (id: string) => void;
 }) {
   // 连续两次提交可能早于 isPending 触发的下一次渲染。
   const submitting = useRef(false);
@@ -87,7 +87,7 @@ export function SubmitTaskForm({
                 type="link"
                 size="small"
                 autoInsertSpace={false}
-                onClick={() => onView(submission.data.id)}
+                onClick={() => onOpenTask(submission.data.id)}
               >
                 查看
               </Button>

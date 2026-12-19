@@ -53,9 +53,10 @@ export function TaskDetailDrawer({
       onClose={onClose}
       mask={false}
       aria-modal={false}
-      size="min(28rem, 100vw)"
+      size="var(--detail-width)"
       rootClassName="task-detail"
       title={task && <span className="task-name">{task.name}</span>}
+      aria-label={task ? undefined : "任务详情"}
     >
       <QueryNotice query={query} />
       {query.isPending && open && <Skeleton active />}
