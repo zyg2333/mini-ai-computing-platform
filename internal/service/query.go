@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
@@ -85,14 +86,14 @@ func (s *Service) ListTasks(ctx context.Context) ([]domain.Task, error) {
 type TaskPage struct {
 	Items        []domain.Task
 	Total        int
-	Number       int
+	Number       int64
 	PageSize     int
 	StatusCounts map[domain.TaskStatus]int
 	ObservedAt   time.Time
 }
 
-func (s *Service) TaskPage(ctx context.Context) (TaskPage, error) {
-	page := TaskPage{Number: 1, PageSize: 20}
+func (s *Service) TaskPage(ctx context.Context, query domain.TaskQuery) (TaskPage, error) {
+	page := TaskPage{Number: query.Page, PageSize: query.PageSize}
 	err := s.db.Read(ctx, func(tx *store.Tx) error {
 		page.ObservedAt = s.now().UTC()
 		var err error
@@ -100,10 +101,16 @@ func (s *Service) TaskPage(ctx context.Context) (TaskPage, error) {
 		if err != nil {
 			return err
 		}
-		for _, count := range page.StatusCounts {
-			page.Total += count
+		for status, count := range page.StatusCounts {
+			if len(query.Statuses) == 0 || slices.Contains(query.Statuses, status) {
+				page.Total += count
+			}
 		}
-		page.Items, err = tx.LatestTasks(ctx, page.PageSize)
+		// Check before multiplying: a valid page number can overflow OFFSET.
+		if page.Total == 0 || page.Number-1 > int64((page.Total-1)/page.PageSize) {
+			return nil
+		}
+		page.Items, err = tx.TaskPage(ctx, query, page.ObservedAt)
 		if err != nil {
 			return err
 		}

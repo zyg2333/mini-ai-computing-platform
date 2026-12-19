@@ -45,7 +45,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 按提交序号倒序列出最近 20 项任务和全部状态计数 */
+        /**
+         * 按状态筛选任务，排序后分页返回，并统计全部任务的状态
+         * @description 默认按提交序号倒序。排序值相同时按提交序号升序。
+         *     页码超出最后一页时 items 为空，total 仍为符合筛选条件的任务数。
+         *     只有 status 可重复，未定义的参数或非法参数值返回 INVALID_ARGUMENT。
+         */
         get: operations["listTasks"];
         put?: never;
         /** 提交任务，返回放行位置或排队原因 */
@@ -166,9 +171,12 @@ export interface components {
         };
         TaskList: {
             items: components["schemas"]["Task"][];
+            /** @description 符合筛选条件的任务数 */
             total: number;
+            /** Format: int64 */
             page: number;
             pageSize: number;
+            /** @description 全部任务的状态计数，不受筛选和分页影响 */
             statusCounts: {
                 QUEUED: number;
                 RUNNING: number;
@@ -286,7 +294,7 @@ export interface components {
             /** @enum {string} */
             code: "INVALID_ARGUMENT";
             details: {
-                /** @description API 字段名，请求体整体有误时为 null */
+                /** @description API 字段名或查询参数名，请求体整体有误时为 null */
                 field: string | null;
                 reason: string;
             };
@@ -450,7 +458,15 @@ export interface operations {
     };
     listTasks: {
         parameters: {
-            query?: never;
+            query?: {
+                page?: number;
+                pageSize?: number;
+                /** @description 按提交序号、申请 GPU 数或响应中的等待秒数排序 */
+                sort?: "submitted" | "requestedGpus" | "waitSeconds";
+                order?: "asc" | "desc";
+                /** @description 选择一种或多种状态，省略时返回全部状态的任务 */
+                status?: components["schemas"]["TaskStatus"][];
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -464,6 +480,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskList"];
+                };
+            };
+            /** @description 列表查询参数不合法，details.field 为出错的参数名 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvalidArgument"];
                 };
             };
             500: components["responses"]["500"];

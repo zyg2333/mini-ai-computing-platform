@@ -12,7 +12,7 @@ import { useTaskDetail } from "./features/tasks/useTaskDetail";
 import { useTasks } from "./features/tasks/useTasks";
 
 export function Console({ api }: { api: ApiClient }) {
-  const { tasks, refreshTasks } = useTasks(api);
+  const { tasks, refreshTasks, view, setView } = useTasks(api);
   const { cluster, refreshCluster } = useCluster(api);
   // 关闭后保留 ID，抽屉退出时仍显示原任务。
   const [detailTarget, setDetailTarget] = useState<{
@@ -81,6 +81,8 @@ export function Console({ api }: { api: ApiClient }) {
         <Panel title="任务">
           <TaskTable
             query={tasks}
+            view={view}
+            onViewChange={setView}
             api={api}
             refresh={refreshAfterWrite}
             openId={openId}

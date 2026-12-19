@@ -15,6 +15,22 @@ const (
 	Canceled  TaskStatus = "CANCELED"
 )
 
+type TaskSort string
+
+const (
+	SortSubmitted     TaskSort = "submitted"
+	SortRequestedGPUs TaskSort = "requestedGpus"
+	SortWaitSeconds   TaskSort = "waitSeconds"
+)
+
+type TaskQuery struct {
+	Page      int64
+	PageSize  int
+	Statuses  []TaskStatus
+	Sort      TaskSort
+	Ascending bool
+}
+
 // The zero value represents a task before submission.
 var states = map[TaskStatus]struct {
 	next     []TaskStatus

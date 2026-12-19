@@ -219,7 +219,12 @@ func (h *handler) getTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) listTasks(w http.ResponseWriter, r *http.Request) {
-	page, err := h.tasks.TaskPage(r.Context())
+	query, invalid := parseTaskQuery(r.URL.RawQuery)
+	if invalid != nil {
+		writeJSON(w, http.StatusBadRequest, invalid)
+		return
+	}
+	page, err := h.tasks.TaskPage(r.Context(), query)
 	if err != nil {
 		writeServiceError(w, r, err)
 		return
@@ -231,7 +236,7 @@ func (h *handler) listTasks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, struct {
 		Items        []taskView                `json:"items"`
 		Total        int                       `json:"total"`
-		Page         int                       `json:"page"`
+		Page         int64                     `json:"page"`
 		PageSize     int                       `json:"pageSize"`
 		StatusCounts map[domain.TaskStatus]int `json:"statusCounts"`
 	}{items, page.Total, page.Number, page.PageSize, page.StatusCounts})

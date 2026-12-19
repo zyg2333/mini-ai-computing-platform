@@ -103,4 +103,8 @@ func TestTaskDetailExplainsQueueAsTheListDoes(t *testing.T) {
 	if got := getTaskDetail(t, h, e.ID).QueueReason; got == nil || got.Kind != "BLOCKED_BY_HEAD" {
 		t.Errorf("E queue reason = %+v, want BLOCKED_BY_HEAD", got)
 	}
+	page := listTasksWith(t, h, "status=QUEUED&sort=requestedGpus&order=asc&pageSize=1")
+	if page.Page != 1 || page.Total != 2 || !reflect.DeepEqual(page.Items, []taskView{getTaskDetail(t, h, e.ID).taskView}) {
+		t.Errorf("expected only E with the same reason as in its detail, got %+v", page)
+	}
 }

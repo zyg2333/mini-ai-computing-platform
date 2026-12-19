@@ -1,5 +1,5 @@
 import createClient, { type ClientOptions } from "openapi-fetch";
-import type { components, paths } from "./schema";
+import type { components, operations, paths } from "./schema";
 
 type SubmitTask = components["schemas"]["SubmitTask"];
 // 申请量以数字原文传入，避免序列化前丢失精度。
@@ -8,6 +8,9 @@ export type TaskSubmission = Omit<SubmitTask, "requestedGpus"> & {
 };
 type ErrorBody = components["schemas"]["Error"];
 export type TaskOperation = components["schemas"]["TaskOperation"];
+export type TaskQuery = NonNullable<
+  operations["listTasks"]["parameters"]["query"]
+>;
 
 export class ApiError extends Error {
   readonly kind: "api" | "connection";
@@ -86,9 +89,12 @@ export function createApiClient(fetch?: ClientOptions["fetch"]) {
         }),
       );
     },
-    listTasks(signal: AbortSignal) {
+    listTasks(query: TaskQuery, signal: AbortSignal) {
       return readResponse(
-        client.GET("/api/tasks", { signal: querySignal(signal) }),
+        client.GET("/api/tasks", {
+          params: { query },
+          signal: querySignal(signal),
+        }),
       );
     },
     getTask(id: string, signal: AbortSignal) {

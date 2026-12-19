@@ -15,6 +15,7 @@ import (
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/service/servicetest"
 )
 
 type taskView struct {
@@ -71,17 +72,24 @@ func TestSubmitPlacesTasksThenExplainsQueue(t *testing.T) {
 }
 
 type taskList struct {
-	Items                 []taskView
-	Total, Page, PageSize int
-	StatusCounts          map[string]int
+	Items           []taskView
+	Total, PageSize int
+	Page            int64
+	StatusCounts    map[string]int
 }
 
 func listTasks(t *testing.T, h http.Handler) taskList {
 	t.Helper()
+	return listTasksWith(t, h, "")
+}
+
+func listTasksWith(t *testing.T, h http.Handler, query string) taskList {
+	t.Helper()
 	var page taskList
 	req := httptest.NewRequest("GET", "/api/tasks", nil)
+	req.URL.RawQuery = query
 	if got := serveContractJSON(t, h, req, &page); got != 200 {
-		t.Fatalf("GET /api/tasks returned %d, want 200", got)
+		t.Fatalf("GET %s returned %d, want 200", req.URL, got)
 	}
 	return page
 }
@@ -107,6 +115,99 @@ func TestDefaultTaskPageCountsAllStatusesAndReturnsNewestTwenty(t *testing.T) {
 		if want := submissions[24-i]; !reflect.DeepEqual(task, want) {
 			t.Errorf("item %d = %+v, want %+v", i, task, want)
 		}
+	}
+	second := listTasksWith(t, h, "page=2")
+	if second.Page != 2 || second.PageSize != 20 || second.Total != 25 || len(second.Items) != 5 ||
+		second.Items[0].Name != "T5" || second.Items[4].Name != "T1" {
+		t.Fatalf("second page = %+v", second)
+	}
+	for _, number := range []int64{3, 1<<60 + 1} {
+		last := listTasksWith(t, h, fmt.Sprintf("page=%d", number))
+		if last.Page != number || last.Total != 25 || last.Items == nil || len(last.Items) != 0 {
+			t.Errorf("past last page = %+v", last)
+		}
+	}
+}
+
+func TestTaskListFiltersBeforePagingButCountsAllStatuses(t *testing.T) {
+	h := newTestPlatform(t).handler(httpapi.Options{})
+	var tasks []taskView
+	for i := 1; i <= 25; i++ {
+		tasks = append(tasks, submitTask(t, h, fmt.Sprintf("T%d", i), 1))
+	}
+	first := changeTask(t, h, tasks[0].ID, "complete", true)
+	changeTask(t, h, tasks[24].ID, "cancel", true)
+	all := listTasks(t, h)
+	active := listTasksWith(t, h, "status=QUEUED&status=RUNNING")
+	second := listTasksWith(t, h, "status=QUEUED&status=RUNNING&page=2")
+	completed := listTasksWith(t, h, "status=COMPLETED")
+	queued := listTasksWith(t, h, "status=QUEUED&status=QUEUED&pageSize=100")
+	want := map[string]int{"QUEUED": 17, "RUNNING": 6, "COMPLETED": 1, "CANCELED": 1}
+	for _, page := range []taskList{all, active, second, completed, queued} {
+		if !reflect.DeepEqual(page.StatusCounts, want) {
+			t.Errorf("statusCounts = %v, want %v", page.StatusCounts, want)
+		}
+	}
+	if all.Total != 25 || active.Total != 23 || second.Total != 23 || len(active.Items) != 20 || len(second.Items) != 3 {
+		t.Fatalf("unexpected totals or page sizes: all %d, active %d/%d, second %d/%d",
+			all.Total, len(active.Items), active.Total, len(second.Items), second.Total)
+	}
+	for i, task := range append(active.Items, second.Items...) {
+		if task.ID != tasks[23-i].ID || (task.Status != "QUEUED" && task.Status != "RUNNING") {
+			t.Errorf("unexpected active item %d: %+v", i, task)
+		}
+	}
+	if completed.Total != 1 || !reflect.DeepEqual(completed.Items, []taskView{first}) {
+		t.Errorf("completed = %+v", completed)
+	}
+	if queued.Total != 17 || len(queued.Items) != 17 || queued.PageSize != 100 {
+		t.Errorf("duplicate status filter = %+v", queued)
+	}
+}
+
+func TestTaskListBreaksTiesBySubmissionSequence(t *testing.T) {
+	p := testPlatformWith(t, nil, servicetest.WithTaskIDs(3, 2, 1))
+	h := p.handler(httpapi.Options{})
+	x := submitTask(t, h, "X", 1)
+	y := submitTask(t, h, "Y", 1)
+	z := submitTask(t, h, "Z", 2)
+	if x.SubmittedAt != y.SubmittedAt || x.ID <= y.ID {
+		t.Fatal("expected equal timestamps and Y's ID to precede X's")
+	}
+	for _, tc := range []struct {
+		query string
+		want  []taskView
+	}{
+		{"sort=submitted&order=asc", []taskView{x, y, z}},
+		{"sort=requestedGpus", []taskView{z, x, y}},
+		{"sort=requestedGpus&order=asc", []taskView{x, y, z}},
+		{"sort=requestedGpus&pageSize=1&page=2", []taskView{x}},
+	} {
+		if got := listTasksWith(t, h, tc.query).Items; !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s returned %+v, want %+v", tc.query, got, tc.want)
+		}
+	}
+}
+
+func TestTaskListRejectsInvalidQueryParameters(t *testing.T) {
+	h := newTestPlatform(t).handler(httpapi.Options{})
+	for _, query := range []string{
+		"pageSize=0", "pageSize=101", "pageSize=1.5", "page=0", "page=-1", "page=",
+		"page=1&page=2", "page=9223372036854775808", "sort=name", "order=up",
+		"status=FAILED", "status=QUEUED&status=FAILED", "status=", "unknown=1", "sort=%zz",
+	} {
+		t.Run(query, func(t *testing.T) {
+			field, _, _ := strings.Cut(query, "=")
+			var got struct {
+				Code    string
+				Details struct{ Field, Reason string }
+			}
+			req := httptest.NewRequest("GET", "/api/tasks?"+query, nil)
+			status := serveContractJSON(t, h, req, &got)
+			if status != 400 || got.Code != "INVALID_ARGUMENT" || got.Details.Field != field || got.Details.Reason == "" {
+				t.Errorf("got %d %+v, want 400 INVALID_ARGUMENT for %s", status, got, field)
+			}
+		})
 	}
 }
 
@@ -232,6 +333,32 @@ func TestWaitSecondsUsesOneClockReadingPerRequest(t *testing.T) {
 	assertWait(0, 4, 0, 0) // rollback cannot produce negative waits
 }
 
+func TestWaitSortUsesOneObservationForQueuedAndCanceledTasks(t *testing.T) {
+	now := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	p := testPlatformWith(t, nil, service.WithClock(func() time.Time {
+		at := now
+		now = now.Add(time.Second)
+		return at
+	}))
+	h := p.handler(httpapi.Options{})
+	a, b, c := submitABC(t, h) // startup at 0, submissions at 1, 2, 3
+	c.WaitSeconds = 1
+	if got := listTasksWith(t, h, "sort=waitSeconds&order=desc").Items; !reflect.DeepEqual(got, []taskView{c, a, b}) {
+		t.Fatalf("waiting at second 4 = %+v, want C (1s), A (0s), B (0s)", got)
+	}
+	d := submitTask(t, h, "D", 1)
+	d = changeTask(t, h, d.ID, "cancel", true)
+	c.WaitSeconds = 4
+	if got := listTasksWith(t, h, "sort=waitSeconds&order=asc").Items; !reflect.DeepEqual(got, []taskView{a, b, d, c}) {
+		t.Fatalf("waiting at second 7 = %+v, want A, B, D (1s), C (4s)", got)
+	}
+	now = now.Add(-time.Minute)
+	c.WaitSeconds = 0
+	if got := listTasksWith(t, h, "sort=waitSeconds").Items; !reflect.DeepEqual(got, []taskView{d, a, b, c}) {
+		t.Fatalf("after clock rollback = %+v, want D (1s), A, B, C (0s)", got)
+	}
+}
+
 func TestWaitSecondsAcrossSecondBoundary(t *testing.T) {
 	base := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 	now := base
@@ -255,6 +382,10 @@ func TestWaitSecondsAcrossSecondBoundary(t *testing.T) {
 		if task.WaitSeconds != 0 {
 			t.Errorf("%s waited %d seconds, want 0", task.Name, task.WaitSeconds)
 		}
+	}
+	sorted := listTasksWith(t, h, "sort=waitSeconds&order=desc").Items
+	if !reflect.DeepEqual(sorted, []taskView{items[2], items[1], c}) {
+		t.Errorf("expected A, B, C tied at 0 seconds, got %+v", sorted)
 	}
 }
 

@@ -7,7 +7,13 @@ import {
 } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
-import { emptyList, renderApp, taskRow, unresponsiveFetch } from "./testApp";
+import {
+  emptyList,
+  renderApp,
+  taskPage,
+  taskRow,
+  unresponsiveFetch,
+} from "./testApp";
 
 type Task = components["schemas"]["Task"];
 type TaskList = components["schemas"]["TaskList"];
@@ -92,6 +98,123 @@ test("任务表格显示结构化的排队原因、位置、等待时长和本�
   expect(overview.getByText("排队").nextElementSibling?.textContent).toBe("2");
 });
 
+test("状态按钮显示全量计数，单选后只请求该状态，选择全部清除筛选", async () => {
+  const completed: Task = {
+    ...running,
+    id: "c0123456-8910-4000-8000-000000000003",
+    name: "C",
+    status: "COMPLETED",
+    placement: null,
+    endedAt: running.admittedAt,
+  };
+  const all = taskPage(queued, running, completed);
+  const filters: string[][] = [];
+  renderApp({
+    tasks: async (request) => {
+      const status = new URL(request.url).searchParams.getAll("status");
+      filters.push(status);
+      const items = status.length
+        ? all.items.filter((t) => status.includes(t.status))
+        : all.items;
+      return Response.json({
+        ...all,
+        items,
+        total: items.length,
+      } satisfies TaskList);
+    },
+  });
+  const table = within(screen.getByRole("region", { name: "任务" }));
+  await table.findByText("X · b0123456");
+  const filter = (name: string) => table.getByRole("button", { name });
+  expect(filter("全部 3").getAttribute("aria-pressed")).toBe("true");
+  expect(filter("已完成 1")).toBeTruthy();
+  expect(filter("已取消 0")).toBeTruthy();
+  fireEvent.click(filter("排队 1"));
+  await table.findByText("X · b0123456");
+  expect(table.queryByText("RUNNING")).toBeNull();
+  expect(filter("排队 1").getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(filter("运行 1"));
+  await table.findByText("train-v1 · d4e5f6a7");
+  expect(table.queryByText("QUEUED")).toBeNull();
+  fireEvent.click(filter("全部 3"));
+  await waitFor(() =>
+    expect(filters).toEqual([[], ["QUEUED"], ["RUNNING"], []]),
+  );
+  expect(table.getByText("COMPLETED")).toBeTruthy();
+});
+
+test("点击列标题按提交顺序、GPU 或等待时长排序，再次点击切换方向", async () => {
+  const sorts: [string | null, string | null][] = [];
+  renderApp({
+    tasks: async (request) => {
+      const params = new URL(request.url).searchParams;
+      sorts.push([params.get("sort"), params.get("order")]);
+      return Response.json(taskPage(running));
+    },
+  });
+  const table = within(screen.getByRole("region", { name: "任务" }));
+  await table.findByText("RUNNING");
+  const header = (name: string) => table.getByRole("columnheader", { name });
+  expect(header("提交时间").getAttribute("aria-sort")).toBe("descending");
+  for (const [title, sort, order] of [
+    ["提交时间", "submitted", "asc"],
+    ["GPU", "requestedGpus", "desc"],
+    ["GPU", "requestedGpus", "asc"],
+    ["等待", "waitSeconds", "desc"],
+  ]) {
+    fireEvent.click(header(title));
+    await waitFor(() => expect(sorts.at(-1)).toEqual([sort, order]));
+    await table.findByText("RUNNING");
+    expect(header(title).getAttribute("aria-sort")).toBe(
+      order === "asc" ? "ascending" : "descending",
+    );
+  }
+});
+
+function numberedTasks(task: Task, count: number) {
+  return Array.from({ length: count }, (_, i) => ({
+    ...task,
+    name: `T${i + 1}`,
+    id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
+  }));
+}
+
+test("排队任务从 41 项降到 21 项，第 3 页为空时自动请求第 2 页", async () => {
+  const tasks = numberedTasks(queued, 41).reverse();
+  const pages: number[] = [];
+  renderApp({
+    tasks: async (request) => {
+      const params = new URL(request.url).searchParams;
+      const page = Number(params.get("page") ?? 1);
+      const filtered = params.get("status") === "QUEUED";
+      if (filtered) pages.push(page);
+      // 翻页前有 41 项排队，翻页时最早的 20 项已取消。
+      const remaining = page === 1 ? 41 : 21;
+      return Response.json({
+        page,
+        pageSize: 20,
+        total: filtered ? remaining : 42,
+        items: tasks.slice(0, remaining).slice((page - 1) * 20, page * 20),
+        statusCounts: {
+          QUEUED: remaining,
+          RUNNING: 1,
+          COMPLETED: 0,
+          CANCELED: 41 - remaining,
+        },
+      } satisfies TaskList);
+    },
+  });
+  const table = within(screen.getByRole("region", { name: "任务" }));
+  fireEvent.click(await table.findByRole("button", { name: "排队 41" }));
+  fireEvent.click(await table.findByRole("button", { name: "页 3" }));
+  await table.findByText("T21 · 00000000");
+  expect(
+    table.getByRole("button", { name: "页 2", current: "page" }),
+  ).toBeTruthy();
+  expect(table.queryByRole("button", { name: "页 3" })).toBeNull();
+  expect(pages).toEqual([1, 3, 2]);
+});
+
 function fillTask(name: string, gpuCount: string) {
   const form = within(screen.getByRole("region", { name: "提交任务" }));
   const nameInput = form.getByLabelText<HTMLInputElement>("名称");
@@ -101,6 +224,63 @@ function fillTask(name: string, gpuCount: string) {
   fireEvent.change(gpus, { target: { value: gpuCount } });
   return { form, nameInput, gpus, button };
 }
+
+test("提交任务后仍按原状态、排序和页码刷新，不插入筛选之外的新任务", async () => {
+  const history = numberedTasks(
+    {
+      ...running,
+      status: "COMPLETED",
+      endedAt: running.admittedAt,
+      placement: null,
+    },
+    21,
+  );
+  let submitted = false;
+  const refreshed: URLSearchParams[] = [];
+  renderApp({
+    tasks: async (request) => {
+      if (request.method === "POST") {
+        submitted = true;
+        return Response.json(running, { status: 201 });
+      }
+      const params = new URL(request.url).searchParams;
+      if (submitted) refreshed.push(params);
+      const page = Number(params.get("page") ?? 1);
+      const items =
+        params.get("sort") === "requestedGpus" ? history : history.toReversed();
+      return Response.json({
+        page,
+        pageSize: 20,
+        total: 21,
+        items: items.slice((page - 1) * 20, page * 20),
+        statusCounts: {
+          ...emptyList.statusCounts,
+          COMPLETED: 21,
+          RUNNING: submitted ? 1 : 0,
+        },
+      } satisfies TaskList);
+    },
+  });
+  const table = within(screen.getByRole("region", { name: "任务" }));
+  fireEvent.click(await table.findByRole("button", { name: "已完成 21" }));
+  await table.findByText("T21 · 00000000");
+  fireEvent.click(table.getByRole("columnheader", { name: "GPU" }));
+  fireEvent.click(await table.findByRole("button", { name: "页 2" }));
+  await table.findByText("T21 · 00000000");
+  fireEvent.click(fillTask("train-v1", "4").button);
+  await table.findByRole("button", { name: "运行 1" });
+  expect(refreshed.map((params) => Object.fromEntries(params))).toEqual([
+    {
+      page: "2",
+      pageSize: "20",
+      sort: "requestedGpus",
+      order: "desc",
+      status: "COMPLETED",
+    },
+  ]);
+  expect(table.getByText("T21 · 00000000")).toBeTruthy();
+  expect(table.queryByText("train-v1 · d4e5f6a7")).toBeNull();
+});
 
 test.each([
   [running, "已放行 train-v1 到 node-a 槽位 0–3", "success"],

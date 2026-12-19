@@ -342,6 +342,14 @@ body {
   overflow-wrap: anywhere;
 }
 
+.task-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .task-row {
   cursor: pointer;
 }

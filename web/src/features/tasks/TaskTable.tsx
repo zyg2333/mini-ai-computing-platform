@@ -20,50 +20,102 @@ import {
   waitDuration,
 } from "./display";
 import { changeFeedback, type TaskAction } from "./feedback";
+import type { TaskListView } from "./useTasks";
 
-const columns: TableColumnsType<Task> = [
-  {
-    title: "任务",
-    key: "task",
-    className: "task-name",
-    // 点击由行处理。按钮让键盘也能打开详情。
-    render: (_, task) => (
-      <button type="button" className="task-open" aria-haspopup="dialog">
-        {taskLabel(task)}
-      </button>
-    ),
-  },
-  { title: "GPU", dataIndex: "requestedGpus", width: 68, align: "right" },
-  {
-    title: "状态",
-    key: "status",
-    width: 130,
-    render: (_, task) => (
-      <Tag color={statusColors[task.status]}>{task.status}</Tag>
-    ),
-  },
-  {
-    title: "位置或排队原因",
-    key: "location",
-    render: (_, task) => taskLocation(task),
-  },
-  {
-    title: "等待",
-    key: "wait",
-    width: 110,
-    render: (_, task) => waitDuration(task.waitSeconds),
-  },
-  {
-    title: "提交时间",
-    key: "submittedAt",
-    width: 190,
-    render: (_, task) => (
-      <time dateTime={task.submittedAt}>{localTime(task.submittedAt)}</time>
-    ),
-  },
-];
+function columns(view: TaskListView): TableColumnsType<Task> {
+  function sortable(key: TaskListView["sort"]) {
+    return {
+      key,
+      sorter: true,
+      sortOrder:
+        view.sort !== key ? null : view.order === "asc" ? "ascend" : "descend",
+    } as const;
+  }
+  return [
+    {
+      title: "任务",
+      key: "task",
+      className: "task-name",
+      // 点击由行处理。按钮让键盘也能打开详情。
+      render: (_, task) => (
+        <button type="button" className="task-open" aria-haspopup="dialog">
+          {taskLabel(task)}
+        </button>
+      ),
+    },
+    {
+      title: "GPU",
+      dataIndex: "requestedGpus",
+      width: 88,
+      align: "right",
+      ...sortable("requestedGpus"),
+    },
+    {
+      title: "状态",
+      key: "status",
+      width: 130,
+      render: (_, task) => (
+        <Tag color={statusColors[task.status]}>{task.status}</Tag>
+      ),
+    },
+    {
+      title: "位置或排队原因",
+      key: "location",
+      render: (_, task) => taskLocation(task),
+    },
+    {
+      title: "等待",
+      ...sortable("waitSeconds"),
+      width: 110,
+      render: (_, task) => waitDuration(task.waitSeconds),
+    },
+    {
+      title: "提交时间",
+      ...sortable("submitted"),
+      width: 190,
+      render: (_, task) => (
+        <time dateTime={task.submittedAt}>{localTime(task.submittedAt)}</time>
+      ),
+    },
+  ];
+}
 
 type TaskList = components["schemas"]["TaskList"];
+
+const filters = [
+  [undefined, "全部"],
+  ["QUEUED", "排队"],
+  ["RUNNING", "运行"],
+  ["COMPLETED", "已完成"],
+  ["CANCELED", "已取消"],
+] as const;
+
+function StatusFilters({
+  counts,
+  selected,
+  onSelect,
+}: {
+  counts?: TaskList["statusCounts"];
+  selected?: Task["status"];
+  onSelect: (status?: Task["status"]) => void;
+}) {
+  const total =
+    counts && Object.values(counts).reduce((sum, count) => sum + count, 0);
+  return (
+    <div className="task-filters" role="group" aria-label="按状态筛选">
+      {filters.map(([status, label]) => (
+        <Button
+          key={label}
+          type={selected === status ? "primary" : "default"}
+          aria-pressed={selected === status}
+          onClick={() => onSelect(status)}
+        >
+          {`${label} ${(status ? counts?.[status] : total) ?? "—"}`}
+        </Button>
+      ))}
+    </div>
+  );
+}
 
 function isActive(task: Task) {
   return task.status === "RUNNING" || task.status === "QUEUED";
@@ -117,6 +169,8 @@ function useTaskActions(api: ApiClient, refresh: () => void) {
 
 export function TaskTable({
   query,
+  view,
+  onViewChange,
   api,
   refresh,
   openId,
@@ -124,6 +178,8 @@ export function TaskTable({
   onHover,
 }: {
   query: UseQueryResult<TaskList>;
+  view: TaskListView;
+  onViewChange: (view: TaskListView) => void;
   api: ApiClient;
   refresh: () => void;
   /** 详情抽屉中打开的任务。 */
@@ -184,6 +240,11 @@ export function TaskTable({
     <>
       {holder}
       <QueryNotice query={query} />
+      <StatusFilters
+        counts={query.data?.statusCounts}
+        selected={view.status}
+        onSelect={(status) => onViewChange({ ...view, status, page: 1 })}
+      />
       {!query.isLoadingError && (
         <Table<Task>
           className={query.isRefetchError ? "stale-data" : undefined}
@@ -199,9 +260,33 @@ export function TaskTable({
           tableLayout="fixed"
           dataSource={query.data?.items}
           loading={query.isPending}
-          columns={[...columns, actions]}
-          pagination={false}
-          scroll={{ x: 940 }}
+          columns={[...columns(view), actions]}
+          sortDirections={["descend", "ascend", "descend"]}
+          onChange={(pagination, _, sorter, { action }) => {
+            if (action === "paginate") {
+              onViewChange({ ...view, page: pagination.current ?? 1 });
+              return;
+            }
+            if (Array.isArray(sorter) || !sorter.order) return;
+            onViewChange({
+              ...view,
+              page: 1,
+              sort: sorter.columnKey as TaskListView["sort"],
+              order: sorter.order === "ascend" ? "asc" : "desc",
+            });
+          }}
+          pagination={
+            query.data
+              ? {
+                  current: view.page,
+                  pageSize: query.data.pageSize,
+                  total: query.data.total,
+                  showSizeChanger: false,
+                  hideOnSinglePage: true,
+                }
+              : false
+          }
+          scroll={{ x: 960 }}
           size="middle"
         />
       )}

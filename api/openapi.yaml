@@ -41,7 +41,49 @@ paths:
   /api/tasks:
     get:
       operationId: listTasks
-      summary: 按提交序号倒序列出最近 20 项任务和全部状态计数
+      summary: 按状态筛选任务，排序后分页返回，并统计全部任务的状态
+      description: |
+        默认按提交序号倒序。排序值相同时按提交序号升序。
+        页码超出最后一页时 items 为空，total 仍为符合筛选条件的任务数。
+        只有 status 可重复，未定义的参数或非法参数值返回 INVALID_ARGUMENT。
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: sort
+          in: query
+          description: 按提交序号、申请 GPU 数或响应中的等待秒数排序
+          schema:
+            type: string
+            enum: [submitted, requestedGpus, waitSeconds]
+            default: submitted
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+        - name: status
+          in: query
+          description: 选择一种或多种状态，省略时返回全部状态的任务
+          style: form
+          explode: true
+          schema:
+            type: array
+            minItems: 1
+            items:
+              $ref: "#/components/schemas/TaskStatus"
       responses:
         "200":
           description: 任务列表
@@ -49,6 +91,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TaskList"
+        "400":
+          description: 列表查询参数不合法，details.field 为出错的参数名
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvalidArgument"
         "500":
           $ref: "#/components/responses/500"
     post:
@@ -228,14 +276,18 @@ components:
         total:
           type: integer
           minimum: 0
+          description: 符合筛选条件的任务数
         page:
           type: integer
+          format: int64
           minimum: 1
         pageSize:
           type: integer
           minimum: 1
+          maximum: 100
         statusCounts:
           type: object
+          description: 全部任务的状态计数，不受筛选和分页影响
           additionalProperties: false
           required: [QUEUED, RUNNING, COMPLETED, CANCELED]
           properties:
@@ -477,7 +529,7 @@ components:
                 field:
                   type: string
                   nullable: true
-                  description: API 字段名，请求体整体有误时为 null
+                  description: API 字段名或查询参数名，请求体整体有误时为 null
                 reason:
                   type: string
                   minLength: 1

@@ -3,10 +3,14 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
+
+	"modernc.org/sqlite"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 )
@@ -37,8 +41,62 @@ func (t *Tx) Tasks(ctx context.Context, id *string) ([]domain.Task, error) {
 	return t.queryTasks(ctx, " ORDER BY submission_seq")
 }
 
-func (t *Tx) LatestTasks(ctx context.Context, limit int) ([]domain.Task, error) {
-	return t.queryTasks(ctx, " ORDER BY submission_seq DESC LIMIT ?", limit)
+// Use the same nanosecond timestamps and domain rule as the response. SQLite's
+// built-in date functions lose precision before the subtraction.
+func init() {
+	sqlite.MustRegisterDeterministicScalarFunction("task_wait_seconds", 4, taskWaitSeconds)
+}
+
+func taskWaitSeconds(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+	var times [4]*time.Time
+	for i, arg := range args {
+		if arg == nil && (i == 1 || i == 2) {
+			continue // admitted_at and ended_at are nullable.
+		}
+		value, ok := arg.(string)
+		if !ok {
+			return nil, fmt.Errorf("invalid task timestamp %T", arg)
+		}
+		at, err := time.Parse(time.RFC3339Nano, value)
+		if err != nil {
+			return nil, err
+		}
+		times[i] = &at
+	}
+	task := domain.Task{SubmittedAt: *times[0], AdmittedAt: times[1], EndedAt: times[2]}
+	return task.WaitSeconds(*times[3]), nil
+}
+
+func (t *Tx) TaskPage(ctx context.Context, query domain.TaskQuery, observedAt time.Time) ([]domain.Task, error) {
+	var clause string
+	var args []any
+	if n := len(query.Statuses); n > 0 {
+		clause = " WHERE status IN (?" + strings.Repeat(",?", n-1) + ")"
+		for _, status := range query.Statuses {
+			args = append(args, status)
+		}
+	}
+	clause += " ORDER BY "
+	switch query.Sort {
+	case domain.SortSubmitted:
+		clause += "submission_seq"
+	case domain.SortRequestedGPUs:
+		clause += "requested_gpus"
+	case domain.SortWaitSeconds:
+		clause += "task_wait_seconds(submitted_at, admitted_at, ended_at, ?)"
+		args = append(args, observedAt.Format(time.RFC3339Nano))
+	default:
+		return nil, fmt.Errorf("unknown task sort %q", query.Sort)
+	}
+	if !query.Ascending {
+		clause += " DESC"
+	}
+	if query.Sort != domain.SortSubmitted {
+		clause += ", submission_seq ASC"
+	}
+	offset := (query.Page - 1) * int64(query.PageSize)
+	clause += " LIMIT ? OFFSET ?"
+	return t.queryTasks(ctx, clause, append(args, query.PageSize, offset)...)
 }
 
 func (t *Tx) TaskStatusCounts(ctx context.Context) (map[domain.TaskStatus]int, error) {
