@@ -2,9 +2,7 @@ package service_test
 
 import (
 	"bytes"
-	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
 	"path/filepath"
 	"reflect"
@@ -129,52 +127,38 @@ func requireRejectedRestart(t *testing.T, path string, before servicetest.Snapsh
 }
 
 func TestScaleUpRollsBackAndCanRetry(t *testing.T) {
-	const addNode = "node-a:4,node-b:2,node-c:1"
-	const growNode = "node-a:6,node-b:2"
-	for _, tc := range []struct{ name, nodes, trigger string }{
-		{"insert node", addNode, "INSERT ON nodes WHEN NEW.name = 'node-c'"},
-		{"insert first slot", addNode, "INSERT ON slots WHEN NEW.node_name = 'node-c'"},
-		{"update capacity", growNode, "UPDATE OF capacity ON nodes WHEN NEW.name = 'node-a'"},
-		{"insert last slot", growNode, "INSERT ON slots WHEN NEW.node_name = 'node-a' AND NEW.slot_number = 5"},
-		{"admission event", addNode, `INSERT ON task_events
-			WHEN NEW.kind = 'ADMITTED' AND NEW.task_id = (SELECT id FROM tasks WHERE name = 'C')`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			restart := func(path string) servicetest.Snapshot {
-				t.Helper()
-				p := startPlatform(t, path, []string{"--nodes=" + tc.nodes},
-					service.WithClock(func() time.Time { return fixedTime.Add(time.Hour) }))
-				servicetest.CheckInvariants(t, p.svc, domain.RunnableFirst)
-				after := servicetest.ReadSnapshot(t, p.svc)
-				p.checkAndClose()
-				return after
-			}
-			dir := t.TempDir()
-			baseline := filepath.Join(dir, "baseline.db")
-			seedFullCluster(t, baseline)
-			want := restart(baseline)
+	addNode := []writeFault{
+		{"insert node", "INSERT ON nodes WHEN NEW.name = 'node-c'"},
+		{"insert first slot", "INSERT ON slots WHEN NEW.node_name = 'node-c'"},
+	}
+	testScaleUpRollback(t, "node-a:4,node-b:2,node-c:1", append(addNode, admissionFaults("C")...))
+	testScaleUpRollback(t, "node-a:6,node-b:2", []writeFault{
+		{"update capacity", "UPDATE OF capacity ON nodes WHEN NEW.name = 'node-a'"},
+		{"insert last slot", "INSERT ON slots WHEN NEW.node_name = 'node-a' AND NEW.slot_number = 5"},
+	})
+}
 
-			path := filepath.Join(dir, "platform.db")
+func testScaleUpRollback(t *testing.T, nodes string, faults []writeFault) {
+	t.Helper()
+	restart := func(t *testing.T, path string) servicetest.Snapshot {
+		t.Helper()
+		p := startPlatform(t, path, []string{"--nodes=" + nodes},
+			service.WithClock(func() time.Time { return fixedTime.Add(time.Hour) }))
+		after := servicetest.ReadSnapshot(t, p.svc)
+		p.checkAndClose()
+		return after
+	}
+	baseline := filepath.Join(t.TempDir(), "baseline.db")
+	seedFullCluster(t, baseline)
+	want := restart(t, baseline)
+	for _, fault := range faults {
+		t.Run(fault.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "platform.db")
 			before := seedFullCluster(t, path)
-			db, err := sql.Open("sqlite", path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			// Fail only this statement. The service must roll back all earlier writes.
-			marker := "injected failure: " + tc.name
-			trigger := fmt.Sprintf("CREATE TRIGGER fail_scale_up BEFORE %s BEGIN SELECT RAISE(ABORT, '%s'); END", tc.trigger, marker)
-			if _, err := db.ExecContext(t.Context(), trigger); err != nil {
-				t.Fatal(err)
-			}
-			err = requireRejectedRestart(t, path, before, domain.RunnableFirst, "--nodes="+tc.nodes)
-			if cause := errors.Unwrap(err); cause == nil || !strings.Contains(cause.Error(), marker) {
-				t.Fatalf("startup failed for an unexpected reason: %v", err)
-			}
-			if _, err := db.ExecContext(t.Context(), "DROP TRIGGER fail_scale_up"); err != nil {
-				t.Fatal(err)
-			}
-			if got := restart(path); !reflect.DeepEqual(got, want) {
+			injectWriteFailure(t, path, fault.trigger, func() error {
+				return requireRejectedRestart(t, path, before, domain.RunnableFirst, "--nodes="+nodes)
+			})
+			if got := restart(t, path); !reflect.DeepEqual(got, want) {
 				t.Errorf("retry = %+v, want clean restart %+v", got, want)
 			}
 		})
