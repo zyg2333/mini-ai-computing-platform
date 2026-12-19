@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/bench"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 )
 
 func TestGroupReport(t *testing.T) {
@@ -47,6 +48,28 @@ func TestGroupReport(t *testing.T) {
 	}
 }
 
+func TestReportParameters(t *testing.T) {
+	report, err := bench.Report()
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, _, ok := strings.Cut(report, "\n## ")
+	if !ok {
+		t.Fatal("missing report sections")
+	}
+	for _, parameter := range []string{
+		"make bench-sched", "人工算例使用 `node-a:4,node-b:2`，节点保护阈值 T=0。",
+		"随机实验拓扑 `node-a:4,node-b:2`", "随机实验拓扑 `node-a:8,node-b:8,node-c:4,node-d:2`",
+		"[1 2 3 4 5]", "每批 200 项", "随机实验的节点保护阈值 T=20。",
+		"大任务概率 30%", "小任务概率 70%", "1 到 ⌊Cmax / 2⌋",
+		"均值为 10 的指数分布", "t=0", "均值为 1/λ 的指数分布", "ρ=0.8，",
+	} {
+		if !strings.Contains(header, parameter) {
+			t.Errorf("missing %q in report header", parameter)
+		}
+	}
+}
+
 func TestReportHandCases(t *testing.T) {
 	got, err := bench.Report()
 	if err != nil {
@@ -61,8 +84,10 @@ func TestReportHandCases(t *testing.T) {
 		t.Fatalf("got %d hand case rows, want 10:\n%s", rows, table)
 	}
 	cases := handCases(t)
-	queue := map[string]string{"strict-fifo": "严格先来", "runnable-first": "可运行优先", "node-protection": "节点保护"}
-	placement := map[string]string{"best-fit": "Best Fit", "first-fit": "First Fit"}
+	queue := map[domain.QueuePolicy]string{
+		domain.StrictFIFO: "严格先来", domain.RunnableFirst: "可运行优先", domain.NodeProtection: "节点保护",
+	}
+	placement := map[domain.PlacementPolicy]string{domain.BestFit: "Best Fit", domain.FirstFit: "First Fit"}
 	for name, want := range map[string]int{
 		"M5-d2": 3, "M5-d6": 3, "3a-fragmentation": 2, "3b-preserve-large-node": 2,
 	} {
@@ -76,10 +101,36 @@ func TestReportHandCases(t *testing.T) {
 		for _, run := range cases[i].Runs {
 			m := run.Metrics
 			row := fmt.Sprintf("| %s | %s | %s | %.3f | %.3f | %.3f |", name,
-				queue[string(run.Policies.Queue)], placement[string(run.Policies.Placement)], m.MeanWait, m.MaxWait, m.Makespan)
+				queue[run.Policies.Queue], placement[run.Policies.Placement], m.MeanWait, m.MaxWait, m.Makespan)
 			if !strings.Contains(table, row) {
 				t.Errorf("missing hand result for %s %v in:\n%s", name, run.Policies, table)
 			}
+		}
+	}
+}
+
+func TestReportLargeTasks(t *testing.T) {
+	report, err := bench.Report()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Cross-checked from tasks occupying Cmax slots, using completion minus
+	// duration minus arrival. Both tables include a max below the all-task max.
+	for _, tc := range []struct {
+		heading string
+		row     string
+	}{
+		{"#### 大任务（申请 4 个 GPU）", "| 3 | 节点保护 | 47 | 64.037 | 109.879 |"},
+		{"#### 大任务（申请 4 个 GPU）", "| 2 | 可运行优先 | 70 | 96.942 | 181.627 |"},
+		{"#### 大任务（申请 8 个 GPU）", "| 2 | 严格先来 | 70 | 67.981 | 113.066 |"},
+	} {
+		_, rest, ok := strings.Cut(report, tc.heading)
+		if !ok {
+			t.Fatalf("missing %s", tc.heading)
+		}
+		table, _, _ := strings.Cut(rest, "\n### ")
+		if !strings.Contains(table, tc.row) {
+			t.Errorf("%s: missing %q", tc.heading, tc.row)
 		}
 	}
 }

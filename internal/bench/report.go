@@ -36,7 +36,7 @@ func Report() (string, error) {
 		RandomSeeds(), batchSize, randomThreshold.Seconds())
 	fmt.Fprintf(&out, "- Cmax 为最大节点容量。大任务概率 %.0f%%，申请 Cmax 个 GPU。小任务概率 %.0f%%，在 1 到 ⌊Cmax / 2⌋ 之间均匀抽取整数。\n",
 		largeProbability*100, (1-largeProbability)*100)
-	fmt.Fprintf(&out, "- 时长服从均值为 %d 的指数分布。首项在 t=0 到达，后续到达间隔服从均值为 1/λ 的指数分布。负载强度 ρ=%g，λ = ρ × GPU 总数 ÷（平均申请量 × 平均时长）。\n\n", meanDuration, load)
+	fmt.Fprintf(&out, "- 时长服从均值为 %d 的指数分布。首项在 t=0 到达，后续到达间隔服从均值为 1/λ 的指数分布。负载强度 ρ=%g，λ = ρ × GPU 总数 ÷（平均申请量 × 平均时长）。\n\n", meanDuration, randomLoadFactor)
 	out.WriteString("主表各格为 5 个种子的平均值 [最小, 最大]。三项指标均越小越好。只有 5 个种子的未舍入值都严格更小才判为更优，平局或方向不同时记为无一致差异。这一判定不代表统计显著性。\n\n")
 	if err := writeHandCases(&out, topologies[0]); err != nil {
 		return "", err

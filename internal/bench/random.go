@@ -29,7 +29,7 @@ const (
 	batchSize        = 200
 	largeProbability = 0.3
 	meanDuration     = 10
-	load             = 0.8
+	randomLoadFactor = 0.8
 )
 
 // RandomWorkload generates one batch to replay under every policy.
@@ -44,7 +44,7 @@ func RandomWorkload(topology domain.Topology, seed uint64) ([]Task, error) {
 	}
 	meanSmall := float64(1+smallMax) / 2
 	meanGPUs := largeProbability*float64(largest) + (1-largeProbability)*meanSmall
-	lambda := load * float64(total) / (meanGPUs * meanDuration)
+	lambda := randomLoadFactor * float64(total) / (meanGPUs * meanDuration)
 
 	rng := rand.New(rand.NewPCG(seed, 0))
 	tasks := make([]Task, batchSize)

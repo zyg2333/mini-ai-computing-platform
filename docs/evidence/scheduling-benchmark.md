@@ -86,10 +86,10 @@ go test -race -count=1 ./internal/bench -run '^TestRandomWorkload' -v
 用以下命令复现[报告测试](../../internal/bench/report_test.go)。
 
 ```sh
-go test -race -count=1 ./internal/bench -run '^Test(GroupReport|ReportHandCases|ReportDeterministic)$' -v
+go test -race -count=1 ./internal/bench -run '^Test(GroupReport|Report)' -v
 ```
 
-测试用构造数据核对汇总和判定，包含显示值相同但原值不同的情况。人工报告的 10 行均与手推值一致，同一进程连续生成的两份完整报告逐字节相同。CI 通过 `make check` 运行这些测试。
+测试用构造数据核对汇总和判定，包含显示值相同但原值不同的情况。人工报告的 10 行均与手推值一致，同一进程连续生成的两份完整报告逐字节相同。测试还核对报告开头的实验参数，并抽查两种拓扑、三种队列规则下的大任务数量、平均等待和最大等待。CI 通过 `make check` 运行这些测试。
 
 ## 待完成
 
