@@ -156,8 +156,10 @@ body {
   opacity: 0.65;
 }
 
+/* 与 .console 相同，长节点名不能撑宽这一列。 */
 .node-occupancy {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.75rem;
 }
 
@@ -186,6 +188,8 @@ body {
   font-weight: 400;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+  /* 节点名最长 63 个字符且可能没有连字符，窄窗口下要能断开。 */
+  overflow-wrap: anywhere;
 }
 
 .node h3 strong {
@@ -202,9 +206,12 @@ body {
   gap: 0.5rem;
 }
 
+/* 固定宽度：卡片宽度只取决于容量，不随槽位内容变化。 */
 .slot {
-  flex: 0 1 var(--slot-width);
+  flex: none;
+  width: var(--slot-width);
   min-width: 0;
+  max-width: 100%;
   box-sizing: border-box;
   height: 2.75rem;
   padding: 0 0.625rem;
@@ -229,7 +236,8 @@ body {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  /* 单行显示，但与任务表一样保留名称中的连续空格。 */
+  white-space: pre;
 }
 
 .slot-id {

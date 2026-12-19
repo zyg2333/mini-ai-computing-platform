@@ -1,4 +1,11 @@
-import { act, fireEvent, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  getDefaultNormalizer,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
 import { emptyList, freeCluster, renderApp } from "./testApp";
@@ -169,10 +176,8 @@ test("换主、占用和归还的槽位都描边 3 秒，首次加载不描边",
 
 test("节点占用首次加载失败时显示加载失败，概览中的容量和空闲为占位，重新加载只查询节点占用", async () => {
   let available = false;
-  const requests: string[] = [];
-  renderApp({
-    cluster: async (request) => {
-      requests.push(new URL(request.url).pathname);
+  const { requests } = renderApp({
+    cluster: async () => {
       if (!available) throw new TypeError("Failed to fetch");
       return Response.json(freeCluster(["node-a", 4], ["node-b", 2]));
     },
@@ -182,12 +187,14 @@ test("节点占用首次加载失败时显示加载失败，概览中的容量�
   expect(overviewValue("总容量")).toBe("—");
   expect(overviewValue("全局空闲")).toBe("—");
   expect(overviewValue("单节点最多空闲")).toBe("—");
+  await waitFor(() => expect(requests).toHaveLength(2));
+  const beforeReload = requests.length;
   available = true;
   fireEvent.click(panel.getByRole("button", { name: "重新加载" }));
   await panel.findAllByRole("article");
   expect(panel.queryByText("加载失败")).toBeNull();
   expect(overviewValue("总容量")).toBe("6");
-  expect(requests).toEqual(["/api/cluster", "/api/cluster"]);
+  expect(requests.slice(beforeReload)).toEqual(["GET /api/cluster"]);
 });
 
 test("节点卡片直接位于节点占用区块中，不嵌套在另一张卡片里", async () => {
@@ -195,5 +202,24 @@ test("节点卡片直接位于节点占用区块中，不嵌套在另一张卡�
   const region = screen.getByRole("region", { name: "节点占用" });
   const cards = await within(region).findAllByRole("article");
   expect(cards).toHaveLength(2);
-  for (const card of cards) expect(card.closest(".ant-card")).toBeNull();
+  // 控制台用 Ant Design 的 Card 渲染各区块；只看祖先，节点卡片自身用什么组件不限。
+  for (const card of cards) {
+    expect(card.parentElement?.closest(".ant-card")).toBeNull();
+  }
+});
+
+test("槽位中的任务名称保留连续空格，与任务表一致", async () => {
+  const cluster = occupy(freeCluster(["node-a", 1]), "node-a", [0], {
+    id: trainId,
+    name: "A  B",
+  });
+  renderApp({ cluster: async () => Response.json(cluster) });
+  await screen.findAllByRole("article");
+  const name = within(nodeCard("node-a")).getByText("A  B", {
+    normalizer: getDefaultNormalizer({ collapseWhitespace: false }),
+  });
+  // nowrap 和 normal 都会把连续空格合并成一个。
+  expect(["pre", "pre-wrap", "break-spaces"]).toContain(
+    getComputedStyle(name).whiteSpace,
+  );
 });

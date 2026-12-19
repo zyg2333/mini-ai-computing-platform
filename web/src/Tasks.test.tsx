@@ -7,12 +7,7 @@ import {
 } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
-import {
-  emptyList,
-  freeCluster,
-  renderApp,
-  unresponsiveFetch,
-} from "./testApp";
+import { emptyList, renderApp, unresponsiveFetch } from "./testApp";
 
 type Task = components["schemas"]["Task"];
 type TaskList = components["schemas"]["TaskList"];
@@ -162,18 +157,10 @@ test("名称按 Unicode 码点计数，允许继续输入超过 64 个字符", (
 
 /** 按“方法 路径”统计任务和节点占用的请求次数。 */
 function renderSubmission(post: (request: Request) => Promise<Response>) {
-  const requests: string[] = [];
-  const record = (request: Request) =>
-    requests.push(`${request.method} ${new URL(request.url).pathname}`);
-  renderApp({
+  const { requests } = renderApp({
     tasks: async (request) => {
-      record(request);
       if (request.method === "POST") return post(request);
       return Response.json(emptyList);
-    },
-    cluster: async (request) => {
-      record(request);
-      return Response.json(freeCluster(["node-a", 4], ["node-b", 2]));
     },
   });
   return {

@@ -102,8 +102,13 @@ export function renderApp({
   tasks?: Fetch;
   cluster?: Fetch;
 }) {
+  // 按发出顺序记录任务和节点占用的请求，格式为“方法 路径”。
+  // 系统信息独立轮询，不计入。
+  const requests: string[] = [];
   const api = createApiClient(async (request) => {
-    switch (new URL(request.url).pathname) {
+    const path = new URL(request.url).pathname;
+    if (path !== "/api/system") requests.push(`${request.method} ${path}`);
+    switch (path) {
       case "/api/system":
         return system ? system(request) : Response.json(systemInfo());
       case "/api/tasks":
@@ -123,4 +128,5 @@ export function renderApp({
     defaultOptions: { queries: { retry: false } },
   });
   render(<App api={api} queryClient={queryClient} />);
+  return { requests };
 }
