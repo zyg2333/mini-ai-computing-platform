@@ -27,16 +27,15 @@ func (t *Tx) Initialize(ctx context.Context, mode domain.ExecutionMode, topology
 		return fmt.Errorf("save execution mode: %w", err)
 	}
 	for name, capacity := range topology {
-		if err := t.ExpandNode(ctx, domain.NodeCapacityChange{Name: name, After: capacity}); err != nil {
+		if err := t.CreateOrExpandNode(ctx, domain.NodeCapacityChange{Name: name, After: capacity}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// ExpandNode creates the node when its previous capacity is zero.
-func (t *Tx) ExpandNode(ctx context.Context, change domain.NodeCapacityChange) error {
-	if change.Before == 0 {
+func (t *Tx) CreateOrExpandNode(ctx context.Context, change domain.NodeCapacityChange) error {
+	if change.AddsNode() {
 		result, err := t.tx.ExecContext(ctx, "INSERT INTO nodes (name, capacity) VALUES (?, ?)", change.Name, change.After)
 		if err := requireOneRow(result, err); err != nil {
 			return fmt.Errorf("insert node %q: %w", change.Name, err)

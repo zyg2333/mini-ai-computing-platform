@@ -17,6 +17,10 @@ type NodeCapacityChange struct {
 	After  int
 }
 
+func (c NodeCapacityChange) AddsNode() bool {
+	return c.Before == 0
+}
+
 type Slot struct {
 	Number int
 	TaskID string // Empty when the slot is free.

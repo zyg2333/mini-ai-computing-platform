@@ -113,7 +113,7 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 	}
 	for _, change := range changes {
 		from := "none"
-		if change.Before != 0 {
+		if !change.AddsNode() {
 			from = strconv.Itoa(change.Before)
 		}
 		s.startupLog.InfoContext(ctx, "topology changed", "node", change.Name, "from", from, "to", change.After)
@@ -131,7 +131,7 @@ func reconcileTopology(ctx context.Context, tx *store.Tx, requested domain.Topol
 		return nil, err
 	}
 	for _, change := range changes {
-		if err := tx.ExpandNode(ctx, change); err != nil {
+		if err := tx.CreateOrExpandNode(ctx, change); err != nil {
 			return nil, err
 		}
 	}
