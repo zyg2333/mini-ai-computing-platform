@@ -104,6 +104,12 @@ test("任务表格显示结构化的排队原因、位置、等待时长和本�
   expect(overviewValue("排队").textContent).toBe("2");
 });
 
+function statusFilterByName(table: ReturnType<typeof within>) {
+  // 限定查询范围，避免 jsdom 每次都计算各任务行中所有按钮的可访问名称。
+  const group = within(table.getByRole("group", { name: "按状态筛选" }));
+  return (name: string) => group.getByRole("button", { name });
+}
+
 test("状态按钮显示全量计数，单选后只请求该状态，选择全部清除筛选", async () => {
   const completed: Task = {
     ...running,
@@ -123,7 +129,7 @@ test("状态按钮显示全量计数，单选后只请求该状态，选择全�
   });
   const table = within(screen.getByRole("region", { name: "任务" }));
   await table.findByText("X · b0123456");
-  const filter = (name: string) => table.getByRole("button", { name });
+  const filter = statusFilterByName(table);
   expect(filter("全部 3").getAttribute("aria-pressed")).toBe("true");
   expect(filter("已完成 1")).toBeTruthy();
   expect(filter("已取消 0")).toBeTruthy();
@@ -446,7 +452,7 @@ test("切换筛选失败后保留原筛选，重选目标可恢复，排序失�
   });
   const table = within(screen.getByRole("region", { name: "任务" }));
   await table.findByText("RUNNING");
-  const filter = (name: string) => table.getByRole("button", { name });
+  const filter = statusFilterByName(table);
   fireEvent.click(filter("排队 1"));
   await table.findByText(/未能更新/);
   expect(filter("全部 2").getAttribute("aria-pressed")).toBe("true");
