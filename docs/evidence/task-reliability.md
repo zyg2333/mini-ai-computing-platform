@@ -19,7 +19,16 @@
 node scripts/task-reliability.mjs
 ```
 
-[脚本](../../scripts/task-reliability.mjs)固定启动时的 HEAD，从该提交依次为基准和四个缺陷建立各自的临时工作树。每棵树最多应用一个已提交的补丁，运行结束后删除。调用者未提交的业务代码和补丁修改不会参与实验。加 `--verbose` 可查看每轮的 Go 原始事件，重定向即可在本地保存。
+[脚本](../../scripts/task-reliability.mjs)固定启动时的 HEAD，从该提交依次为基准和四个缺陷建立各自的临时工作树。每棵树最多应用一个已提交的补丁，运行结束后删除。调用者未提交的业务代码和补丁修改不会参与实验。默认只向终端输出。若要保留 Go 原始事件，改用以下命令。运行编号重复时，`mkdir` 失败并阻止写入旧目录。
+
+```sh
+run=".local/reports/task-reliability/$(date +%Y%m%d%H%M%S)"
+mkdir -p .local/reports/task-reliability &&
+  mkdir "$run" &&
+  node scripts/task-reliability.mjs --verbose >"$run/run.log" 2>&1
+```
+
+每个版本在临时工作树中执行以下测试。
 
 ```sh
 # 基准和四个缺陷各跑 1 轮完整测试
@@ -29,17 +38,26 @@ go test -race -count=1 -json ./internal/... ./cmd/platform
 go test -race -count=1 -json ./internal/service -run '^TestConcurrent(CompleteAndCancel|Completions)$'
 ```
 
-每个版本先跑完整测试。同版本的追加轮次分批并行，每轮都是独立的 Go 测试进程。`-json` 包含详细输出和测试报错标记，`-count=1` 禁用测试结果缓存。脚本取消设置 `TASK_RELIABILITY_EXTRA_SEEDS`，完整测试使用种子 1–20。
+每个版本先跑完整测试。同版本的追加轮次分批并行，每轮都是独立的 Go 测试进程。每批取 Node.js 报告的可用并行度与 10 的较小值。本次每批 10 轮。机器负载和并行度会影响并发时序，复跑时胜者分布与单次失败数可能变化。`-json` 包含详细输出和测试报错标记，`-count=1` 禁用测试结果缓存。脚本取消设置 `TASK_RELIABILITY_EXTRA_SEEDS`，完整测试使用种子 1–20。
 
-基准任一轮失败则整次实验无效。补丁无法应用时立即报错退出。基准通过的测试在补丁下断言失败或报告数据竞争，才计为检出。编译失败、环境异常、超时和未跑完的轮次单列为无效，不进入检出率分母。检出本身不会让脚本以非零状态退出，实验无效会。
+基准任一轮失败则整次实验无效。补丁无法应用时立即报错退出。基准通过的测试在补丁下断言失败或报告数据竞争，才计为检出。正常结束的测试若因 SQLite 锁冲突而断言失败，计入检出。仅在普通日志里提及锁冲突不计。编译失败、环境异常（如端口监听失败、磁盘已满）、超时或 panic 中断测试时，整轮无效，即使此前已有断言失败也不计入检出率。检出本身不会让脚本以非零状态退出，实验无效会。
 
 ## 实测基准与并发胜者
 
-本次使用 Go 1.27.5、Node.js 24.14.1，运行于 Linux amd64。未打补丁的完整测试和 20 轮追加并发测试全部通过。每轮的[两个服务用例](../../internal/service/concurrent_completion_test.go)各用 200 个独立的 SQLite 数据库。每次先让 A、B 占满集群，C 排队，然后让两个请求同时结束 A。
+两次实验均在 2026-12-19（UTC−06:00）运行，使用 Linux amd64、Go 1.27.5 和 Node.js 24.14.1。原始日志只保存在本地。下文的并发和植入缺陷数据取自复跑，未合并初次实验的轮次。
+
+| 实验 | 受测提交 | Go 事件起止时间 | 本地原始输出 |
+|---|---|---|---|
+| 初次实验 | `a5b1de04541c` | 12:53:18–13:02:11 | `.local/reports/task-reliability.log` |
+| 复跑 | `99ee1b6648f1` | 13:20:06–13:29:10 | `.local/reports/task-reliability/20261219132006/run.log` |
+
+两次实验之间，脚本调整了运行环境隔离和失败判定。四个补丁、Go 业务代码和 Go 测试均未改动。复跑先执行无补丁基准，再逐个独立植入缺陷，共 65 轮，全部有效。
+
+未打补丁的完整测试和 20 轮追加并发测试全部通过。每轮的[两个服务用例](../../internal/service/concurrent_completion_test.go)各用 200 个独立的 SQLite 数据库。每次先让 A、B 占满集群，C 排队，然后让两个请求同时结束 A。
 
 | 验收例 | 预期 | 实测 | 测试没发现 |
 |---|---|---|---|
-| 1 · `TestConcurrentCompleteAndCancel` | 完成与取消只有一个生效，另一方收到带终态的冲突 | 基准追加第 1 轮日志为 `winners: complete=99 cancel=101`，共 200 次。胜者分布不设阈值 | 未见双重结束或 C 重复放行。分布不能证明调度公平性 |
+| 1 · `TestConcurrentCompleteAndCancel` | 完成与取消只有一个生效，另一方收到带终态的冲突 | 基准追加第 1 轮日志为 `winners: complete=107 cancel=93`，共 200 次。胜者分布不设阈值 | 未见双重结束或 C 重复放行。分布不能证明调度公平性 |
 | 2 · `TestConcurrentCompletions` | 两次完成只有一次改变状态，另一次返回无变化 | 每次 A 只有一条结束事件，C 在 node-a/0 放行一次 | 未见重复归还 |
 
 ## 植入缺陷实测
@@ -48,10 +66,10 @@ go test -race -count=1 -json ./internal/service -run '^TestConcurrent(CompleteAn
 
 | 缺陷与植入方式 | 预期 | 实测 | 测试没发现 |
 |---|---|---|---|
-| [A 只删写锁](../../scripts/task-reliability/remove-lock.patch) · 删除服务的进程内写锁，其余不变 | 等价变异 | 完整 0/1，并发 0/20，无效 0 轮 | 无失败测试，也未报告数据竞争 |
-| [B 删锁加先读后写](../../scripts/task-reliability/read-before-write.patch) · 删锁后在独立读事务读取当前状态，再按该状态写入 | 输者收到内部错误 | 完整 1/1，并发 20/20，无效 0 轮 | 未见重复归还或数据竞争报告 |
-| [跳过重调度](../../scripts/task-reliability/skip-reschedule.patch) · 取消排队或运行任务写完终态后跳过调度，完成操作不变 | 取消用例和随机 I8 检出 | 完整 1/1，无效 0 轮。并发与故障注入用例也失败 | 部分用例在查询阶段就失败，未执行到 I8 或注入步骤 |
-| [重复释放](../../scripts/task-reliability/double-release.patch) · 重复请求同一终态时按放行事件中的位置清空槽位，不核对现有归属。重写结束时间、追加结束事件、重新调度，返回已改变 | 重复请求改变状态，后继丢失槽位 | 完整 1/1，无效 0 轮。服务层、HTTP 和随机序列均检出 | HTTP 用例先在 `changed` 上失败，槽位丢失由服务层快照直接确认 |
+| [A 只删写锁](../../scripts/task-reliability/remove-lock.patch) · 删除服务的进程内写锁，其余不变 | 等价变异 | 符合预期。完整 0/1，并发 0/20，无效 0 轮 | 无失败测试，也未报告数据竞争 |
+| [B 删锁加先读后写](../../scripts/task-reliability/read-before-write.patch) · 删锁后在独立读事务读取当前状态，再按该状态写入 | 输者收到内部错误 | 符合预期。两个并发用例均检出，完整 1/1，并发 20/20，无效 0 轮 | 未见重复归还或数据竞争报告 |
+| [跳过重调度](../../scripts/task-reliability/skip-reschedule.patch) · 取消排队或运行任务写完终态后跳过调度，完成操作不变 | 完成规格验收例 2、6 和随机 I8 检出 | 检出符合预期，完整 1/1，无效 0 轮。并发与故障注入用例也失败 | 验收例 2 查询 C 时就报内部错误，未执行到放行断言。11 个失败种子中，5 个触发 I8，另 6 个先报内部错误 |
+| [重复释放](../../scripts/task-reliability/double-release.patch) · 重复请求同一终态时按放行事件中的位置清空槽位，不核对现有归属。重写结束时间、追加结束事件、重新调度，返回已改变 | 重复请求改变状态，后继丢失槽位 | 符合预期，完整 1/1，无效 0 轮。除验收例 1、I2 和随机序列的状态不变断言外，并发完成、HTTP 和 I6 也检出 | HTTP 用例先在 `changed` 上失败，槽位丢失由服务层快照直接确认 |
 
 ### A 的等价性
 
@@ -61,7 +79,7 @@ go test -race -count=1 -json ./internal/service -run '^TestConcurrent(CompleteAn
 
 完整测试中，`TestConcurrentCompleteAndCancel` 的 200 次均报告了 `*service.InternalError`，期望的是带胜者终态的状态冲突。`TestConcurrentCompletions` 的 200 次均收到“内部错误”，期望的是原任务和 `Changed=false`。
 
-追加的 20 轮中，两个用例每轮都检出。按单次并发计，完成与取消有 3,993/4,000 次失败，两次完成有 3,999/4,000 次失败。如果后一个请求在前一个请求提交后才读取状态，就不会触发缺陷。
+追加的 20 轮中，两个用例每轮都检出。按单次并发计，完成与取消有 3,994/4,000 次失败，两次完成有 3,993/4,000 次失败。如果后一个请求在前一个请求提交后才读取状态，就不会触发缺陷。
 
 从[终态写入逻辑](../../internal/store/tasks.go)可以解释这一结果。两个请求可能先后读到同一个 RUNNING 状态。胜者提交后，输者仍按旧状态执行带 `WHERE id = ? AND status = ?` 的更新。影响 0 行时检查失败，操作在归还槽位之前返回错误。测试观测到的是服务返回值，未直接读取 SQL 影响行数。
 
@@ -73,7 +91,7 @@ go test -race -count=1 -json ./internal/service -run '^TestConcurrent(CompleteAn
 |---|---|
 | `TestCancelRunningTaskAdmitsWaitingTaskAtTheSameTime` | 取消 A 后查询 C 返回“内部错误” |
 | `TestCancelQueueHead/strict-fifo` | E 仍为 QUEUED，应在 node-b/1 运行。I8 报告尚有 1 个空闲槽位 |
-| `TestConcurrentCompleteAndCancel` | 200 次中 96 次在取消胜出后读取快照报“内部错误” |
+| `TestConcurrentCompleteAndCancel` | 200 次中 100 次在取消胜出后读取快照报“内部错误” |
 | `TestEndTaskRollsBackAndCanRetry/cancel_running` | 组内未装触发器的对照操作就报“内部错误”，该组 6 个注入子用例尚未开始，不能算作 6 次检出 |
 | `TestEndTaskRollsBackAndCanRetry/cancel_queue_head` | 对照操作及 `set_CANCELED`、`insert_CANCELED_event` 的重试都触发 I8。另三个子用例 `set_RUNNING`、`assign_slot`、`insert_ADMITTED_event` 因未执行放行而未命中触发器，取消意外成功 |
 | `TestRandomizedTaskInvariants/seed=N` | 20 个种子中 11 个失败，按下表区分 |

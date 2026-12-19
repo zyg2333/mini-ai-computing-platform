@@ -89,8 +89,9 @@ make run
 
 | 命令 | 用途 |
 |---|---|
-| `make test` | 运行 Go 竞态测试、前端 Vitest 测试和 E2E 启动脚本的中断测试，无需浏览器 |
+| `make test` | 运行 Go 竞态测试、前端 Vitest 测试、植入实验判定测试和 E2E 启动脚本的中断测试，无需浏览器 |
 | `make check` | 检查代码、格式和类型，运行上述测试，重新生成前端类型并检查差异 |
+| `node scripts/task-reliability.mjs` | 在临时工作树中复跑 REQ-019 的四种植入缺陷，见[任务可靠性验证证据](docs/evidence/task-reliability.md) |
 | `make smoke` | 构建并用临时数据库和临时端口验证首页、健康检查、系统信息及 SIGTERM 正常退出 |
 | `make e2e` | 用 Playwright 驱动 Chromium 在真实平台上验证 AC-01 至 AC-04 和申请 0 个 GPU 的错误提示 |
 | `make help` | 列出全部命令和说明 |
