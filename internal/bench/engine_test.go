@@ -27,7 +27,6 @@ type handCase struct {
 	}
 }
 
-// The spec's hand calculations use seconds for both the inputs and the timeline.
 func handCases(t *testing.T) []handCase {
 	t.Helper()
 	data, err := os.ReadFile("testdata/hand_cases.json")
@@ -38,6 +37,19 @@ func handCases(t *testing.T) []handCase {
 	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
 	}
+	// Convert the fixture's integer seconds to durations once. Metrics stay in seconds.
+	for _, c := range cases {
+		for i := range c.Workload {
+			c.Workload[i].Arrival *= time.Second
+			c.Workload[i].Duration *= time.Second
+		}
+		for _, run := range c.Runs {
+			for i := range run.Tasks {
+				run.Tasks[i].AdmittedAt *= time.Second
+				run.Tasks[i].CompletedAt *= time.Second
+			}
+		}
+	}
 	return cases
 }
 
@@ -45,8 +57,6 @@ func (c handCase) tasks() []bench.Task {
 	tasks := make([]bench.Task, len(c.Workload))
 	for i, item := range c.Workload {
 		tasks[i] = item.Task
-		tasks[i].Arrival *= time.Second
-		tasks[i].Duration *= time.Second
 	}
 	return tasks
 }
@@ -64,8 +74,6 @@ func TestRunHandCases(t *testing.T) {
 					t.Fatalf("got %d results and %d expectations for %d tasks", len(got.Tasks), len(run.Tasks), len(c.Workload))
 				}
 				for i, want := range run.Tasks {
-					want.AdmittedAt *= time.Second
-					want.CompletedAt *= time.Second
 					if !reflect.DeepEqual(got.Tasks[i], want) {
 						t.Errorf("%s: got %+v, want %+v", c.Workload[i].Name, got.Tasks[i], want)
 					}
