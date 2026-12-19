@@ -37,7 +37,7 @@ mini-ai-computing-platform/
 │   ├── service/                       写锁、事务编排、重调度、重启恢复与拓扑对账
 │   ├── store/                         SQLite 连接、迁移与持久化
 │   ├── httpapi/                       路由、中间件、静态资源与契约测试
-│   ├── bench/                         虚拟时钟、事件重放与指标。testdata 放固定种子和人工算例
+│   ├── bench/                         随机负载、虚拟时钟、事件重放与指标。RandomSeeds() 提供固定种子，testdata 放人工算例
 │   ├── jobmanifest/                   任务到 Job 的映射，派发与 REQ-008 示例共用
 │   └── k8s/                           [K] 集群客户端、Job 创建与认领、事件监听、删除保护
 ├── web/
