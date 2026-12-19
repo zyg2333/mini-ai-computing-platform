@@ -224,6 +224,20 @@ test.each([
   },
 );
 
+test("提交接口不存在时显示服务端路由错误，保留输入", async () => {
+  const error: components["schemas"]["Error"] = {
+    code: "NOT_FOUND",
+    message: "Not Found",
+  };
+  renderSubmission(async () => Response.json(error, { status: 404 }));
+  const { form, nameInput, button } = fillTask("train", "2");
+  fireEvent.click(button);
+  const feedback = await form.findByRole("alert");
+  expect(feedback.textContent).toContain(error.message);
+  expect(feedback.classList.contains("ant-alert-error")).toBe(true);
+  expect(nameInput.value).toBe("train");
+});
+
 test.each([4, 8])(
   "超过上限 %i 时在 GPU 字段下显示接口给出的上限，保留输入且不查询列表和节点占用",
   async (limit) => {

@@ -2,8 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Alert, Button, Form, Input } from "antd";
 import { useRef } from "react";
 import type { ApiClient, TaskSubmission } from "../../api/client";
-import { taskLocation } from "./display";
-import { rejectedSubmission } from "./feedback";
+import { isWriteRejection, submissionFeedback } from "./feedback";
 
 export function SubmitTaskForm({
   api,
@@ -20,15 +19,14 @@ export function SubmitTaskForm({
     networkMode: "always",
     onSettled: (_, error) => {
       submitting.current = false;
-      if (!rejectedSubmission(error)) refresh();
+      if (!isWriteRejection(error)) refresh();
     },
   });
-  const task = submission.data;
-  const rejection = rejectedSubmission(submission.error);
+  const feedback = submissionFeedback(submission.data, submission.error);
 
   function fieldError(field: keyof TaskSubmission) {
-    if (rejection?.field === field) {
-      return { validateStatus: "error" as const, help: rejection.message };
+    if (feedback && "field" in feedback && feedback.field === field) {
+      return { validateStatus: "error" as const, help: feedback.message };
     }
   }
   function submit(fields: TaskSubmission) {
@@ -77,28 +75,7 @@ export function SubmitTaskForm({
           </Button>
         </Form.Item>
       </Form>
-      {rejection?.field === null && (
-        <Alert showIcon type="error" title={rejection.message} />
-      )}
-      {submission.isError && !rejection && (
-        <Alert showIcon type="warning" title="提交结果未知，请先查看任务列表" />
-      )}
-      {task &&
-        (task.status === "RUNNING" ? (
-          <Alert
-            showIcon
-            role="status"
-            type="success"
-            title={`已放行 ${task.name} 到 ${taskLocation(task)}`}
-          />
-        ) : (
-          <Alert
-            showIcon
-            role="status"
-            type="info"
-            title={`已排队：${taskLocation(task)}`}
-          />
-        ))}
+      {feedback && "type" in feedback && <Alert showIcon {...feedback} />}
     </>
   );
 }

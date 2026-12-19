@@ -12,7 +12,7 @@ import { QueryNotice } from "../../components/QueryNotice";
 import type { ApiClient, TaskOperation } from "../../api/client";
 import type { components } from "../../api/schema";
 import { type Task, taskLabel, taskLocation, waitDuration } from "./display";
-import { changeFeedback } from "./feedback";
+import { changeFeedback, type TaskAction } from "./feedback";
 
 const colors = {
   RUNNING: "success",
@@ -59,7 +59,6 @@ const columns: TableColumnsType<Task> = [
 ];
 
 type TaskList = components["schemas"]["TaskList"];
-type TaskAction = { task: Task; operation: TaskOperation };
 
 function useTaskActions(api: ApiClient, refresh: () => void) {
   const [notice, holder] = notification.useNotification();
@@ -77,29 +76,24 @@ function useTaskActions(api: ApiClient, refresh: () => void) {
       api.changeTask({ id: task.id, operation }),
     retry: false,
     networkMode: "always",
-    onSettled: (result, error, { task, operation }) => {
-      const id = task.id;
+    onSettled: (result, error, action) => {
+      const id = action.task.id;
       markPending(id, false);
       refresh();
-      const { canRetry, ...feedback } = changeFeedback(result, error);
-      if (canRetry) {
-        notice.open({
-          key: id,
-          ...feedback,
-          description: `${operation === "complete" ? "完成" : "取消"} ${taskLabel(task)}`,
-          actions: (
-            <Button
-              size="small"
-              autoInsertSpace={false}
-              onClick={() => run(task, operation)}
-            >
-              重试
-            </Button>
-          ),
-        });
-      } else {
-        notice.open({ key: id, ...feedback });
-      }
+      const { canRetry, ...feedback } = changeFeedback(action, result, error);
+      notice.open({
+        key: id,
+        ...feedback,
+        actions: canRetry && (
+          <Button
+            size="small"
+            autoInsertSpace={false}
+            onClick={() => run(action.task, action.operation)}
+          >
+            重试
+          </Button>
+        ),
+      });
     },
   });
   function run(task: Task, operation: TaskOperation) {

@@ -196,16 +196,50 @@ test.each([
     fireEvent.click(await screen.findByRole("button", { name: "完成" }));
     await waitFor(() => expect(screen.queryByText("RUNNING")).toBeNull());
     if (status === 409) expect(screen.getByText("CANCELED")).toBeTruthy();
-    await waitFor(() =>
-      expect(screen.getByRole("alert").textContent).toContain(error.message),
+    const feedback = await screen.findByRole("alert");
+    expect(feedback.textContent).toContain(error.message);
+    expect(feedback.textContent).toContain("完成 C · c0123456");
+    expect(feedback.classList.contains("ant-notification-notice-error")).toBe(
+      true,
     );
+    expect(within(feedback).queryByRole("button", { name: "重试" })).toBeNull();
     expect(requests).toEqual([...queries, complete, ...queries]);
+  },
+);
+
+test.each([
+  [404, "NOT_FOUND", "Not Found"],
+  [405, "METHOD_NOT_ALLOWED", "Method Not Allowed"],
+] as const)(
+  "完成请求遇到路由错误 %i 时显示服务端错误，不提供重试",
+  async (status, code, message) => {
+    renderApp({
+      tasks: async (request) => {
+        if (request.method === "GET") return Response.json(page(running));
+        return Response.json(
+          { code, message } satisfies components["schemas"]["Error"],
+          {
+            status,
+            headers: status === 405 ? { Allow: "GET, HEAD" } : undefined,
+          },
+        );
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "完成" }));
+    const feedback = await screen.findByRole("alert");
+    expect(feedback.textContent).toContain(message);
+    expect(feedback.classList.contains("ant-notification-notice-error")).toBe(
+      true,
+    );
+    expect(screen.queryByText("操作结果未知")).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
   },
 );
 
 test.each([
   ["连接失败", false, "C 已是 COMPLETED，无变化"],
   ["INTERNAL", true, "已完成 C"],
+  ["代理错误", false, "C 已是 COMPLETED，无变化"],
 ] as const)(
   "完成遇到%s时刷新但不自动重试，手动重试后显示实际响应",
   async (failure, changed, message) => {
@@ -223,6 +257,12 @@ test.each([
         posts++;
         if (posts === 1) {
           if (failure === "连接失败") throw new TypeError("Failed to fetch");
+          if (failure === "代理错误") {
+            return Response.json(
+              { code: "BAD_GATEWAY", message: "Bad Gateway" },
+              { status: 502 },
+            );
+          }
           return Response.json(
             { code: "INTERNAL", message: "Internal Server Error" },
             { status: 500 },
@@ -280,6 +320,7 @@ test("取消超时后重试同一请求，显示重试时的状态冲突", async
   expect(requests).toEqual([...queries, cancel, ...queries]);
   fireEvent.click(screen.getByRole("button", { name: "重试" }));
   await screen.findByText(error.message);
+  expect(screen.getByRole("alert").textContent).toContain("取消 C · c0123456");
   expect(requests).toEqual([
     ...queries,
     cancel,

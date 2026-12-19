@@ -1,28 +1,89 @@
 import type { NotificationArgsProps } from "antd";
-import { ApiError } from "../../api/client";
+import {
+  ApiError,
+  type TaskOperation,
+  type TaskSubmission,
+} from "../../api/client";
 import type { components } from "../../api/schema";
+import { type Task, taskLabel, taskLocation } from "./display";
 
-export function rejectedSubmission(error: Error | null) {
-  if (!(error instanceof ApiError)) return;
+export type TaskAction = { task: Task; operation: TaskOperation };
+
+const operationLabels: Record<TaskOperation, string> = {
+  complete: "完成",
+  cancel: "取消",
+};
+
+// 只有明确拒绝请求的错误码才能排除写入。代理也可能返回带 code 的 JSON。
+const rejectionCodes = new Set<components["schemas"]["ErrorCode"]>([
+  "NOT_FOUND",
+  "METHOD_NOT_ALLOWED",
+  "INVALID_ARGUMENT",
+  "GPU_REQUEST_EXCEEDS_LIMIT",
+  "STATE_CONFLICT",
+  "TASK_NOT_FOUND",
+]);
+
+export function isWriteRejection(error: Error | null): error is ApiError {
+  return (
+    error instanceof ApiError &&
+    error.code !== undefined &&
+    rejectionCodes.has(error.code)
+  );
+}
+
+type SubmissionFeedback =
+  | { field: keyof TaskSubmission; message: string }
+  | {
+      role: "status" | "alert";
+      type: "success" | "info" | "warning" | "error";
+      title: string;
+    };
+
+export function submissionFeedback(
+  task: Task | undefined,
+  error: Error | null,
+): SubmissionFeedback | undefined {
+  if (task) {
+    return task.status === "RUNNING"
+      ? {
+          role: "status",
+          type: "success",
+          title: `已放行 ${task.name} 到 ${taskLocation(task)}`,
+        }
+      : {
+          role: "status",
+          type: "info",
+          title: `已排队：${taskLocation(task)}`,
+        };
+  }
+  if (!error) return;
+  if (!isWriteRejection(error)) {
+    return {
+      role: "alert",
+      type: "warning",
+      title: "提交结果未知，请先查看任务列表",
+    };
+  }
   if (error.code === "GPU_REQUEST_EXCEEDS_LIMIT") {
     return {
       field: "requestedGpus",
       message: `${error.message}，单节点最多 ${error.details?.limit} 个`,
     };
   }
-  if (error.code === "INVALID_ARGUMENT") {
-    const field = error.details?.field;
-    return {
-      field: field === "name" || field === "requestedGpus" ? field : null,
-      message: error.message,
-    };
+  const field = error.code === "INVALID_ARGUMENT" ? error.details?.field : null;
+  if (field === "name" || field === "requestedGpus") {
+    return { field, message: error.message };
   }
+  return { role: "alert", type: "error", title: error.message };
 }
 
 export function changeFeedback(
+  { task, operation }: TaskAction,
   result: components["schemas"]["TaskChange"] | undefined,
   error: Error | null,
 ): NotificationArgsProps & { canRetry?: boolean } {
+  const action = operationLabels[operation];
   if (result) {
     const { name, status } = result.task;
     if (!result.changed) {
@@ -32,22 +93,20 @@ export function changeFeedback(
         title: `${name} 已是 ${status}，无变化`,
       };
     }
-    const action = status === "CANCELED" ? "取消" : "完成";
     return {
       type: "success",
       role: "status",
       title: `已${action} ${name}`,
     };
   }
-  if (
-    error instanceof ApiError &&
-    (error.code === "STATE_CONFLICT" || error.code === "TASK_NOT_FOUND")
-  ) {
-    return { type: "error", title: error.message };
+  const description = `${action} ${taskLabel(task)}`;
+  if (isWriteRejection(error)) {
+    return { type: "error", title: error.message, description };
   }
   return {
     type: "warning",
     title: "操作结果未知",
+    description,
     canRetry: true,
     duration: 0,
   };
