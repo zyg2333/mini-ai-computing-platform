@@ -16,11 +16,18 @@ import (
 )
 
 func TestHandCasesMatchOnline(t *testing.T) {
-	for _, c := range handCases(t) {
-		if !slices.ContainsFunc(c.Runs, func(run handRun) bool { return run.Policies.Queue != domain.NodeProtection }) {
-			continue
-		}
-		t.Run(c.Name, func(t *testing.T) {
+	cases := handCases(t)
+	// Examples 1–5 specify the workloads independently of their expected policy rows.
+	for _, name := range []string{
+		"M5-d2", "M5-d6", "3a-fragmentation", "3b-preserve-large-node",
+		"simultaneous-completions", "completion-before-arrival",
+	} {
+		t.Run(name, func(t *testing.T) {
+			i := slices.IndexFunc(cases, func(c handCase) bool { return c.Name == name })
+			if i < 0 {
+				t.Fatalf("missing online cross-check workload %q", name)
+			}
+			c := cases[i]
 			checkOnlineAdmissions(t, c.Topology, c.tasks())
 		})
 	}
