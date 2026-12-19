@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
@@ -17,18 +18,22 @@ func RandomTopologies() []domain.Topology {
 	}
 }
 
+var randomSeeds = [...]uint64{1, 2, 3, 4, 5}
+
 // RandomSeeds returns the fixed seeds used for each benchmark topology.
 func RandomSeeds() []uint64 {
-	return []uint64{1, 2, 3, 4, 5}
+	return slices.Clone(randomSeeds[:])
 }
+
+const (
+	batchSize        = 200
+	largeProbability = 0.3
+	meanDuration     = 10
+	load             = 0.8
+)
 
 // RandomWorkload generates one batch to replay under every policy.
 func RandomWorkload(topology domain.Topology, seed uint64) ([]Task, error) {
-	const (
-		largeProbability = 0.3
-		meanDuration     = 10
-		load             = 0.8
-	)
 	total, largest, err := topologyCapacity(topology)
 	if err != nil {
 		return nil, err
@@ -42,7 +47,7 @@ func RandomWorkload(topology domain.Topology, seed uint64) ([]Task, error) {
 	lambda := load * float64(total) / (meanGPUs * meanDuration)
 
 	rng := rand.New(rand.NewPCG(seed, 0))
-	tasks := make([]Task, 200)
+	tasks := make([]Task, batchSize)
 	var arrival float64
 	for i := range tasks {
 		if i > 0 {

@@ -1,4 +1,4 @@
-.PHONY: help deps dev-api dev-web build run gen fmt lint test check smoke e2e db-reset clean
+.PHONY: help deps dev-api dev-web build run gen fmt lint test check bench-sched smoke e2e db-reset clean
 
 GO_FMT_DIRS := ./cmd ./internal
 PLATFORM_BIN := .local/bin/platform
@@ -52,6 +52,9 @@ test: ## 运行 Go 竞态测试、前端测试和脚本测试
 check: lint test ## 运行静态检查、Go 和前端测试，核对生成的前端类型
 	$(MAKE) gen
 	git diff --exit-code -- web/src/api/schema.d.ts
+
+bench-sched: ## 向标准输出打印离线调度基准的 Markdown 报告
+	@go run ./cmd/bench-sched
 
 smoke: build ## 在临时端口验证页面、API 和优雅退出
 	./scripts/smoke.sh $(PLATFORM_BIN) $(WEB_DIST)

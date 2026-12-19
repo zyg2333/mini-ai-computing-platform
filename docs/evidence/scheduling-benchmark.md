@@ -75,11 +75,26 @@ go test -race -count=1 ./internal/bench -run '^TestRandomWorkload' -v
 
 [随机交叉测试](../../internal/bench/online_test.go)取两种拓扑下种子 1 的前 30 项，分别运行与人工负载相同的 4 种在线组合。8 次对照共 240 项任务，放行时刻精确到纳秒，节点和槽位逐项一致，240 次完成均返回 `Changed=true`。
 
+## 复现报告
+
+在仓库根目录运行 `make bench-sched`。命令向标准输出打印完整的 Markdown 报告，无需启动平台、准备数据库或下载负载。时间单位为秒。
+
+报告先列出验收例 1–4 的 10 行策略结果。两组 M5 的节点保护阈值 T=0。例 5、11–13 只用于测试。随后按拓扑列出队列组和放置组的结果。每个拓扑和种子只生成一批 200 项任务，两组共用同一批输入和可运行优先搭配 Best Fit 的结果。随机实验仅测 T=20。
+
+主表各格为 5 个种子的平均值 [最小, 最大]。显示值保留三位小数，汇总和判定使用舍入前的指标。每对策略按指标逐种子比较，只有 5 次都严格更小才记为“5 个种子均更优”。出现相等或方向不一致就记为“无一致差异”。这项判定不代表统计显著性。两组均附逐种子明细，队列组另列申请 Cmax 个 GPU 的大任务数量、平均等待和最大等待，不对大任务单独判定。
+
+用以下命令复现[报告测试](../../internal/bench/report_test.go)。
+
+```sh
+go test -race -count=1 ./internal/bench -run '^Test(GroupReport|ReportHandCases|ReportDeterministic)$' -v
+```
+
+测试用构造数据核对汇总和判定，包含显示值相同但原值不同的情况。人工报告的 10 行均与手推值一致，同一进程连续生成的两份完整报告逐字节相同。CI 通过 `make check` 运行这些测试。
+
 ## 待完成
 
-已核对人工负载与随机负载的放行决定。比较策略表现还需运行五个种子的完整实验。按[规格](../../.scratch/scheduling-benchmark/spec.md)逐票更新下表，若提前停止，逐项补记原因、风险和下一步。
+报告已可复现。按[规格](../../.scratch/scheduling-benchmark/spec.md)在干净工作树上归档实验结果，若提前停止，逐项补记原因、风险和下一步。
 
 | 工单 | 待补证据 |
 |---|---|
-| [05](../../.scratch/scheduling-benchmark/issues/05-report-and-make-target.md) | 提供 `make bench-sched` 和报告复现方式，验证汇总、一致性判定及输出确定性。 |
 | [06](../../.scratch/scheduling-benchmark/issues/06-results-and-evidence.md) | 保存原始报告和计时记录，补齐复现环境、精选结果、五个种子的判定、大任务等待、策略取舍和适用边界。 |
