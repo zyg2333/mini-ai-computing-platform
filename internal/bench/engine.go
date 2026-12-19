@@ -1,0 +1,189 @@
+// Package bench replays workloads with the platform's scheduler and a virtual clock.
+package bench
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/scheduler"
+)
+
+type Task struct {
+	Arrival       time.Duration
+	RequestedGPUs int
+	Duration      time.Duration
+}
+
+type TaskResult struct {
+	AdmittedAt time.Duration
+	domain.Placement
+	CompletedAt time.Duration
+}
+
+// Metrics are in workload units (one second each).
+type Metrics struct {
+	MeanWait float64
+	MaxWait  float64
+	Makespan float64
+}
+
+type Result struct {
+	Tasks   []TaskResult // In input order.
+	Metrics Metrics
+}
+
+type completion struct {
+	at  time.Duration
+	seq int
+}
+
+func compareCompletion(a, b completion) int {
+	return cmp.Or(cmp.Compare(a.at, b.at), cmp.Compare(a.seq, b.seq))
+}
+
+// Run replays a nonempty workload ordered by arrival from t=0, scheduling once
+// after each event. An error leaves no partial timeline or metrics.
+func Run(topology domain.Topology, policies domain.SchedulingPolicies, workload []Task) (*Result, error) {
+	if err := validate(topology, policies, workload); err != nil {
+		return nil, err
+	}
+	epoch := time.Unix(0, 0).UTC()
+	nodes := emptyNodes(topology)
+	results := make([]TaskResult, len(workload))
+	var queue []domain.Task
+	waiting := make(map[string]int)
+	var completions []completion
+	var now time.Duration
+	next, finished := 0, 0
+	for next < len(workload) || len(completions) > 0 {
+		if len(completions) > 0 && (next == len(workload) || completions[0].at <= workload[next].Arrival) {
+			event := completions[0]
+			completions = completions[1:]
+			now = event.at
+			setSlots(nodes, results[event.seq].Placement, "")
+			finished++
+		} else {
+			// Arrivals are consumed in input order, so their indices are submission sequences.
+			seq := next
+			next++
+			task := workload[seq]
+			now = task.Arrival
+			id := strconv.Itoa(seq + 1)
+			waiting[id] = seq
+			queue = append(queue, domain.Task{
+				ID: id, RequestedGPUs: task.RequestedGPUs, Status: domain.Queued,
+				SubmittedAt: epoch.Add(now),
+			})
+		}
+
+		round := scheduler.Schedule(nodes, queue, policies)
+		for _, admission := range round.Admissions {
+			id := admission.Task.ID
+			seq := waiting[id]
+			end := now + workload[seq].Duration
+			if end < now {
+				return nil, fmt.Errorf("task %d: completion time overflows time.Duration", seq+1)
+			}
+			delete(waiting, id)
+			setSlots(nodes, admission.Placement, id)
+			results[seq] = TaskResult{AdmittedAt: now, Placement: admission.Placement, CompletedAt: end}
+			event := completion{at: end, seq: seq}
+			i, _ := slices.BinarySearchFunc(completions, event, compareCompletion)
+			completions = slices.Insert(completions, i, event)
+		}
+		queue = slices.DeleteFunc(queue, func(task domain.Task) bool {
+			_, queued := waiting[task.ID]
+			return !queued
+		})
+	}
+	if finished != len(workload) {
+		return nil, fmt.Errorf("events exhausted after completing %d of %d tasks", finished, len(workload))
+	}
+	return &Result{Tasks: results, Metrics: metrics(workload, results, now)}, nil
+}
+
+func validate(topology domain.Topology, policies domain.SchedulingPolicies, workload []Task) error {
+	if policies.Queue != domain.StrictFIFO && policies.Queue != domain.RunnableFirst {
+		return fmt.Errorf("unsupported queue policy %q", policies.Queue)
+	}
+	if policies.Placement != domain.BestFit && policies.Placement != domain.FirstFit {
+		return fmt.Errorf("unsupported placement policy %q", policies.Placement)
+	}
+	if len(topology) == 0 {
+		return errors.New("empty topology")
+	}
+	var limit int
+	for name, capacity := range topology {
+		if name == "" || capacity <= 0 {
+			return fmt.Errorf("invalid node %q with capacity %d", name, capacity)
+		}
+		limit = max(limit, capacity)
+	}
+	if len(workload) == 0 {
+		return errors.New("empty workload")
+	}
+	if workload[0].Arrival != 0 {
+		return errors.New("task 1: workload must start at time zero")
+	}
+	for i, task := range workload {
+		switch {
+		case task.RequestedGPUs <= 0 || task.RequestedGPUs > limit:
+			return fmt.Errorf("task %d: requested %d GPUs, want 1 to %d", i+1, task.RequestedGPUs, limit)
+		case task.Duration <= 0:
+			return fmt.Errorf("task %d: duration must be positive", i+1)
+		case i > 0 && task.Arrival < workload[i-1].Arrival:
+			return fmt.Errorf("task %d: arrival precedes previous task", i+1)
+		}
+	}
+	return nil
+}
+
+func emptyNodes(topology domain.Topology) []domain.NodeOccupancy {
+	nodes := make([]domain.NodeOccupancy, 0, len(topology))
+	for name, capacity := range topology {
+		slots := make([]domain.Slot, capacity)
+		for i := range slots {
+			slots[i].Number = i
+		}
+		nodes = append(nodes, domain.NodeOccupancy{Name: name, Capacity: capacity, Free: capacity, Slots: slots})
+	}
+	return nodes
+}
+
+func setSlots(nodes []domain.NodeOccupancy, placement domain.Placement, owner string) {
+	for i := range nodes {
+		node := &nodes[i]
+		if node.Name != placement.NodeName {
+			continue
+		}
+		for _, number := range placement.SlotNumbers {
+			node.Slots[number].TaskID = owner
+		}
+		if owner == "" {
+			node.Free += len(placement.SlotNumbers)
+		} else {
+			node.Free -= len(placement.SlotNumbers)
+		}
+		return
+	}
+}
+
+func metrics(workload []Task, results []TaskResult, last time.Duration) Metrics {
+	var totalNS float64 // The sum across tasks can exceed the virtual clock's range.
+	var longest time.Duration
+	for i, task := range results {
+		wait := task.AdmittedAt - workload[i].Arrival
+		totalNS += float64(wait)
+		longest = max(longest, wait)
+	}
+	return Metrics{
+		MeanWait: totalNS / float64(time.Second) / float64(len(results)),
+		MaxWait:  longest.Seconds(),
+		Makespan: (last - workload[0].Arrival).Seconds(),
+	}
+}

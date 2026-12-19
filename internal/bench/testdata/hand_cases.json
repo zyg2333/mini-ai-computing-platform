@@ -1,0 +1,160 @@
+[
+  {
+    "name": "M5-d2",
+    "workload": [
+      {"name": "T1", "arrival": 0, "requestedGPUs": 3, "duration": 6},
+      {"name": "T2", "arrival": 1, "requestedGPUs": 4, "duration": 4},
+      {"name": "T3", "arrival": 2, "requestedGPUs": 2, "duration": 2},
+      {"name": "T4", "arrival": 3, "requestedGPUs": 1, "duration": 6}
+    ],
+    "runs": [
+      {
+        "policies": {"queue": "strict-fifo", "placement": "best-fit"},
+        "tasks": [
+          {"admittedAt": 0, "nodeName": "node-a", "slotNumbers": [0, 1, 2], "completedAt": 6},
+          {"admittedAt": 6, "nodeName": "node-a", "slotNumbers": [0, 1, 2, 3], "completedAt": 10},
+          {"admittedAt": 6, "nodeName": "node-b", "slotNumbers": [0, 1], "completedAt": 8},
+          {"admittedAt": 8, "nodeName": "node-b", "slotNumbers": [0], "completedAt": 14}
+        ],
+        "metrics": {"meanWait": 3.5, "maxWait": 5, "makespan": 14}
+      },
+      {
+        "policies": {"queue": "runnable-first", "placement": "best-fit"},
+        "tasks": [
+          {"admittedAt": 0, "nodeName": "node-a", "slotNumbers": [0, 1, 2], "completedAt": 6},
+          {"admittedAt": 9, "nodeName": "node-a", "slotNumbers": [0, 1, 2, 3], "completedAt": 13},
+          {"admittedAt": 2, "nodeName": "node-b", "slotNumbers": [0, 1], "completedAt": 4},
+          {"admittedAt": 3, "nodeName": "node-a", "slotNumbers": [3], "completedAt": 9}
+        ],
+        "metrics": {"meanWait": 2, "maxWait": 8, "makespan": 13}
+      }
+    ]
+  },
+  {
+    "name": "M5-d6",
+    "workload": [
+      {"name": "T1", "arrival": 0, "requestedGPUs": 3, "duration": 6},
+      {"name": "T2", "arrival": 1, "requestedGPUs": 4, "duration": 4},
+      {"name": "T3", "arrival": 2, "requestedGPUs": 2, "duration": 6},
+      {"name": "T4", "arrival": 3, "requestedGPUs": 1, "duration": 6}
+    ],
+    "runs": [
+      {
+        "policies": {"queue": "strict-fifo", "placement": "best-fit"},
+        "tasks": [
+          {"admittedAt": 0, "nodeName": "node-a", "slotNumbers": [0, 1, 2], "completedAt": 6},
+          {"admittedAt": 6, "nodeName": "node-a", "slotNumbers": [0, 1, 2, 3], "completedAt": 10},
+          {"admittedAt": 6, "nodeName": "node-b", "slotNumbers": [0, 1], "completedAt": 12},
+          {"admittedAt": 10, "nodeName": "node-a", "slotNumbers": [0], "completedAt": 16}
+        ],
+        "metrics": {"meanWait": 4, "maxWait": 7, "makespan": 16}
+      },
+      {
+        "policies": {"queue": "runnable-first", "placement": "best-fit"},
+        "tasks": [
+          {"admittedAt": 0, "nodeName": "node-a", "slotNumbers": [0, 1, 2], "completedAt": 6},
+          {"admittedAt": 9, "nodeName": "node-a", "slotNumbers": [0, 1, 2, 3], "completedAt": 13},
+          {"admittedAt": 2, "nodeName": "node-b", "slotNumbers": [0, 1], "completedAt": 8},
+          {"admittedAt": 3, "nodeName": "node-a", "slotNumbers": [3], "completedAt": 9}
+        ],
+        "metrics": {"meanWait": 2, "maxWait": 8, "makespan": 13}
+      }
+    ]
+  },
+  {
+    "name": "3a-fragmentation",
+    "workload": [
+      {"name": "P1", "arrival": 0, "requestedGPUs": 2, "duration": 3},
+      {"name": "P2", "arrival": 1, "requestedGPUs": 2, "duration": 3},
+      {"name": "P3", "arrival": 2, "requestedGPUs": 2, "duration": 10},
+      {"name": "P4", "arrival": 5, "requestedGPUs": 4, "duration": 5}
+    ],
+    "runs": [
+      {
+        "policies": {"queue": "runnable-first", "placement": "best-fit"},
+        "tasks": [
+          {"admittedAt": 0, "nodeName": "node-b", "slotNumbers": [0, 1], "completedAt": 3},
+          {"admittedAt": 1, "nodeName": "node-a", "slotNumbers": [0, 1], "completedAt": 4},
+          {"admittedAt": 2, "nodeName": "node-a", "slotNumbers": [2, 3], "completedAt": 12},
+          {"admittedAt": 12, "nodeName": "node-a", "slotNumbers": [0, 1, 2, 3], "completedAt": 17}
+        ],
+        "metrics": {"meanWait": 1.75, "maxWait": 7, "makespan": 17}
+      },
+      {
+        "policies": {"queue": "runnable-first", "placement": "first-fit"},
+        "tasks": [
+          {"admittedAt": 0, "nodeName": "node-a", "slotNumbers": [0, 1], "completedAt": 3},
+          {"admittedAt": 1, "nodeName": "node-a", "slotNumbers": [2, 3], "completedAt": 4},
+          {"admittedAt": 2, "nodeName": "node-b", "slotNumbers": [0, 1], "completedAt": 12},
+          {"admittedAt": 5, "nodeName": "node-a", "slotNumbers": [0, 1, 2, 3], "completedAt": 10}
+        ],
+        "metrics": {"meanWait": 0, "maxWait": 0, "makespan": 12}
+      }
+    ]
+  },
+  {
+    "name": "3b-preserve-large-node",
+    "workload": [
+      {"name": "Q1", "arrival": 0, "requestedGPUs": 2, "duration": 10},
+      {"name": "Q2", "arrival": 1, "requestedGPUs": 4, "duration": 5}
+    ],
+    "runs": [
+      {
+        "policies": {"queue": "runnable-first", "placement": "best-fit"},
+        "tasks": [
+          {"admittedAt": 0, "nodeName": "node-b", "slotNumbers": [0, 1], "completedAt": 10},
+          {"admittedAt": 1, "nodeName": "node-a", "slotNumbers": [0, 1, 2, 3], "completedAt": 6}
+        ],
+        "metrics": {"meanWait": 0, "maxWait": 0, "makespan": 10}
+      },
+      {
+        "policies": {"queue": "runnable-first", "placement": "first-fit"},
+        "tasks": [
+          {"admittedAt": 0, "nodeName": "node-a", "slotNumbers": [0, 1], "completedAt": 10},
+          {"admittedAt": 10, "nodeName": "node-a", "slotNumbers": [0, 1, 2, 3], "completedAt": 15}
+        ],
+        "metrics": {"meanWait": 4.5, "maxWait": 9, "makespan": 15}
+      }
+    ]
+  },
+  {
+    "name": "simultaneous-completions",
+    "workload": [
+      {"name": "X", "arrival": 0, "requestedGPUs": 2, "duration": 100},
+      {"name": "A", "arrival": 0, "requestedGPUs": 2, "duration": 5},
+      {"name": "B", "arrival": 0, "requestedGPUs": 2, "duration": 5},
+      {"name": "H", "arrival": 1, "requestedGPUs": 4, "duration": 5},
+      {"name": "C", "arrival": 2, "requestedGPUs": 2, "duration": 10}
+    ],
+    "runs": [
+      {
+        "policies": {"queue": "runnable-first", "placement": "best-fit"},
+        "tasks": [
+          {"admittedAt": 0, "nodeName": "node-b", "slotNumbers": [0, 1], "completedAt": 100},
+          {"admittedAt": 0, "nodeName": "node-a", "slotNumbers": [0, 1], "completedAt": 5},
+          {"admittedAt": 0, "nodeName": "node-a", "slotNumbers": [2, 3], "completedAt": 5},
+          {"admittedAt": 15, "nodeName": "node-a", "slotNumbers": [0, 1, 2, 3], "completedAt": 20},
+          {"admittedAt": 5, "nodeName": "node-a", "slotNumbers": [0, 1], "completedAt": 15}
+        ],
+        "metrics": {"meanWait": 3.4, "maxWait": 14, "makespan": 100}
+      }
+    ]
+  },
+  {
+    "name": "completion-before-arrival",
+    "workload": [
+      {"name": "A", "arrival": 0, "requestedGPUs": 2, "duration": 5},
+      {"name": "B", "arrival": 5, "requestedGPUs": 2, "duration": 1}
+    ],
+    "runs": [
+      {
+        "policies": {"queue": "runnable-first", "placement": "best-fit"},
+        "tasks": [
+          {"admittedAt": 0, "nodeName": "node-b", "slotNumbers": [0, 1], "completedAt": 5},
+          {"admittedAt": 5, "nodeName": "node-b", "slotNumbers": [0, 1], "completedAt": 6}
+        ],
+        "metrics": {"meanWait": 0, "maxWait": 0, "makespan": 6}
+      }
+    ]
+  }
+]
