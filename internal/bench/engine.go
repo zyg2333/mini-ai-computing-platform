@@ -66,7 +66,7 @@ func Run(topology domain.Topology, policies domain.SchedulingPolicies, workload 
 			event := completions[0]
 			completions = completions[1:]
 			now = event.at
-			setSlots(nodes, results[event.seq].Placement, "")
+			applySlotChange(nodes, results[event.seq].Placement, "")
 			finished++
 		} else {
 			// Arrivals are consumed in input order, so their indices are submission sequences.
@@ -91,7 +91,7 @@ func Run(topology domain.Topology, policies domain.SchedulingPolicies, workload 
 				return nil, fmt.Errorf("task %d: completion time overflows time.Duration", seq+1)
 			}
 			delete(waiting, id)
-			setSlots(nodes, admission.Placement, id)
+			applySlotChange(nodes, admission.Placement, id)
 			results[seq] = TaskResult{AdmittedAt: now, Placement: admission.Placement, CompletedAt: end}
 			event := completion{at: end, seq: seq}
 			i, _ := slices.BinarySearchFunc(completions, event, compareCompletion)
@@ -156,7 +156,9 @@ func emptyNodes(topology domain.Topology) []domain.NodeOccupancy {
 	return nodes
 }
 
-func setSlots(nodes []domain.NodeOccupancy, placement domain.Placement, owner string) {
+// applySlotChange adjusts ownership and the free count once per admission or
+// completion. An empty owner releases the slots.
+func applySlotChange(nodes []domain.NodeOccupancy, placement domain.Placement, owner string) {
 	for i := range nodes {
 		node := &nodes[i]
 		if node.Name != placement.NodeName {
