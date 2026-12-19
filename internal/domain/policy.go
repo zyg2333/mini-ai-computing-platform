@@ -1,10 +1,13 @@
 package domain
 
+import "time"
+
 type QueuePolicy string
 
 const (
-	RunnableFirst QueuePolicy = "runnable-first"
-	StrictFIFO    QueuePolicy = "strict-fifo"
+	RunnableFirst  QueuePolicy = "runnable-first"
+	StrictFIFO     QueuePolicy = "strict-fifo"
+	NodeProtection QueuePolicy = "node-protection" // Offline benchmarks only.
 )
 
 type PlacementPolicy string
@@ -15,8 +18,9 @@ const (
 )
 
 type SchedulingPolicies struct {
-	Queue     QueuePolicy
-	Placement PlacementPolicy
+	Queue               QueuePolicy
+	Placement           PlacementPolicy
+	ProtectionThreshold time.Duration // Only used by NodeProtection.
 }
 
 func DefaultSchedulingPolicies() SchedulingPolicies {

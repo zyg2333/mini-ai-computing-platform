@@ -37,7 +37,7 @@ mini-ai-computing-platform/
 │   ├── service/                       写锁、事务编排、重调度、重启恢复与拓扑对账
 │   ├── store/                         SQLite 连接、迁移与持久化
 │   ├── httpapi/                       路由、中间件、静态资源与契约测试
-│   ├── bench/                         虚拟时钟、事件重放与指标。testdata 放固定种子和人工算例
+│   ├── bench/                         随机负载、虚拟时钟、事件重放、指标与 Markdown 报告。RandomSeeds() 提供固定种子，testdata 放人工算例
 │   ├── jobmanifest/                   任务到 Job 的映射，派发与 REQ-008 示例共用
 │   └── k8s/                           [K] 集群客户端、Job 创建与认领、事件监听、删除保护
 ├── web/
@@ -68,7 +68,7 @@ mini-ai-computing-platform/
 |---|---|---|
 | 默认拓扑或节点容量范围 | `internal/config` | 启动对账、提交校验与非默认拓扑测试。单任务上限在提交时由已存拓扑的最大单节点容量得出 |
 | 任务状态与合法操作 | `internal/domain` | 服务的副作用、HTTP 状态码与界面提示 |
-| 放置、队头保护、排队原因 | `internal/scheduler` | 独立不变量检查、基准重放。浏览器展示服务返回值 |
+| 放置、节点保护、排队原因 | `internal/scheduler` | 独立不变量检查、基准重放。浏览器展示服务返回值 |
 | 释放后重调度、并发取消 | `internal/service` | 真实 SQLite 回滚、竞态和重启测试 |
 | 数据结构与持久化 | `internal/store/migrations` | 新库、旧库升级、历史查询。handler 不写 SQL |
 | 新增 HTTP 字段 | `api/openapi.yaml` | Go 映射和路由测试、生成类型、请求封装及消费组件 |

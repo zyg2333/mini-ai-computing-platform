@@ -72,6 +72,8 @@ make run
 - `--queue-policy=runnable-first`（默认）按提交顺序检查任务，跳过暂时放不下的任务。`strict-fifo` 在第一个放不下的任务处停止，后面能放下的任务显示“被队头阻塞”。
 - `--placement=best-fit`（默认）选择放置后剩余空闲最少的节点。`first-fit` 按节点名字节序选择第一个放得下的节点。两种策略都优先使用节点内编号最小的空闲槽位。
 
+默认组合的依据来自离线调度基准。在两种拓扑、5 个固定种子上，可运行优先相对严格先来，平均等待、最大等待和全部完成用时都更短。Best Fit 只在 8+8+4+2 拓扑的平均等待上稳定优于 First Fit，其余各项无一致差异。实验条件和适用边界见[离线调度基准证据](docs/evidence/scheduling-benchmark.md#策略取舍与适用边界)。
+
 启动摘要和控制台顶栏都会显示当前策略。策略不写入数据库，每次重启都可以重新指定。已有数据库在监听端口前一并提交拓扑变化和本轮调度结果，已放行任务保留原有槽位。即使端口被占用，已提交的拓扑变化和放行也会保留，可在启动日志中查看各节点的容量变化。
 
 ## 双终端开发
@@ -91,6 +93,7 @@ make run
 |---|---|
 | `make test` | 运行 Go 竞态测试、前端 Vitest 测试、植入实验判定测试和 E2E 启动脚本的中断测试，无需浏览器 |
 | `make check` | 检查代码、格式和类型，运行上述测试，重新生成前端类型并检查差异 |
+| `make bench-sched` | 在内存中重放人工算例和两种拓扑下的随机负载，向标准输出打印 Markdown 调度基准报告 |
 | `node scripts/task-reliability.mjs` | 在临时工作树中复跑 REQ-019 的四种植入缺陷，约需 9 分钟，需要 Git 和支持竞态检查的 CGO 环境，见[任务可靠性验证证据](docs/evidence/task-reliability.md) |
 | `make smoke` | 构建并用临时数据库和临时端口验证首页、健康检查、系统信息及 SIGTERM 正常退出 |
 | `make e2e` | 用 Playwright 驱动 Chromium 在真实平台上验证 AC-01 至 AC-04 和申请 0 个 GPU 的错误提示 |
@@ -114,6 +117,7 @@ make e2e
 - Kubernetes 技术门禁已于 2026-12-17 完成，选定路线 K，证据见 [门禁证据](docs/evidence/k8s-gate.md)。平台尚未接入集群执行。门禁原型 `cmd/k8s-gate` 和 `scripts/kind/` 仅用于实验，需要单独准备 kind 集群，默认运行和测试不依赖它们。
 - 静态资源的打包方式尚未确定，容器构建留到交付阶段。目前需要本地工具链构建，运行时要保留 `web/dist/`。
 - 可靠性验证未覆盖进程强杀、断电和并发提交，也未覆盖 HTTP 层和页面层的并发。轮询与写入并发时的读延迟留到基线发布阶段测量。详见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)。
-- 调度策略的离线基准、Kubernetes 设计说明与 YAML 示例尚未完成。
+- 离线调度基准使用固定负载参数和 5 个种子，节点保护仅供离线比较。复现方式和验证范围见[离线调度基准证据](docs/evidence/scheduling-benchmark.md)。
+- Kubernetes 设计说明与 YAML 示例尚未完成。
 
 更多背景见[需求与验收标准](docs/requirements.md)、[系统架构](docs/architecture.md)和[目录规划](docs/project-structure.md)。
