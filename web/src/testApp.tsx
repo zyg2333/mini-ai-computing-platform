@@ -1,5 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { ConfigProvider } from "antd";
 import { afterEach, beforeEach, vi } from "vitest";
 import { createApiClient } from "./api/client";
 import type { components } from "./api/schema";
@@ -189,6 +190,18 @@ export function occupy(
   return { ...cluster, nodes, totalFree, maxNodeFree };
 }
 
+// jsdom 29 计算表格深处的按钮样式时，会反复沿祖先链解析图标字号的
+// inherit。用等价的 1em 避免按角色查询按钮时超时。
+const testTheme = {
+  components: {
+    Button: {
+      onlyIconSize: "1em",
+      onlyIconSizeSM: "1em",
+      onlyIconSizeLG: "1em",
+    },
+  },
+};
+
 export function renderApp({
   system,
   tasks,
@@ -224,6 +237,10 @@ export function renderApp({
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  render(<App api={api} queryClient={queryClient} />);
+  render(
+    <ConfigProvider theme={testTheme}>
+      <App api={api} queryClient={queryClient} />
+    </ConfigProvider>,
+  );
   return { requests };
 }
