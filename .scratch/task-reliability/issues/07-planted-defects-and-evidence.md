@@ -34,3 +34,4 @@
 
 - 来自 03：基准和缺陷 A、B 的 20 轮并发测试，每轮运行 `go test -race -count=1 -v ./internal/service -run '^TestConcurrent(CompleteAndCancel|Completions)$'`。验收例 1 为 `TestConcurrentCompleteAndCancel`，验收例 2 为 `TestConcurrentCompletions`，各含 200 次独立并发。证据文档从未打补丁的基准中选取验收例 1 一轮的 `winners: complete=N cancel=M` 日志，记录完成胜和取消胜的次数，不设比例阈值。
 - 来自 04：植入“跳过重调度”后，核对 `TestEndTaskRollsBackAndCanRetry/cancel_running` 和 `TestEndTaskRollsBackAndCanRetry/cancel_queue_head` 两组结果。取消后若未放行后继，`set_RUNNING`、`assign_slot`、`insert_ADMITTED_event` 的触发器就不会命中。证据文档按完整测试输出记录实际失败的用例名，保留规格原有的预期表。
+- 来自 05：基准与植入缺陷时均使用默认 20 个种子，保持 `TASK_RELIABILITY_EXTRA_SEEDS` 未设置。植入“跳过重调度”和“重复释放”后，分别核对随机序列中的 I8 和重复请求后的状态不变断言。记录实际失败的 `TestRandomizedTaskInvariants/seed=N` 子用例和报错，保留规格中的预期。
