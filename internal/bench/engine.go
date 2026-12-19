@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math/big"
 	"slices"
 	"strconv"
 	"time"
@@ -174,15 +175,18 @@ func setSlots(nodes []domain.NodeOccupancy, placement domain.Placement, owner st
 }
 
 func metrics(workload []Task, results []TaskResult, last time.Duration) Metrics {
-	var totalNS float64 // The sum across tasks can exceed the virtual clock's range.
+	// The sum can exceed time.Duration. Keep nanoseconds exact until the final division.
+	var totalNS big.Int
 	var longest time.Duration
 	for i, task := range results {
 		wait := task.AdmittedAt - workload[i].Arrival
-		totalNS += float64(wait)
+		totalNS.Add(&totalNS, big.NewInt(wait.Nanoseconds()))
 		longest = max(longest, wait)
 	}
+	divisor := new(big.Int).Mul(big.NewInt(int64(len(results))), big.NewInt(time.Second.Nanoseconds()))
+	meanWait, _ := new(big.Rat).SetFrac(&totalNS, divisor).Float64()
 	return Metrics{
-		MeanWait: totalNS / float64(time.Second) / float64(len(results)),
+		MeanWait: meanWait,
 		MaxWait:  longest.Seconds(),
 		Makespan: (last - workload[0].Arrival).Seconds(),
 	}

@@ -113,15 +113,37 @@ func TestRunWaitSumCanExceedDurationRange(t *testing.T) {
 	}
 }
 
+func TestRunRoundsOnlyAfterAveragingWaits(t *testing.T) {
+	tasks := make([]bench.Task, 200)
+	for i := range tasks {
+		tasks[i] = bench.Task{RequestedGPUs: 1, Duration: 6*time.Hour + 4*time.Nanosecond}
+	}
+	got, err := bench.Run(domain.Topology{"single": 1}, domain.DefaultSchedulingPolicies(), tasks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// On one slot the waits span 0 to 199 task durations, averaging 99.5.
+	const want = 2_149_200.000000398
+	if got.Metrics.MeanWait != want {
+		t.Errorf("mean wait = %v, want %v", got.Metrics.MeanWait, want)
+	}
+}
+
+func requireRunError(t *testing.T, topology domain.Topology, policies domain.SchedulingPolicies, tasks []bench.Task) error {
+	t.Helper()
+	got, err := bench.Run(topology, policies, tasks)
+	if err == nil || got != nil {
+		t.Fatalf("Run = (%+v, %v), want no result and an error", got, err)
+	}
+	return err
+}
+
 func TestRunRejectsCompletionOverflow(t *testing.T) {
 	tasks := []bench.Task{
 		{RequestedGPUs: 1, Duration: math.MaxInt64},
 		{RequestedGPUs: 1, Duration: time.Nanosecond},
 	}
-	got, err := bench.Run(domain.Topology{"single": 1}, domain.DefaultSchedulingPolicies(), tasks)
-	if err == nil || got != nil {
-		t.Fatalf("Run = (%+v, %v), want no result and an error", got, err)
-	}
+	requireRunError(t, domain.Topology{"single": 1}, domain.DefaultSchedulingPolicies(), tasks)
 }
 
 func TestRunRejectsInvalidWorkload(t *testing.T) {
@@ -138,10 +160,7 @@ func TestRunRejectsInvalidWorkload(t *testing.T) {
 		{"nonzero start", []bench.Task{{Arrival: time.Second, RequestedGPUs: 1, Duration: time.Second}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := bench.Run(topology, domain.DefaultSchedulingPolicies(), tc.tasks)
-			if err == nil || got != nil {
-				t.Fatalf("Run = (%+v, %v), want no result and an error", got, err)
-			}
+			err := requireRunError(t, topology, domain.DefaultSchedulingPolicies(), tc.tasks)
 			// Each workload ends with the invalid task. An exhausted replay would
 			// also fail for an oversized request, but would not identify that input.
 			if !strings.Contains(err.Error(), fmt.Sprintf("task %d:", len(tc.tasks))) {
@@ -167,10 +186,7 @@ func TestRunRejectsInvalidSetup(t *testing.T) {
 		{"empty workload", topology, policies, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := bench.Run(tc.topology, tc.policies, tc.tasks)
-			if err == nil || got != nil {
-				t.Fatalf("Run = (%+v, %v), want no result and an error", got, err)
-			}
+			requireRunError(t, tc.topology, tc.policies, tc.tasks)
 		})
 	}
 }
