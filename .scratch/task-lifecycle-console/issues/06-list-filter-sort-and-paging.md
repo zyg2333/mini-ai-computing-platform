@@ -44,3 +44,8 @@
   - 点击可排序的列标题，请求带上对应的 `sort` 和 `order`
   - 当前页为空且 `total > 0` 时，表格跳到最后一页
 - [ ] 待实测项：造一批任务，测量不同任务数下默认列表请求的耗时，记录在本票 Comments 中，供 04 · task-reliability 或 05 · scheduling-benchmark 参考
+
+## Comments
+
+- 来自 05：`useTasks` 通过 `web/src/lib/useFreshQuery.ts` 查询列表，查询键为 `["tasks", ...params]`。把筛选、排序和页码作为 `params` 传入；写后的 `refresh` 会取消 `tasks` 范围内的旧请求，并重新获取当前显示的那一页。不要另写刷新逻辑。
+- 来自 05：任务列的单元格是打开详情的按钮，整行点击打开详情，操作列阻止冒泡。加入排序表头和分页时保留这些行为。提交反馈中的“查看”按 ID 打开详情，不依赖新任务在当前页。
