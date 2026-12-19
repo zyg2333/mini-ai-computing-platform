@@ -77,6 +77,38 @@ paths:
                 $ref: "#/components/schemas/Task"
         "500":
           $ref: "#/components/responses/500"
+  /api/tasks/{id}/complete:
+    post:
+      operationId: completeTask
+      summary: 完成运行中的任务
+      description: 无需请求体，提供时忽略。
+      parameters:
+        - $ref: "#/components/parameters/TaskId"
+      responses:
+        "200":
+          $ref: "#/components/responses/TaskChange"
+        "404":
+          $ref: "#/components/responses/TaskNotFound"
+        "409":
+          $ref: "#/components/responses/StateConflict"
+        "500":
+          $ref: "#/components/responses/500"
+  /api/tasks/{id}/cancel:
+    post:
+      operationId: cancelTask
+      summary: 取消排队中或运行中的任务
+      description: 无需请求体，提供时忽略。
+      parameters:
+        - $ref: "#/components/parameters/TaskId"
+      responses:
+        "200":
+          $ref: "#/components/responses/TaskChange"
+        "404":
+          $ref: "#/components/responses/TaskNotFound"
+        "409":
+          $ref: "#/components/responses/StateConflict"
+        "500":
+          $ref: "#/components/responses/500"
   /api/cluster:
     get:
       operationId: getCluster
@@ -91,7 +123,25 @@ paths:
         "500":
           $ref: "#/components/responses/500"
 components:
+  parameters:
+    TaskId:
+      name: id
+      in: path
+      required: true
+      description: 任务 ID，非规范形式的 UUID v4 与不存在的任务同样处理
+      schema:
+        type: string
   schemas:
+    TaskChange:
+      type: object
+      required: [changed, task]
+      additionalProperties: false
+      properties:
+        changed:
+          type: boolean
+          description: 本次操作是否改变了任务状态。已处于目标终态时为 false
+        task:
+          $ref: "#/components/schemas/Task"
     Cluster:
       type: object
       required: [totalCapacity, totalFree, maxNodeFree, nodes]
@@ -194,23 +244,27 @@ components:
         requestedGpus:
           type: integer
           format: int64
+    TaskId:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+    TaskStatus:
+      type: string
+      enum: [QUEUED, RUNNING, COMPLETED, CANCELED]
     Task:
       type: object
       required: [id, name, requestedGpus, status, submittedAt, admittedAt, endedAt, placement, queueReason, waitSeconds]
       additionalProperties: false
       properties:
         id:
-          type: string
-          format: uuid
-          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+          $ref: "#/components/schemas/TaskId"
         name:
           type: string
         requestedGpus:
           type: integer
           minimum: 1
         status:
-          type: string
-          enum: [QUEUED, RUNNING, COMPLETED, CANCELED]
+          $ref: "#/components/schemas/TaskStatus"
         submittedAt:
           type: string
           format: date-time
@@ -321,9 +375,41 @@ components:
                 limit:
                   type: integer
                   minimum: 1
+    TaskNotFound:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          required: [code]
+          properties:
+            code:
+              type: string
+              enum: [TASK_NOT_FOUND]
+          not:
+            required: [details]
+    StateConflict:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          required: [code, details]
+          properties:
+            code:
+              type: string
+              enum: [STATE_CONFLICT]
+            details:
+              type: object
+              required: [taskId, status, operation]
+              additionalProperties: false
+              properties:
+                taskId:
+                  $ref: "#/components/schemas/TaskId"
+                status:
+                  $ref: "#/components/schemas/TaskStatus"
+                operation:
+                  type: string
+                  enum: [complete, cancel]
     ErrorCode:
       type: string
-      enum: [NOT_FOUND, METHOD_NOT_ALLOWED, INTERNAL, INVALID_ARGUMENT, GPU_REQUEST_EXCEEDS_LIMIT]
+      enum: [NOT_FOUND, METHOD_NOT_ALLOWED, INTERNAL, INVALID_ARGUMENT, GPU_REQUEST_EXCEEDS_LIMIT, TASK_NOT_FOUND, STATE_CONFLICT]
     Error:
       type: object
       required: [code, message]
@@ -340,6 +426,24 @@ components:
           additionalProperties: true
           description: 可选的结构化补充信息
   responses:
+    StateConflict:
+      description: 任务当前状态不允许执行请求的操作
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/StateConflict"
+    TaskNotFound:
+      description: 任务不存在或 ID 非规范形式
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/TaskNotFound"
+    TaskChange:
+      description: 操作后的任务和状态是否发生变化
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/TaskChange"
     "500":
       description: 服务器内部错误（INTERNAL）
       content:
@@ -358,7 +462,14 @@ components:
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - type: object
+                required: [code]
+                properties:
+                  code:
+                    type: string
+                    enum: [NOT_FOUND]
     "405":
       description: API 路径不支持该请求方法（METHOD_NOT_ALLOWED）
       headers:

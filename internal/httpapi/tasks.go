@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -82,6 +83,17 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
 				Limit int `json:"limit"`
 			}{e.Limit},
 		})
+	case *service.TaskNotFoundError:
+		writeJSON(w, http.StatusNotFound, apiError{Code: "TASK_NOT_FOUND", Message: e.Error()})
+	case *service.StateConflictError:
+		writeJSON(w, http.StatusConflict, apiError{
+			Code: "STATE_CONFLICT", Message: e.Error(),
+			Details: struct {
+				TaskID    string                `json:"taskId"`
+				Status    domain.TaskStatus     `json:"status"`
+				Operation service.TaskOperation `json:"operation"`
+			}{e.ID, e.Status, e.Operation},
+		})
 	case *service.InternalError:
 		recordError(r, errors.Unwrap(e))
 		writeError(w, http.StatusInternalServerError)
@@ -132,6 +144,20 @@ func (h *handler) submitTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, viewTask(task, task.SubmittedAt))
+}
+
+func changeTask(change func(context.Context, string) (service.TaskChange, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		result, err := change(r.Context(), r.PathValue("id"))
+		if err != nil {
+			writeServiceError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			Changed bool     `json:"changed"`
+			Task    taskView `json:"task"`
+		}{result.Changed, viewTask(result.Task, *result.Task.EndedAt)})
+	}
 }
 
 func (h *handler) listTasks(w http.ResponseWriter, r *http.Request) {

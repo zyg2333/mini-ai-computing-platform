@@ -61,11 +61,8 @@ func TestHTTPContract(t *testing.T) {
 	// Routing errors have no matching operation. The contract names their
 	// shared response components by HTTP status.
 	routingErrors := openapi3.NewResponses()
-	if doc.Components != nil {
-		for status, ref := range doc.Components.Responses {
-			routingErrors.Set(status, ref)
-		}
-	}
+	routingErrors.Set("404", doc.Components.Responses["404"])
+	routingErrors.Set("405", doc.Components.Responses["405"])
 	covered := make(map[string]bool)
 	for _, tc := range []struct {
 		method, path   string
@@ -79,6 +76,10 @@ func TestHTTPContract(t *testing.T) {
 		{method: "GET", path: "/api/system", status: 200},
 		{method: "GET", path: "/api/tasks", status: 200},
 		{method: "POST", path: "/api/tasks", status: 201, body: `{"name":"train","requestedGpus":1}`},
+		{method: "POST", path: "/api/tasks/00000000-0000-4000-8000-000000000001/complete", status: 404, code: "TASK_NOT_FOUND"},
+		{method: "POST", path: "/api/tasks/00000000-0000-4000-8000-000000000001/cancel", status: 404, code: "TASK_NOT_FOUND"},
+		{method: "POST", path: "/api/tasks/00000000-0000-4000-8000-000000000001/complete", status: 500, code: "INTERNAL", closeDB: true},
+		{method: "POST", path: "/api/tasks/00000000-0000-4000-8000-000000000001/cancel", status: 500, code: "INTERNAL", closeDB: true},
 		{method: "GET", path: "/api/cluster", status: 200},
 		{method: "GET", path: "/api/cluster", status: 500, code: "INTERNAL", closeDB: true},
 		{method: "GET", path: "/api/missing", status: 404, code: "NOT_FOUND", checkUnchanged: true},
@@ -94,8 +95,8 @@ func TestHTTPContract(t *testing.T) {
 		if tc.body != "" {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		route, _, err := router.FindRoute(req)
-		if tc.status == 404 || tc.status == 405 {
+		route, params, err := router.FindRoute(req)
+		if tc.code == "NOT_FOUND" || tc.code == "METHOD_NOT_ALLOWED" {
 			if err == nil {
 				t.Fatalf("%s %s: expected no matching operation", tc.method, tc.path)
 			}
@@ -103,7 +104,7 @@ func TestHTTPContract(t *testing.T) {
 		} else if err != nil {
 			t.Fatalf("%s %s: %v", tc.method, tc.path, err)
 		} else {
-			if err := openapi3filter.ValidateRequest(t.Context(), &openapi3filter.RequestValidationInput{Request: req, Route: route}); err != nil {
+			if err := openapi3filter.ValidateRequest(t.Context(), &openapi3filter.RequestValidationInput{Request: req, Route: route, PathParams: params}); err != nil {
 				t.Fatal(err)
 			}
 			covered[route.Method+" "+route.Path] = true
@@ -183,29 +184,42 @@ func responseSchema(t *testing.T, route *routers.Route, status int) *openapi3.Sc
 }
 
 func TestSubmitContractRejectsIncompleteOrMismatchedErrors(t *testing.T) {
+	assertContractRejects(t, "/api/tasks", 400,
+		`{"code":"INVALID_ARGUMENT","message":"invalid","details":{"reason":"invalid"}}`,
+		`{"code":"INVALID_ARGUMENT","message":"invalid","details":{"field":null}}`,
+		`{"code":"GPU_REQUEST_EXCEEDS_LIMIT","message":"limit","details":{}}`,
+		`{"code":"GPU_REQUEST_EXCEEDS_LIMIT","message":"limit"}`)
+	assertContractRejects(t, "/api/tasks", 500, `{"code":"INVALID_ARGUMENT","message":"invalid"}`)
+}
+
+func TestTaskChangeContractRejectsIncompleteOrMismatchedErrors(t *testing.T) {
+	for _, op := range []string{"complete", "cancel"} {
+		path := "/api/tasks/00000000-0000-4000-8000-000000000001/" + op
+		assertContractRejects(t, path, 404,
+			`{"code":"NOT_FOUND","message":"Not Found"}`,
+			`{"code":"TASK_NOT_FOUND","message":"missing","details":{}}`)
+		assertContractRejects(t, path, 409,
+			`{"code":"STATE_CONFLICT","message":"conflict"}`,
+			`{"code":"STATE_CONFLICT","message":"conflict","details":{"taskId":"00000000-0000-4000-8000-000000000001","operation":"complete"}}`,
+			`{"code":"STATE_CONFLICT","message":"conflict","details":{"taskId":"00000000-0000-4000-8000-000000000001","status":"QUEUED","operation":"start"}}`)
+	}
+}
+
+func assertContractRejects(t *testing.T, path string, status int, bodies ...string) {
+	t.Helper()
 	_, router := loadContract(t)
-	req := httptest.NewRequest("POST", "/api/tasks", nil)
-	route, _, err := router.FindRoute(req)
+	route, _, err := router.FindRoute(httptest.NewRequest("POST", path, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		status int
-		body   string
-	}{
-		{400, `{"code":"INVALID_ARGUMENT","message":"invalid","details":{"reason":"invalid"}}`},
-		{400, `{"code":"INVALID_ARGUMENT","message":"invalid","details":{"field":null}}`},
-		{400, `{"code":"GPU_REQUEST_EXCEEDS_LIMIT","message":"limit","details":{}}`},
-		{400, `{"code":"GPU_REQUEST_EXCEEDS_LIMIT","message":"limit"}`},
-		{500, `{"code":"INVALID_ARGUMENT","message":"invalid"}`},
-	} {
-		schema := responseSchema(t, route, tc.status)
+	schema := responseSchema(t, route, status)
+	for _, raw := range bodies {
 		var body any
-		if err := json.Unmarshal([]byte(tc.body), &body); err != nil {
+		if err := json.Unmarshal([]byte(raw), &body); err != nil {
 			t.Fatal(err)
 		}
 		if err := schema.VisitJSON(body); err == nil {
-			t.Errorf("contract accepted %d %s", tc.status, tc.body)
+			t.Errorf("POST %s contract accepted %d %s", path, status, raw)
 		}
 	}
 }

@@ -56,6 +56,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 完成运行中的任务
+         * @description 无需请求体，提供时忽略。
+         */
+        post: operations["completeTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 取消排队中或运行中的任务
+         * @description 无需请求体，提供时忽略。
+         */
+        post: operations["cancelTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/cluster": {
         parameters: {
             query?: never;
@@ -77,6 +117,11 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        TaskChange: {
+            /** @description 本次操作是否改变了任务状态。已处于目标终态时为 false */
+            changed: boolean;
+            task: components["schemas"]["Task"];
+        };
         Cluster: {
             totalCapacity: number;
             totalFree: number;
@@ -119,13 +164,15 @@ export interface components {
             /** Format: int64 */
             requestedGpus: number;
         };
+        /** Format: uuid */
+        TaskId: string;
+        /** @enum {string} */
+        TaskStatus: "QUEUED" | "RUNNING" | "COMPLETED" | "CANCELED";
         Task: {
-            /** Format: uuid */
-            id: string;
+            id: components["schemas"]["TaskId"];
             name: string;
             requestedGpus: number;
-            /** @enum {string} */
-            status: "QUEUED" | "RUNNING" | "COMPLETED" | "CANCELED";
+            status: components["schemas"]["TaskStatus"];
             /** Format: date-time */
             submittedAt: string;
             /** Format: date-time */
@@ -182,8 +229,22 @@ export interface components {
                 limit: number;
             };
         };
+        TaskNotFound: components["schemas"]["Error"] & {
+            /** @enum {string} */
+            code: "TASK_NOT_FOUND";
+        };
+        StateConflict: components["schemas"]["Error"] & {
+            /** @enum {string} */
+            code: "STATE_CONFLICT";
+            details: {
+                taskId: components["schemas"]["TaskId"];
+                status: components["schemas"]["TaskStatus"];
+                /** @enum {string} */
+                operation: "complete" | "cancel";
+            };
+        };
         /** @enum {string} */
-        ErrorCode: "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "INTERNAL" | "INVALID_ARGUMENT" | "GPU_REQUEST_EXCEEDS_LIMIT";
+        ErrorCode: "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "INTERNAL" | "INVALID_ARGUMENT" | "GPU_REQUEST_EXCEEDS_LIMIT" | "TASK_NOT_FOUND" | "STATE_CONFLICT";
         Error: {
             code: components["schemas"]["ErrorCode"];
             /** @description 供人阅读的提示，调用方按 code 判断错误类型 */
@@ -201,7 +262,10 @@ export interface components {
                 [name: string]: unknown;
             };
             content: {
-                "application/json": components["schemas"]["Error"];
+                "application/json": components["schemas"]["Error"] & {
+                    /** @enum {string} */
+                    code: "NOT_FOUND";
+                };
             };
         };
         /** @description API 路径不支持该请求方法（METHOD_NOT_ALLOWED） */
@@ -227,8 +291,38 @@ export interface components {
                 };
             };
         };
+        /** @description 任务当前状态不允许执行请求的操作 */
+        StateConflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["StateConflict"];
+            };
+        };
+        /** @description 任务不存在或 ID 非规范形式 */
+        TaskNotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["TaskNotFound"];
+            };
+        };
+        /** @description 操作后的任务和状态是否发生变化 */
+        TaskChange: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["TaskChange"];
+            };
+        };
     };
-    parameters: never;
+    parameters: {
+        /** @description 任务 ID，非规范形式的 UUID v4 与不存在的任务同样处理 */
+        TaskId: string;
+    };
     requestBodies: never;
     headers: never;
     pathItems: never;
@@ -338,6 +432,42 @@ export interface operations {
                     "application/json": components["schemas"]["InvalidArgument"] | components["schemas"]["GpuRequestExceedsLimit"];
                 };
             };
+            500: components["responses"]["500"];
+        };
+    };
+    completeTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 任务 ID，非规范形式的 UUID v4 与不存在的任务同样处理 */
+                id: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["TaskChange"];
+            404: components["responses"]["TaskNotFound"];
+            409: components["responses"]["StateConflict"];
+            500: components["responses"]["500"];
+        };
+    };
+    cancelTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 任务 ID，非规范形式的 UUID v4 与不存在的任务同样处理 */
+                id: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["TaskChange"];
+            404: components["responses"]["TaskNotFound"];
+            409: components["responses"]["StateConflict"];
             500: components["responses"]["500"];
         };
     };

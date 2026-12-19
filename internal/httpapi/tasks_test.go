@@ -220,9 +220,7 @@ func TestWaitSecondsUsesOneClockReadingPerRequest(t *testing.T) {
 	assertWait(1, 0, 0) // second 4
 	submitTask(t, h, "D", 1)
 	assertWait(1, 3, 0, 0) // D and C both observed at second 6
-	if _, err := p.tasks.Cancel(t.Context(), c.ID); err != nil {
-		t.Fatal(err)
-	}
+	changeTask(t, h, c.ID, "cancel", true)
 	assertWait(3, 4, 0, 0) // C stopped waiting at second 7
 	assertWait(4, 4, 0, 0)
 	now = now.Add(-time.Minute)
@@ -239,9 +237,7 @@ func TestWaitSecondsAcrossSecondBoundary(t *testing.T) {
 	now = base.Add(900 * time.Millisecond)
 	submitTask(t, h, "C", 1)
 	now = base.Add(1100 * time.Millisecond)
-	if _, err := p.tasks.Complete(t.Context(), a.ID); err != nil {
-		t.Fatal(err)
-	}
+	changeTask(t, h, a.ID, "complete", true)
 	items := listTasks(t, h).Items
 	if len(items) != 3 {
 		t.Fatalf("tasks = %+v", items)
