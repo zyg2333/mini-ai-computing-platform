@@ -12,7 +12,7 @@ const root = join(import.meta.dirname, "..");
 const env = { ...process.env, GOFLAGS: "-failfast=false", GOWORK: "off", GORACE: "" };
 delete env.TASK_RELIABILITY_EXTRA_SEEDS;
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
-const go = promisify(execFile);
+const execFileAsync = promisify(execFile);
 const interrupt = new AbortController();
 
 const full = ["./internal/...", "./cmd/platform"];
@@ -25,7 +25,6 @@ const iterationsPerCase = 200;
 const concurrentRounds = 20;
 const batchSize = Math.min(10, availableParallelism());
 const variants = [
-    { name: "基准", patch: null, repeats: concurrentRounds },
     { name: "A 只删写锁", patch: "remove-lock", repeats: concurrentRounds },
     { name: "B 删锁加先读后写", patch: "read-before-write", repeats: concurrentRounds },
     { name: "跳过重调度", patch: "skip-reschedule", repeats: 0 },
@@ -97,7 +96,7 @@ async function run(cwd, label, args, expected) {
     const { signal } = interrupt;
     // -json enables verbose test2json output. An explicit -v would turn off
     // the error markers used to distinguish assertions from ordinary logs.
-    const result = await go("go", ["test", "-race", "-count=1", "-json", ...args],
+    const result = await execFileAsync("go", ["test", "-race", "-count=1", "-json", ...args],
         { cwd, env, signal, maxBuffer: 64 * 1024 * 1024 }).catch(error => error);
     signal.throwIfAborted();
     try {
@@ -144,11 +143,13 @@ function summary(name, fullRound, additional) {
     const rounds = [fullRound, ...additional];
     const invalid = rounds.filter(r => r.invalid);
     const failures = new Set(rounds.flatMap(r => r.failed));
-    const repeats = additional.filter(r => !r.invalid);
+    const validAdditional = additional.filter(r => !r.invalid);
     const verdict = failures.size ? "检出" : invalid.length ? "实验无效" : "未检出";
     const lines = [`${name}  ${verdict}，完整测试${fullRound.invalid ? "无效" : fullRound.failed.length ? "检出" : "通过"}`];
-    if (repeats.length) lines.push(`  并发检出 ${repeats.filter(r => r.failed.length).length}/${repeats.length} 有效轮`);
-    else if (additional.length) lines.push("  并发测试无有效轮次");
+    if (validAdditional.length) {
+        const detected = validAdditional.filter(r => r.failed.length);
+        lines.push(`  并发检出 ${detected.length}/${validAdditional.length} 有效轮`);
+    } else if (additional.length) lines.push("  并发测试无有效轮次");
     lines.push("  无效轮次 " + (invalid.map(r => r.label).join("、") || "无"));
     // The 200 numeric subtests are repetitions of the same two tests.
     const names = [...failures].map(key => key.replace(concurrentIteration, ":$1"));
@@ -156,35 +157,50 @@ function summary(name, fullRound, additional) {
     return lines.join("\n");
 }
 
+async function runConcurrent(cwd, { name, repeats, requirePass = false }, expected) {
+    const additional = [];
+    while (additional.length < repeats) {
+        const count = Math.min(batchSize, repeats - additional.length);
+        const next = await Promise.all(Array.from({ length: count }, (_, i) =>
+            run(cwd, `${name} 并发 ${additional.length + 1 + i}`, concurrent, expected)));
+        if (requirePass && next.some(r => r.invalid || r.failed.length)) throw Error("基准并发测试失败，整次实验无效");
+        additional.push(...next);
+    }
+    return additional;
+}
+
+async function withWorktree(tmp, revision, directory, action) {
+    const cwd = join(tmp, directory);
+    try {
+        git(root, "worktree", "add", "--quiet", "--detach", cwd, revision);
+        return await action(cwd);
+    } finally {
+        // A failing post-checkout hook leaves the worktree registered.
+        if (existsSync(join(cwd, ".git"))) git(root, "worktree", "remove", "--force", cwd);
+    }
+}
+
 async function experiment(tmp, revision) {
+    const { baseline, expectedConcurrent } = await withWorktree(tmp, revision, "baseline", async cwd => {
+        console.log("开始 基准");
+        const fullRound = await run(cwd, "基准 完整", full);
+        if (fullRound.invalid || fullRound.failed.length) throw Error("基准完整测试失败，整次实验无效");
+        const expectedConcurrent = validateBaseline(fullRound.status);
+        await runConcurrent(cwd, { name: "基准", repeats: concurrentRounds, requirePass: true }, expectedConcurrent);
+        return { baseline: fullRound.status, expectedConcurrent };
+    });
+
     const summaries = [];
-    let baseline, expectedConcurrent;
-    for (const { name, patch, repeats } of variants) {
-        const cwd = join(tmp, patch ?? "baseline");
-        try {
-            git(root, "worktree", "add", "--quiet", "--detach", cwd, revision);
-            if (patch) git(cwd, "apply", `scripts/task-reliability/${patch}.patch`);
+    for (const variant of variants) {
+        const { name, patch } = variant;
+        await withWorktree(tmp, revision, patch, async cwd => {
+            git(cwd, "apply", `scripts/task-reliability/${patch}.patch`);
             console.log(`开始 ${name}`);
             const fullRound = await run(cwd, `${name} 完整`, full, baseline);
-            if (!patch) {
-                if (fullRound.invalid || fullRound.failed.length) throw Error("基准完整测试失败，整次实验无效");
-                baseline = fullRound.status;
-                expectedConcurrent = validateBaseline(baseline);
-            }
-            const additional = [];
-            while (additional.length < repeats) {
-                const count = Math.min(batchSize, repeats - additional.length);
-                const next = await Promise.all(Array.from({ length: count }, (_, i) =>
-                    run(cwd, `${name} 并发 ${additional.length + 1 + i}`, concurrent, expectedConcurrent)));
-                if (!patch && next.some(r => r.invalid || r.failed.length)) throw Error("基准并发测试失败，整次实验无效");
-                additional.push(...next);
-            }
+            const additional = await runConcurrent(cwd, variant, expectedConcurrent);
             if (fullRound.invalid || additional.some(r => r.invalid)) process.exitCode = 1;
-            if (patch) summaries.push(summary(name, fullRound, additional));
-        } finally {
-            // A failing post-checkout hook leaves the worktree registered.
-            if (existsSync(join(cwd, ".git"))) git(root, "worktree", "remove", "--force", cwd);
-        }
+            summaries.push(summary(name, fullRound, additional));
+        });
     }
     console.log("\n实验汇总\n" + summaries.join("\n"));
 }
