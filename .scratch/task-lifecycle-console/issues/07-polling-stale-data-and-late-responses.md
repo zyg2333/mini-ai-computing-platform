@@ -34,3 +34,5 @@
 - 来自 05：列表、节点占用和详情共用 `web/src/lib/useFreshQuery.ts`。轮询加在这里，三块数据就都有了。详情查询在抽屉关闭时停用，轮询应随之停止。
 - 来自 05：写后的 `refresh` 先取消同一范围内尚未返回的请求（包括轮询），再重新获取正在显示的查询。接入轮询后保留这一顺序。迟到响应测试除了任务表格和槽位归属，也要核对打开着的详情没有回退。
 - 来自 05：抽屉的开关由 `web/src/Console.tsx` 的 `detailTarget` 决定，与查询结果无关。轮询和查询失败都不会关闭抽屉。抽屉内已用 `QueryNotice` 显示详情的“未能更新”和“加载失败”，加入“最近一次成功更新的时间”时一并覆盖。
+- 来自 06：`web/src/features/tasks/useTasks.ts` 以 `["tasks", params]` 查询列表。轮询时保留当前 `status`、`sort`、`order`、`page` 和 `pageSize=20`。请求成功后若当前页为空且 `total > 0`，已有逻辑会跳到最后一页。轮询不要另行重置页码。
+- 来自 06：测试非默认视图时，可用 `web/src/testApp.tsx` 的 `queryTaskPage(new URL(request.url).searchParams, tasks)`，传入按预期顺序排列的全部任务。它按请求筛选和分页，保留全量状态计数。准备至少 21 项符合筛选条件的任务，切到第 2 页，核对两次轮询的请求参数和表格选择均不变。
