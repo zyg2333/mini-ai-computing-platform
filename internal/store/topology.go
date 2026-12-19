@@ -43,7 +43,7 @@ func (t *Tx) ApplyNodeChange(ctx context.Context, change domain.NodeCapacityChan
 		}
 	}
 	switch {
-	case change.After == 0:
+	case change.RemovesNode():
 		result, err := t.tx.ExecContext(ctx, "DELETE FROM nodes WHERE name = ? AND capacity = ?", change.Name, change.Before)
 		if err := requireOneRow(result, err); err != nil {
 			return fmt.Errorf("delete node %q: %w", change.Name, err)
