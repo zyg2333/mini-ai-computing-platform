@@ -5,7 +5,9 @@
   --page: #f8f9fd;
   --primary: #5046cc;
   --page-width: 1200px;
-  --detail-width: min(28rem, 100vw);
+  --detail-width: 28rem;
+  --detail-height: 50vh;
+  --detail-height: 50svh;
 }
 
 body {
@@ -15,15 +17,23 @@ body {
   background: var(--page);
 }
 
-/* 为详情抽屉让出右侧，表格的操作列和节点占用不被遮住。更窄的窗口放不下
-   两者，抽屉覆盖页面。 */
+/* 为详情抽屉留出位置，表格的操作列和节点占用不被遮住。宽窗口在右侧留白；
+   窄窗口的抽屉从底部打开，在底部留白，页面的每一部分都能滚动到抽屉上方。 */
 .page {
-  transition: padding-right 0.3s;
+  transition:
+    padding-right 0.3s,
+    padding-bottom 0.3s;
 }
 
 @media (min-width: 48rem) {
   .page.detail-open {
     padding-right: var(--detail-width);
+  }
+}
+
+@media not all and (min-width: 48rem) {
+  .page.detail-open {
+    padding-bottom: var(--detail-height);
   }
 }
 

@@ -2,6 +2,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { Drawer, Skeleton, Tag, Typography } from "antd";
 import type { components } from "../../api/schema";
 import { QueryNotice } from "../../components/QueryNotice";
+import { useMediaQuery } from "../../lib/useMediaQuery";
 import {
   localTime,
   slotsText,
@@ -35,7 +36,8 @@ function eventText(event: TaskEvent) {
 
 /**
  * 只用于查看。不加遮罩，也不锁定焦点：抽屉打开时仍可在表格中操作任务，
- * 背后的节点占用保持可见。
+ * 背后的节点占用保持可见。窄窗口放不下右侧抽屉和页面，改为从底部打开的
+ * 半屏面板。断点与 global.css 中 `.page.detail-open` 的相同。
  */
 export function TaskDetailDrawer({
   query,
@@ -47,13 +49,15 @@ export function TaskDetailDrawer({
   onClose: () => void;
 }) {
   const task = query.data;
+  const wide = useMediaQuery("(min-width: 48rem)");
   return (
     <Drawer
       open={open}
       onClose={onClose}
       mask={false}
       aria-modal={false}
-      size="var(--detail-width)"
+      placement={wide ? "right" : "bottom"}
+      size={wide ? "var(--detail-width)" : "var(--detail-height)"}
       rootClassName="task-detail"
       title={task && <span className="task-name">{task.name}</span>}
       aria-label={task ? undefined : "任务详情"}
