@@ -2,7 +2,9 @@ package service_test
 
 import (
 	"context"
+	"maps"
 	"reflect"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -24,14 +26,15 @@ func TestConcurrentCompleteAndCancel(t *testing.T) {
 			if complete.change.Changed {
 				want := service.StateConflictError{ID: id, Status: domain.Completed, Operation: service.OperationCancel}
 				requireStateConflict(t, cancel.err, want, "取消")
-				requireSingleEnd(t, p, before, complete, domain.Completed, domain.TaskCompleted)
+				requireSingleEnd(t, p.svc, before, complete, domain.Completed, domain.TaskCompleted)
 				completed++
 			} else {
 				want := service.StateConflictError{ID: id, Status: domain.Canceled, Operation: service.OperationComplete}
 				requireStateConflict(t, complete.err, want, "完成")
-				requireSingleEnd(t, p, before, cancel, domain.Canceled, domain.TaskCanceled)
+				requireSingleEnd(t, p.svc, before, cancel, domain.Canceled, domain.TaskCanceled)
 				canceled++
 			}
+			p.checkAndClose()
 		})
 	}
 	t.Logf("winners: complete=%d cancel=%d", completed, canceled)
@@ -48,7 +51,8 @@ func TestConcurrentCompletions(t *testing.T) {
 			if repeat.err != nil || !reflect.DeepEqual(repeat.change.Task, winner.change.Task) {
 				t.Errorf("repeat completion = %+v, %v, want unchanged task %+v", repeat.change, repeat.err, winner.change.Task)
 			}
-			requireSingleEnd(t, p, before, winner, domain.Completed, domain.TaskCompleted)
+			requireSingleEnd(t, p.svc, before, winner, domain.Completed, domain.TaskCompleted)
+			p.checkAndClose()
 		})
 	}
 }
@@ -84,25 +88,34 @@ func endConcurrently(t *testing.T, id string, first, second endOperation) (endRe
 	return results[0], results[1]
 }
 
-// Only the winner may change the public snapshot. B and its history stay intact.
-func requireSingleEnd(t *testing.T, p testPlatform, want servicetest.Snapshot, winner endResult, status domain.TaskStatus, event domain.EventKind) {
+func requireSingleEnd(t *testing.T, svc *service.Service, before servicetest.Snapshot, winner endResult, status domain.TaskStatus, event domain.EventKind) {
 	t.Helper()
+	want := snapshotAfterSingleEnd(before, status, event)
+	requireTaskChanged(t, svc, want.Tasks[0], winner.change, winner.err)
+	if got := servicetest.ReadSnapshot(t, svc); !reflect.DeepEqual(got, want) {
+		t.Errorf("after concurrent requests = %+v, want %+v", got, want)
+	}
+}
+
+// Only the winner may change the public snapshot. B and its history stay intact.
+func snapshotAfterSingleEnd(before servicetest.Snapshot, status domain.TaskStatus, event domain.EventKind) servicetest.Snapshot {
+	want := servicetest.Snapshot{
+		Tasks:   slices.Clone(before.Tasks),
+		Nodes:   slices.Clone(before.Nodes),
+		History: maps.Clone(before.History),
+	}
 	a, c := &want.Tasks[0], &want.Tasks[2]
 	a.Status, a.EndedAt, a.Placement = status, &fixedTime, nil
-	requireTaskChanged(t, p.svc, *a, winner.change, winner.err)
-	want.History[a.ID] = append(want.History[a.ID], domain.TaskEvent{
+	want.History[a.ID] = append(slices.Clone(before.History[a.ID]), domain.TaskEvent{
 		Kind: event, OccurredAt: fixedTime, Details: domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0, 1, 2, 3}},
 	})
 	c.Status, c.AdmittedAt, c.QueueReason = domain.Running, &fixedTime, nil
 	c.Placement = &domain.Placement{NodeName: "node-a", SlotNumbers: []int{0}}
-	want.History[c.ID] = append(want.History[c.ID], domain.TaskEvent{
+	want.History[c.ID] = append(slices.Clone(before.History[c.ID]), domain.TaskEvent{
 		Kind: domain.Admitted, OccurredAt: fixedTime, Details: domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0}},
 	})
 	want.Nodes[0] = domain.NodeOccupancy{Name: "node-a", Capacity: 4, Free: 3, Slots: []domain.Slot{
 		{Number: 0, TaskID: c.ID}, {Number: 1}, {Number: 2}, {Number: 3},
 	}}
-	if got := servicetest.ReadSnapshot(t, p.svc); !reflect.DeepEqual(got, want) {
-		t.Errorf("after concurrent requests = %+v, want %+v", got, want)
-	}
-	p.checkAndClose()
+	return want
 }
