@@ -77,6 +77,7 @@ func TestHTTPContract(t *testing.T) {
 		{method: "GET", path: "/api/system", status: 200},
 		{method: "GET", path: "/api/tasks", status: 200},
 		{method: "POST", path: "/api/tasks", status: 201, body: `{"name":"train","requestedGpus":1}`},
+		// seed submits a task, which gets the first test ID.
 		{method: "GET", path: "/api/tasks/00000000-0000-4000-8000-000000000001", status: 200, seed: true},
 		{method: "GET", path: "/api/tasks/00000000-0000-4000-8000-000000000001", status: 404, code: "TASK_NOT_FOUND"},
 		{method: "GET", path: "/api/tasks/00000000-0000-4000-8000-000000000001", status: 500, code: "INTERNAL", closeDB: true},

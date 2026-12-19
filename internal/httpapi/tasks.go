@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -44,7 +45,7 @@ func viewTask(t domain.Task, observedAt time.Time) taskView {
 		WaitSeconds: t.WaitSeconds(observedAt),
 	}
 	if p := t.Placement; p != nil {
-		view.Placement = &placement{NodeName: p.NodeName, Slots: p.SlotNumbers}
+		view.Placement = viewPlacement(*p)
 	}
 	if r := t.QueueReason; r != nil {
 		view.QueueReason = &queueReason{Kind: r.Kind}
@@ -56,6 +57,10 @@ func viewTask(t domain.Task, observedAt time.Time) taskView {
 		}
 	}
 	return view
+}
+
+func viewPlacement(p domain.Placement) *placement {
+	return &placement{NodeName: p.NodeName, Slots: p.SlotNumbers}
 }
 
 func invalidArgument(field *string, reason string) apiError {
@@ -166,9 +171,10 @@ type eventView struct {
 	Details    any              `json:"details"`
 }
 
-func viewEvent(e domain.TaskEvent) eventView {
+func viewEvent(e domain.TaskEvent) (eventView, error) {
 	view := eventView{Kind: e.Kind, OccurredAt: e.OccurredAt}
 	d := e.Details
+	slots := domain.Placement{NodeName: d.NodeName, SlotNumbers: d.SlotNumbers}
 	switch e.Kind {
 	case domain.Submitted:
 		view.Details = struct {
@@ -176,18 +182,20 @@ func viewEvent(e domain.TaskEvent) eventView {
 			RequestedGPUs int    `json:"requestedGpus"`
 		}{d.Name, d.RequestedGPUs}
 	case domain.Admitted:
-		view.Details = placement{NodeName: d.NodeName, Slots: d.SlotNumbers}
-	default:
+		view.Details = viewPlacement(slots)
+	case domain.TaskCompleted, domain.TaskCanceled:
 		// A task canceled from the queue held no slots.
 		var released *placement
 		if len(d.SlotNumbers) > 0 {
-			released = &placement{NodeName: d.NodeName, Slots: d.SlotNumbers}
+			released = viewPlacement(slots)
 		}
 		view.Details = struct {
 			Released *placement `json:"released"`
 		}{released}
+	default:
+		return eventView{}, fmt.Errorf("unknown task event kind %q", e.Kind)
 	}
-	return view
+	return view, nil
 }
 
 func (h *handler) getTask(w http.ResponseWriter, r *http.Request) {
@@ -198,7 +206,11 @@ func (h *handler) getTask(w http.ResponseWriter, r *http.Request) {
 	}
 	events := make([]eventView, len(detail.Events))
 	for i, event := range detail.Events {
-		events[i] = viewEvent(event)
+		if events[i], err = viewEvent(event); err != nil {
+			recordError(r, err)
+			writeError(w, http.StatusInternalServerError)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, struct {
 		taskView

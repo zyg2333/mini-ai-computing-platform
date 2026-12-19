@@ -34,9 +34,11 @@ func getTaskDetail(t *testing.T, h http.Handler, id string) taskDetail {
 func TestTaskDetailRecordsSlotsHeldUntilTheTaskEnds(t *testing.T) {
 	h := newTestPlatform(t).handler(httpapi.Options{})
 	at := "2026-01-01T10:00:00Z"
-	a, _, c := submitABC(t, h)
-	canceled := changeTask(t, h, c.ID, "cancel", true)
+	a, _, _ := submitABC(t, h)
 	completed := changeTask(t, h, a.ID, "complete", true)
+	// C now runs on node-a slot 0, so D cannot fit and is canceled from the queue.
+	d := submitTask(t, h, "D", 4)
+	canceled := changeTask(t, h, d.ID, "cancel", true)
 	for _, tc := range []struct {
 		task   taskView
 		events []taskEvent
@@ -47,7 +49,7 @@ func TestTaskDetailRecordsSlotsHeldUntilTheTaskEnds(t *testing.T) {
 			{"COMPLETED", at, json.RawMessage(`{"released":{"nodeName":"node-a","slots":[0,1,2,3]}}`)},
 		}},
 		{canceled, []taskEvent{
-			{"SUBMITTED", at, json.RawMessage(`{"name":"C","requestedGpus":1}`)},
+			{"SUBMITTED", at, json.RawMessage(`{"name":"D","requestedGpus":4}`)},
 			{"CANCELED", at, json.RawMessage(`{"released":null}`)},
 		}},
 	} {
@@ -60,7 +62,7 @@ func TestTaskDetailRecordsSlotsHeldUntilTheTaskEnds(t *testing.T) {
 		}
 	}
 	if canceled.AdmittedAt != nil {
-		t.Errorf("C canceled from queue has admittedAt %s", *canceled.AdmittedAt)
+		t.Errorf("D canceled from queue has admittedAt %s", *canceled.AdmittedAt)
 	}
 }
 

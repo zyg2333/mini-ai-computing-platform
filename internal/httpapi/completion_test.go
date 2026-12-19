@@ -98,11 +98,11 @@ func TestUnknownAndNonCanonicalTaskIDsLeaveStateUnchanged(t *testing.T) {
 		strings.ToUpper(a.ID),
 		strings.ReplaceAll(a.ID, "-", ""),
 	} {
-		for _, op := range []string{"complete", "cancel", ""} {
-			req := httptest.NewRequest("POST", "/api/tasks/"+id+"/"+op, nil)
-			if op == "" {
-				req = httptest.NewRequest("GET", "/api/tasks/"+id, nil)
-			}
+		for _, req := range []*http.Request{
+			httptest.NewRequest("POST", "/api/tasks/"+id+"/complete", nil),
+			httptest.NewRequest("POST", "/api/tasks/"+id+"/cancel", nil),
+			httptest.NewRequest("GET", "/api/tasks/"+id, nil),
+		} {
 			var got struct{ Code string }
 			if status := serveContractJSON(t, h, req, &got); status != 404 || got.Code != "TASK_NOT_FOUND" {
 				t.Errorf("%s returned %d %+v, want 404 TASK_NOT_FOUND", req.URL.Path, status, got)
