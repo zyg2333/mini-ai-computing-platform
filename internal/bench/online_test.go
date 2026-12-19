@@ -3,6 +3,7 @@ package bench_test
 import (
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -67,32 +68,41 @@ func replayOnline(t *testing.T, topology domain.Topology, policies domain.Schedu
 	results := make([]bench.TaskResult, len(workload))
 	sequence := make(map[string]int)
 	for completed := 0; completed < len(workload); {
-		// Recompute the next completion from the service's running tasks.
-		// Input indices are submission order, independent of query order.
 		tasks, err := svc.ListTasks(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		first := -1
-		var id string
+		// Input indices break completion ties in submission order, independent of query order.
+		nextCompletionIndex := -1
+		var nextCompletionID string
+		var nextCompletionAt time.Duration
 		for _, task := range tasks {
 			if task.Status != domain.Running {
 				continue
 			}
-			i := sequence[task.ID]
+			i, submitted := sequence[task.ID]
+			if !submitted {
+				t.Fatalf("running task %q was never submitted", task.ID)
+			}
 			if task.AdmittedAt == nil || task.Placement == nil {
 				t.Fatalf("running task %d lacks admission details: %+v", i+1, task)
 			}
 			at := task.AdmittedAt.Sub(epoch)
 			end := at + workload[i].Duration
-			results[i] = bench.TaskResult{AdmittedAt: at, Placement: *task.Placement, CompletedAt: end}
-			if first == -1 || end < results[first].CompletedAt || (end == results[first].CompletedAt && i < first) {
-				first, id = i, task.ID
+			// A later query must not overwrite the decision observed at admission.
+			current := bench.TaskResult{AdmittedAt: at, Placement: *task.Placement, CompletedAt: end}
+			if previous := results[i]; previous.CompletedAt == 0 {
+				results[i] = current
+			} else if !reflect.DeepEqual(previous, current) {
+				t.Fatalf("task %d: online admission changed from %+v to %+v", i+1, previous, current)
+			}
+			if nextCompletionIndex == -1 || end < nextCompletionAt || (end == nextCompletionAt && i < nextCompletionIndex) {
+				nextCompletionIndex, nextCompletionID, nextCompletionAt = i, task.ID, end
 			}
 		}
 
 		next := len(sequence)
-		if next < len(workload) && (first == -1 || workload[next].Arrival < results[first].CompletedAt) {
+		if next < len(workload) && (nextCompletionIndex == -1 || workload[next].Arrival < nextCompletionAt) {
 			now = epoch.Add(workload[next].Arrival)
 			task, err := svc.Submit(ctx, fmt.Sprintf("task-%d", next+1), workload[next].RequestedGPUs)
 			if err != nil {
@@ -101,13 +111,13 @@ func replayOnline(t *testing.T, topology domain.Topology, policies domain.Schedu
 			sequence[task.ID] = next
 			continue
 		}
-		if first == -1 {
+		if nextCompletionIndex == -1 {
 			t.Fatalf("online events exhausted after completing %d of %d tasks", completed, len(workload))
 		}
-		now = epoch.Add(results[first].CompletedAt)
-		change, err := svc.Complete(ctx, id)
+		now = epoch.Add(nextCompletionAt)
+		change, err := svc.Complete(ctx, nextCompletionID)
 		if err != nil || !change.Changed {
-			t.Fatalf("complete task %d: changed=%t, err=%v", first+1, change.Changed, err)
+			t.Fatalf("complete task %d: changed=%t, err=%v", nextCompletionIndex+1, change.Changed, err)
 		}
 		completed++
 	}
