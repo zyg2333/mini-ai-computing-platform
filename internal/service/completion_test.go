@@ -45,6 +45,13 @@ func requireTaskChanged(t *testing.T, svc *service.Service, want domain.Task, re
 	}
 }
 
+func requireUnchangedTaskResult(t *testing.T, want domain.Task, result service.TaskChange, err error) {
+	t.Helper()
+	if err != nil || result.Changed || !reflect.DeepEqual(result.Task, want) {
+		t.Errorf("repeat request = %+v, %v, want unchanged task %+v", result, err, want)
+	}
+}
+
 func taskByID(t *testing.T, tasks []domain.Task, id string) domain.Task {
 	t.Helper()
 	for _, task := range tasks {
@@ -97,12 +104,7 @@ func TestCompleteReleasesSlotsAndAdmitsWaitingTask(t *testing.T) {
 
 	after := completeAAndCheckAdmissionOfC(t, svc, a, b, c, fixedTime.Add(4*time.Second))
 	repeated, err := svc.Complete(t.Context(), a.ID)
-	if err != nil || repeated.Changed {
-		t.Fatalf("repeat completion = %+v, %v, want unchanged", repeated, err)
-	}
-	if got := getTask(t, svc, a.ID); !reflect.DeepEqual(repeated.Task, got) {
-		t.Errorf("repeat completion returned %+v, stored %+v", repeated.Task, got)
-	}
+	requireUnchangedTaskResult(t, getTask(t, svc, a.ID), repeated, err)
 	requireUnchanged(t, svc, after)
 }
 

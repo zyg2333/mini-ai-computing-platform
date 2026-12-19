@@ -445,6 +445,23 @@ func requireUnchanged(t *testing.T, svc *service.Service, before servicetest.Sna
 	}
 }
 
+func requireRejectedGPURequest(t *testing.T, svc *service.Service, name string, gpus, limit int) {
+	t.Helper()
+	before := servicetest.ReadSnapshot(t, svc)
+	_, err := svc.Submit(t.Context(), name, gpus)
+	if gpus < 1 {
+		if invalid, ok := errors.AsType[*service.InvalidRequestError](err); !ok ||
+			invalid.Field != "requestedGPUs" || invalid.Reason == "" {
+			t.Errorf("got %v, want invalid requestedGPUs with reason", err)
+		}
+	} else if exceeded, ok := errors.AsType[*service.LimitExceededError](err); !ok || exceeded.Limit != limit {
+		t.Errorf("got %v, want exceeded limit %d", err, limit)
+	} else if _, internal := errors.AsType[*service.InternalError](err); internal || err.Error() != exceeded.Error() {
+		t.Errorf("expected public limit error, got %T: %v", err, err)
+	}
+	requireUnchanged(t, svc, before)
+}
+
 func TestRequestedGPUs(t *testing.T) {
 	for _, tc := range []struct {
 		name, nodes string
@@ -458,19 +475,7 @@ func TestRequestedGPUs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := startTasks(t, tc.nodes, servicetest.WithTaskIDs())
 			submit(t, svc, "A", 2)
-			before := servicetest.ReadSnapshot(t, svc)
-			_, err := svc.Submit(t.Context(), "invalid", tc.gpus)
-			if tc.gpus < 1 {
-				if invalid, ok := errors.AsType[*service.InvalidRequestError](err); !ok ||
-					invalid.Field != "requestedGPUs" || invalid.Reason == "" {
-					t.Errorf("got %v, want invalid requestedGPUs with reason", err)
-				}
-			} else if exceeded, ok := errors.AsType[*service.LimitExceededError](err); !ok || exceeded.Limit != tc.limit {
-				t.Errorf("got %v, want exceeded limit %d", err, tc.limit)
-			} else if _, internal := errors.AsType[*service.InternalError](err); internal || err.Error() != exceeded.Error() {
-				t.Errorf("expected public limit error, got %T: %v", err, err)
-			}
-			requireUnchanged(t, svc, before)
+			requireRejectedGPURequest(t, svc, "invalid", tc.gpus, tc.limit)
 		})
 	}
 	t.Run("at limit when full", func(t *testing.T) {

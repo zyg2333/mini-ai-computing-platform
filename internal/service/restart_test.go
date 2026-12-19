@@ -6,7 +6,6 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -123,16 +122,7 @@ func randomSubmit(t *testing.T, rng *rand.Rand, svc *service.Service, step, limi
 		return
 	}
 
-	before := servicetest.ReadSnapshot(t, svc)
-	_, err := svc.Submit(t.Context(), name, gpus)
-	if gpus == 0 {
-		if invalid, ok := errors.AsType[*service.InvalidRequestError](err); !ok || invalid.Field != "requestedGPUs" {
-			t.Errorf("submit returned %v, want invalid requestedGPUs", err)
-		}
-	} else if exceeded, ok := errors.AsType[*service.LimitExceededError](err); !ok || exceeded.Limit != limit {
-		t.Errorf("submit returned %v, want exceeded limit %d", err, limit)
-	}
-	requireUnchanged(t, svc, before)
+	requireRejectedGPURequest(t, svc, name, gpus, limit)
 }
 
 func randomEndTask(t *testing.T, rng *rand.Rand, svc *service.Service, step int, now time.Time) {
@@ -168,9 +158,7 @@ func randomEndTask(t *testing.T, rng *rand.Rand, svc *service.Service, step int,
 		requireTaskChanged(t, svc, want, result, err)
 		return
 	case task.Status == target:
-		if err != nil || result.Changed || !reflect.DeepEqual(result.Task, task) {
-			t.Errorf("repeat request = %+v, %v, want unchanged task %+v", result, err, task)
-		}
+		requireUnchangedTaskResult(t, task, result, err)
 	default:
 		want := service.StateConflictError{ID: task.ID, Status: task.Status, Operation: op}
 		requireStateConflict(t, err, want, label)

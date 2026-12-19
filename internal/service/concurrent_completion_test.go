@@ -49,9 +49,7 @@ func TestConcurrentCompletions(t *testing.T) {
 			if repeat.change.Changed {
 				winner, repeat = repeat, winner
 			}
-			if repeat.err != nil || !reflect.DeepEqual(repeat.change.Task, winner.change.Task) {
-				t.Errorf("repeat completion = %+v, %v, want unchanged task %+v", repeat.change, repeat.err, winner.change.Task)
-			}
+			requireUnchangedTaskResult(t, winner.change.Task, repeat.change, repeat.err)
 			requireAEndedOnce(t, p.svc, before, winner, domain.Completed)
 			p.checkAndClose()
 		})

@@ -49,12 +49,7 @@ func TestCancelAfterCompletionReleasesSlotsOnlyOnce(t *testing.T) {
 	}
 
 	repeated, err := svc.Cancel(t.Context(), c.ID)
-	if err != nil || repeated.Changed {
-		t.Fatalf("repeat cancellation = %+v, %v, want unchanged", repeated, err)
-	}
-	if got := getTask(t, svc, c.ID); !reflect.DeepEqual(repeated.Task, got) {
-		t.Errorf("repeat cancellation returned %+v, stored %+v", repeated.Task, got)
-	}
+	requireUnchangedTaskResult(t, getTask(t, svc, c.ID), repeated, err)
 	requireUnchanged(t, svc, after)
 }
 
