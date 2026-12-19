@@ -45,9 +45,9 @@ mini-ai-computing-platform/
 │   ├── src/features/                  按业务划分的组件与数据钩子，如 tasks、cluster
 │   ├── src/components/、src/lib/      [选] 跨业务复用的控件与工具
 │   ├── src/pages/、src/router.tsx     [选] 出现独立 URL 需求时建立
-│   ├── e2e/                           AC-01 至 AC-04 主路径
+│   ├── e2e/                           AC-01 至 AC-04 主路径及 AC-06 中申请 0 个 GPU 的字段错误
 │   └── dist/                          [产] 前端构建产物
-├── scripts/                           冒烟、演示与架构检查脚本。kind/ 下为集群实验脚本
+├── scripts/                           冒烟、E2E 启动与中断测试、演示与架构检查脚本。kind/ 下为集群实验脚本
 ├── deploy/kind/                       kind 集群声明与实验清单
 ├── docs/
 │   ├── requirements.md、architecture.md、project-structure.md

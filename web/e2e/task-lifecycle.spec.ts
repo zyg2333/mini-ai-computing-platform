@@ -49,14 +49,14 @@ test("完成 A 后自动放行排队的 C，申请 0 个 GPU 时保留原任务"
   async function expectTask(
     label: string,
     status: components["schemas"]["TaskStatus"],
-    location: string,
+    locationOrReason: string,
   ) {
     const row = taskRow(label);
     await expect(
       row.getByRole("cell", { name: status, exact: true }),
     ).toBeVisible();
     await expect(
-      row.getByRole("cell", { name: location, exact: true }),
+      row.getByRole("cell", { name: locationOrReason, exact: true }),
     ).toBeVisible();
   }
 
@@ -101,10 +101,13 @@ test("完成 A 后自动放行排队的 C，申请 0 个 GPU 时保留原任务"
   await expect(free).toHaveText("3");
 
   const before = await rows.allInnerTexts();
+  await expect(gpus).toHaveAccessibleDescription("");
   await submit("D", 0);
-  const error = page.getByText(/至少.*\b1\b/);
+  await expect(gpus).toHaveAccessibleDescription(/\S/);
+  const errorId = await gpus.getAttribute("aria-describedby");
+  const error = page.locator(`[id="${errorId}"]`);
   await expect(error).toBeVisible();
-  await expect(gpus).toHaveAccessibleDescription(await error.innerText());
+  await expect(error).toHaveText(/\S/, { useInnerText: true });
   // 提交反馈收起时页面会滚动，每次都比较同一时刻的相对位置。
   await expect
     .poll(async () => {

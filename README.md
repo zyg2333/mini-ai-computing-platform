@@ -83,18 +83,18 @@ make run
 
 | 命令 | 用途 |
 |---|---|
-| `make test` | 运行 Go 竞态测试和前端 Vitest 测试 |
+| `make test` | 运行 Go 竞态测试、前端 Vitest 测试和 E2E 启动脚本的中断测试，无需浏览器 |
 | `make check` | 检查代码、格式和类型，运行上述测试，重新生成前端类型并检查差异 |
 | `make smoke` | 构建并用临时数据库和临时端口验证首页、健康检查、系统信息及 SIGTERM 正常退出 |
 | `make e2e` | 用 Playwright 驱动 Chromium 在真实平台上验证 AC-01 至 AC-04 和申请 0 个 GPU 的错误提示 |
 | `make help` | 列出全部命令和说明 |
 
-[CI](.github/workflows/ci.yml) 在 PR 和推送到 `main` 时依次运行 `make deps`、`make check`、`make smoke` 和 `make e2e`。本地提交前也请按此顺序验证。修改契约后用 `make gen` 更新并提交 `web/src/api/schema.d.ts`，不要手动编辑生成文件。
+[CI](.github/workflows/ci.yml) 在 PR 和推送到 `main` 时依次运行 `make deps`、`make check`、`make smoke`，然后安装无头 Chromium 并运行 `make e2e`。修改契约后用 `make gen` 更新并提交 `web/src/api/schema.d.ts`，不要手动编辑生成文件。
 
 浏览器测试单独运行，日常 `make check` 无需安装浏览器或额外的系统库。首次运行或升级 Playwright 后，在 `make deps` 之后安装无头 Chromium。在 Linux 或 WSL 中，安装系统库可能需要 sudo 权限。
 
 ```sh
-web/node_modules/.bin/playwright install --with-deps --only-shell chromium
+npm --prefix web run e2e:install
 make e2e
 ```
 
