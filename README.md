@@ -2,7 +2,7 @@
 
 轻量级 GPU 任务管理与调度平台。目前支持配置模拟节点拓扑，启动时核对执行模式和拓扑。可以通过 `/healthz` 确认数据库是否可用，在首页控制台查看后端连接状态、版本、执行模式和调度策略，提交、完成或取消任务，查看放行位置或排队原因。本地运行和测试无需 GPU 或 Kubernetes 集群。
 
-Go 单进程提供 HTTP 接口，用 SQLite 在本地持久化数据，省去单独部署数据库的步骤。React 控制台使用 Ant Design 组件，通过 TanStack Query 查询系统信息和任务列表。前端 TypeScript 类型从 [OpenAPI 契约](api/openapi.yaml) 生成，Go 测试用同一份契约校验实际响应。
+Go 单进程提供 HTTP 接口，用 SQLite 在本地持久化数据，省去单独部署数据库的步骤。React 控制台使用 Ant Design 组件，通过 TanStack Query 查询系统信息、任务列表、任务详情和节点占用。前端 TypeScript 类型从 [OpenAPI 契约](api/openapi.yaml) 生成，Go 测试用同一份契约校验实际响应。
 
 ## 首次安装
 
@@ -106,5 +106,7 @@ make e2e
 
 - Kubernetes 技术门禁已于 2026-12-17 完成，选定路线 K，证据见 [门禁证据](docs/evidence/k8s-gate.md)。平台尚未接入集群执行。门禁原型 `cmd/k8s-gate` 和 `scripts/kind/` 仅用于实验，需要单独准备 kind 集群，默认运行和测试不依赖它们。
 - 静态资源的打包方式尚未确定，容器构建留到交付阶段。目前需要本地工具链构建，运行时要保留 `web/dist/`。
+- 已有数据库不支持扩容或缩容。拓扑与数据库记录不同时拒绝启动，对账留到可靠性阶段实现，届时一并验证并发完成与取消、重启恢复和故障回滚。
+- 调度策略的离线基准、Kubernetes 设计说明与 YAML 示例尚未完成。
 
 更多背景见[需求与验收标准](docs/requirements.md)、[系统架构](docs/architecture.md)和[目录规划](docs/project-structure.md)。

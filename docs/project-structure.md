@@ -43,7 +43,7 @@ mini-ai-computing-platform/
 ├── web/
 │   ├── src/api/                       契约生成的类型（提交 Git）与请求封装
 │   ├── src/features/                  按业务划分的组件与数据钩子，如 tasks、cluster
-│   ├── src/components/、src/lib/      [选] 跨业务复用的控件与工具
+│   ├── src/components/、src/lib/      跨业务复用的控件与工具
 │   ├── src/pages/、src/router.tsx     [选] 出现独立 URL 需求时建立
 │   ├── e2e/                           AC-01 至 AC-04 主路径及 AC-06 中申请 0 个 GPU 的字段错误
 │   └── dist/                          [产] 前端构建产物
@@ -66,14 +66,14 @@ mini-ai-computing-platform/
 
 | 这张票改变什么 | 首先查看 | 联动检查 |
 |---|---|---|
-| 默认拓扑或单任务上限 | `internal/config` | 启动对账、提交校验与非默认拓扑测试 |
+| 默认拓扑或节点容量范围 | `internal/config` | 启动对账、提交校验与非默认拓扑测试。单任务上限在提交时由已存拓扑的最大单节点容量得出 |
 | 任务状态与合法操作 | `internal/domain` | 服务的副作用、HTTP 状态码与界面提示 |
 | 放置、队头保护、排队原因 | `internal/scheduler` | 独立不变量检查、基准重放。浏览器展示服务返回值 |
 | 释放后重调度、并发取消 | `internal/service` | 真实 SQLite 回滚、竞态和重启测试 |
 | 数据结构与持久化 | `internal/store/migrations` | 新库、旧库升级、历史查询。handler 不写 SQL |
 | 新增 HTTP 字段 | `api/openapi.yaml` | Go 映射和路由测试、生成类型、请求封装及消费组件 |
 | 新增页面或 URL | `web/src/pages`、`router.tsx` | 通用布局、正式托管的深链接、前进后退与 404 |
-| 任务表格、详情、刷新 | `web/src/features/tasks` | 同一组件由抽屉与独立页面复用。联动刷新集群资源 |
+| 任务表格、详情、刷新 | `web/src/features/tasks` | 详情在控制台的抽屉中展示，出现独立 URL 需求时由页面复用同一组件。联动刷新集群资源 |
 | 通用控件与工具 | `web/src/components`、`lib` | 出现跨业务复用时提取。通用组件不导入业务特性 |
 | Job 规格变化 | `internal/jobmanifest` | 托管清单与独立示例分别核验，派发和 REQ-008 示例共用映射 |
 | 集群观测和状态恢复 | `internal/k8s` 读写对象，`internal/service` 判断业务结果 | 模拟客户端和真实集群分别验收 |
