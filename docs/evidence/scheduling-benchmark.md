@@ -15,7 +15,7 @@
 ```sh
 go test -race -count=1 ./internal/bench -run '^TestRun(HandCases|RejectsInvalidWorkload)$' -v
 go test -race -count=1 ./internal/bench -run '^TestHandCasesMatchOnline$' -v
-go test -race -count=1 ./cmd/platform -run '^TestRunRejectsInvalidArgumentsBeforeStartup$/^--queue-policy=node-protection$' -v
+go test -race -count=1 ./cmd/platform -run '^Test(HelpListsOnlineQueuePolicies|RunRejectsInvalidArgumentsBeforeStartup)$' -v
 ```
 
 [人工算例测试](../../internal/bench/engine_test.go)在默认拓扑 `node-a:4,node-b:2` 上按[手推时间线](../../internal/bench/testdata/hand_cases.json)核对了 6 组负载、10 行策略结果。每项任务的放行时刻、节点、槽位、完成时刻和每组的三项指标均与手推一致。非法申请量、非正时长和到达乱序均被拒绝。
@@ -30,7 +30,7 @@ go test -race -count=1 ./cmd/platform -run '^TestRunRejectsInvalidArgumentsBefor
 
 [交叉测试](../../internal/bench/online_test.go)让每组负载都跑严格先来、可运行优先与 Best Fit、First Fit 的 4 种组合。每次用全新的临时 SQLite 文件和可控时钟启动模拟服务。驱动程序在每个事件前设置时钟，调用提交或完成，通过任务查询读取放行时刻和放置结果。在线完成时刻只由服务报告的放行时刻加任务时长得出。在线重放结束后才运行离线基准。
 
-24 次对照中，84 项任务的放行时刻精确到纳秒，节点和槽位逐项一致，84 次完成操作均返回 `Changed=true`。[启动参数测试](../../cmd/platform/main_test.go)确认 `--queue-policy=node-protection` 在打开数据库前被拒绝，错误提示列出 `runnable-first` 和 `strict-fifo`。
+24 次对照中，84 项任务的放行时刻精确到纳秒，节点和槽位逐项一致，84 次完成操作均返回 `Changed=true`。[启动参数测试](../../cmd/platform/main_test.go)确认 `--queue-policy=node-protection` 在打开数据库前被拒绝，错误提示和 `--help` 中的队列规则都只列出 `runnable-first` 和 `strict-fifo`。
 
 ## 待完成
 

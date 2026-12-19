@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -22,9 +23,9 @@ func TestRunRejectsInvalidArgumentsBeforeStartup(t *testing.T) {
 		{"--addr=", "addr"},
 		{"--mode=unknown", "unknown"},
 		{"--mode=", "sim"},
-		{"--queue-policy=unknown", "strict-fifo"},
-		{"--queue-policy=", "runnable-first"},
-		{"--queue-policy=node-protection", "runnable-first 或 strict-fifo"},
+		{"--queue-policy=unknown", "--queue-policy"},
+		{"--queue-policy=", "--queue-policy"},
+		{"--queue-policy=node-protection", "--queue-policy"},
 		{"--placement=unknown", "first-fit"},
 		{"--placement=", "best-fit"},
 	} {
@@ -34,10 +35,26 @@ func TestRunRejectsInvalidArgumentsBeforeStartup(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("run returned %v, want argument error containing %q", err, tc.want)
 			}
+			if strings.HasPrefix(tc.arg, "--queue-policy=") && !strings.HasSuffix(err.Error(), "请选择 runnable-first 或 strict-fifo") {
+				t.Fatalf("expected only the two online queue policies in the error, got %v", err)
+			}
 			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("expected no database file, stat returned %v", err)
 			}
 		})
+	}
+}
+
+func TestHelpListsOnlineQueuePolicies(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "run-platform",
+		"--db", filepath.Join(t.TempDir(), "platform.db"), "--addr=invalid", "--help")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("--help: %v\n%s", err, output)
+	}
+	usage := strings.Join(strings.Fields(string(output)), " ")
+	if !strings.Contains(usage, "-queue-policy string queue policy (runnable-first, strict-fifo)") {
+		t.Fatalf("expected only the two online queue policies in --help:\n%s", output)
 	}
 }
 
