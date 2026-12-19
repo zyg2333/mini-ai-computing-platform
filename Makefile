@@ -54,12 +54,18 @@ check: lint test ## 运行静态检查、Go 和前端测试，核对生成的前
 smoke: build ## 在临时端口验证页面、API 和优雅退出
 	./scripts/smoke.sh $(PLATFORM_BIN) $(WEB_DIST)
 
+# 将 Playwright 放到独立进程组，中断时转发 SIGINT，让它先关闭平台和测试进程，再清理目录。
+e2e: SHELL := /bin/bash
 e2e: ## 用 Chromium 验证任务提交、排队和重新放行
 	@test -x $(PLATFORM_BIN) && test -f $(WEB_DIST)/index.html || $(MAKE) build
 	@tmp=$$(mktemp -d) || exit 1; \
 	trap 'rm -rf "$$tmp"' EXIT; \
+	set -m; \
 	PLATFORM_BIN=$(PLATFORM_BIN) WEB_DIST=$(WEB_DIST) E2E_DB="$$tmp/platform.db" \
-		web/node_modules/.bin/playwright test --config web/e2e --output "$$tmp/results"
+		web/node_modules/.bin/playwright test --config web/e2e --output "$$tmp/results" & \
+	runner=$$!; \
+	trap 'kill -INT "$$runner" 2>/dev/null; wait "$$runner"; exit 1' INT TERM; \
+	wait "$$runner"
 
 db-reset: ## 删除本地默认数据库和 WAL 相关文件（先停止平台）
 	rm -f .local/data/platform.db .local/data/platform.db-wal .local/data/platform.db-shm

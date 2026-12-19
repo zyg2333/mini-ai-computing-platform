@@ -1,4 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
+import type { components } from "../src/api/schema";
 
 async function expectSlots(node: Locator, owners: (string | null)[]) {
   await expect(node.getByRole("listitem")).toHaveCount(owners.length);
@@ -24,7 +25,7 @@ test("完成 A 后自动放行排队的 C，申请 0 个 GPU 时保留原任务"
   const nodeB = page.getByRole("article", { name: /^node-b ·/ });
   const free = page
     .getByRole("region", { name: "概览" })
-    .locator('dt:text-is("全局空闲") + dd');
+    .locator('dt:visible:text-is("全局空闲") + dd:visible');
 
   async function submit(name: string, count: number) {
     await page.getByLabel("名称", { exact: true }).fill(name);
@@ -45,7 +46,11 @@ test("完成 A 后自动放行排队的 C，申请 0 个 GPU 时保留原任务"
     });
   }
 
-  async function expectTask(label: string, status: string, location: string) {
+  async function expectTask(
+    label: string,
+    status: components["schemas"]["TaskStatus"],
+    location: string,
+  ) {
     const row = taskRow(label);
     await expect(
       row.getByRole("cell", { name: status, exact: true }),
@@ -53,6 +58,14 @@ test("完成 A 后自动放行排队的 C，申请 0 个 GPU 时保留原任务"
     await expect(
       row.getByRole("cell", { name: location, exact: true }),
     ).toBeVisible();
+  }
+
+  async function expectFullyOccupied(a: string, b: string) {
+    await expectTask(a, "RUNNING", "node-a 槽位 0–3");
+    await expectTask(b, "RUNNING", "node-b 槽位 0–1");
+    await expectSlots(nodeA, [a, a, a, a]);
+    await expectSlots(nodeB, [b, b]);
+    await expect(free).toHaveText("0");
   }
 
   await submit("A", 4);
@@ -66,11 +79,7 @@ test("完成 A 后自动放行排队的 C，申请 0 个 GPU 时保留原任务"
   await submit("B", 2);
   const b = await taskLabel("B");
   await expect(rows).toHaveCount(2);
-  await expectTask(a, "RUNNING", "node-a 槽位 0–3");
-  await expectTask(b, "RUNNING", "node-b 槽位 0–1");
-  await expectSlots(nodeA, [a, a, a, a]);
-  await expectSlots(nodeB, [b, b]);
-  await expect(free).toHaveText("0");
+  await expectFullyOccupied(a, b);
 
   await submit("C", 1);
   const reason = "总量不足，全局空闲 0 个";
@@ -79,12 +88,8 @@ test("完成 A 后自动放行排队的 C，申请 0 个 GPU 时保留原任务"
   ).toBeVisible();
   const c = await taskLabel("C");
   await expect(rows).toHaveCount(3);
-  await expectTask(a, "RUNNING", "node-a 槽位 0–3");
-  await expectTask(b, "RUNNING", "node-b 槽位 0–1");
   await expectTask(c, "QUEUED", reason);
-  await expectSlots(nodeA, [a, a, a, a]);
-  await expectSlots(nodeB, [b, b]);
-  await expect(free).toHaveText("0");
+  await expectFullyOccupied(a, b);
 
   await taskRow(a).getByRole("button", { name: "完成", exact: true }).click();
   await expect(rows).toHaveCount(3);
@@ -97,8 +102,18 @@ test("完成 A 后自动放行排队的 C，申请 0 个 GPU 时保留原任务"
 
   const before = await rows.allInnerTexts();
   await submit("D", 0);
-  const error = "申请 GPU 数至少为 1";
-  await expect(gpus).toHaveAccessibleDescription(error);
-  await expect(page.getByText(error, { exact: true })).toBeVisible();
+  const error = page.getByText(/至少.*\b1\b/);
+  await expect(error).toBeVisible();
+  await expect(gpus).toHaveAccessibleDescription(await error.innerText());
+  // 提交反馈收起时页面会滚动，每次都比较同一时刻的相对位置。
+  await expect
+    .poll(async () => {
+      const [field, message] = await Promise.all([
+        gpus.boundingBox(),
+        error.boundingBox(),
+      ]);
+      return field && message && message.y - (field.y + field.height);
+    })
+    .toBeGreaterThanOrEqual(0);
   expect(await rows.allInnerTexts()).toEqual(before);
 });
