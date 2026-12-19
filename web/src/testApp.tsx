@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import { createApiClient } from "./api/client";
 import type { components } from "./api/schema";
@@ -7,6 +7,22 @@ import App from "./App";
 import "./styles/global.css";
 
 type SystemInfo = components["schemas"]["SystemInfo"];
+
+/**
+ * 包含给定文字的任务行，例如“A · ID 前 8 位”或某个状态。
+ * 不按行的可访问名称查找：那要计算整行的文字，在 jsdom 中很慢。
+ */
+export function taskRow(text: string) {
+  return within(screen.getByText(text).closest("tr")!);
+}
+
+/** 节点占用中名为 `name` 的节点卡片。 */
+export function nodeCard(name: string) {
+  const panel = within(screen.getByRole("region", { name: "节点占用" }));
+  return panel.getByRole("article", {
+    name: (heading) => heading.startsWith(`${name} · `),
+  });
+}
 
 export function systemInfo(overrides: Partial<SystemInfo> = {}): SystemInfo {
   return {

@@ -7,7 +7,7 @@ import {
 } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
-import { emptyList, renderApp, unresponsiveFetch } from "./testApp";
+import { emptyList, renderApp, taskRow, unresponsiveFetch } from "./testApp";
 
 type Task = components["schemas"]["Task"];
 type TaskList = components["schemas"]["TaskList"];
@@ -64,8 +64,8 @@ test("任务表格显示结构化的排队原因、位置、等待时长和本�
   };
   renderApp({ tasks: async () => Response.json(page) });
   const table = within(screen.getByRole("region", { name: "任务" }));
-  // 按名称查找行要计算整行的可访问名称，在 jsdom 中很慢。
-  const row = (await table.findByText("X · b0123456")).closest("tr")!;
+  await table.findByText("X · b0123456");
+  const row = taskRow("X · b0123456");
   expect(table.getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
     "任务",
     "GPU",
@@ -76,15 +76,15 @@ test("任务表格显示结构化的排队原因、位置、等待时长和本�
     "操作",
   ]);
   expect(
-    within(row).getByText("资源碎片，全局空闲 4 个，单节点最多空闲 2 个"),
+    row.getByText("资源碎片，全局空闲 4 个，单节点最多空闲 2 个"),
   ).toBeTruthy();
-  expect(within(row).getByText("QUEUED")).toBeTruthy();
-  expect(within(row).getByText("4")).toBeTruthy();
-  expect(within(row).getByText("1时1分1秒")).toBeTruthy();
+  expect(row.getByText("QUEUED")).toBeTruthy();
+  expect(row.getByText("4")).toBeTruthy();
+  expect(row.getByText("1时1分1秒")).toBeTruthy();
   expect(
-    within(row).getByText(new Date("2026-01-01T10:00:00Z").toLocaleString()),
+    row.getByText(new Date("2026-01-01T10:00:00Z").toLocaleString()),
   ).toBeTruthy();
-  const second = within(table.getByText("train-v1 · d4e5f6a7").closest("tr")!);
+  const second = taskRow("train-v1 · d4e5f6a7");
   expect(second.getByText("node-c 槽位 0、2")).toBeTruthy();
   expect(second.getByText("1分5秒")).toBeTruthy();
   const overview = within(screen.getByRole("region", { name: "概览" }));

@@ -1,7 +1,14 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
-import { freeCluster, occupy, renderApp, taskPage } from "./testApp";
+import {
+  freeCluster,
+  nodeCard,
+  occupy,
+  renderApp,
+  taskPage,
+  taskRow as row,
+} from "./testApp";
 
 // 列表和写操作返回的任务视图不带事件，只有详情接口返回事件。
 type Task = components["schemas"]["Task"] & { events?: never };
@@ -106,10 +113,6 @@ function server(
       { status: 404 },
     );
   };
-}
-
-function row(label: string) {
-  return within(screen.getByText(label).closest("tr")!);
 }
 
 /** 时间线中每条事件的文字和按本地时区显示的发生时间。 */
@@ -330,11 +333,7 @@ test("点击提交反馈中的“查看”，打开不在当前列表中的新�
 });
 
 function slots(node: string) {
-  const panel = within(screen.getByRole("region", { name: "节点占用" }));
-  const card = panel.getByRole("article", {
-    name: (heading) => heading.startsWith(`${node} · `),
-  });
-  return within(card).getAllByRole("listitem");
+  return within(nodeCard(node)).getAllByRole("listitem");
 }
 
 const canceledB = ended(b, "CANCELED");

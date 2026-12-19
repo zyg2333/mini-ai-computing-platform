@@ -11,6 +11,7 @@ import {
   emptyList,
   taskPage as page,
   renderApp,
+  taskRow,
   unresponsiveFetch,
 } from "./testApp";
 
@@ -52,8 +53,9 @@ test("请求进行中只禁用对应任务的操作，连续点击只发一次",
       return new Promise(() => {});
     },
   });
-  const c = within((await screen.findByText("C · c0123456")).closest("tr")!);
-  const a = within(screen.getByText("A · a0123456").closest("tr")!);
+  await screen.findByText("C · c0123456");
+  const c = taskRow("C · c0123456");
+  const a = taskRow("A · a0123456");
   const button = c.getByRole<HTMLButtonElement>("button", { name: "完成" });
   fireEvent.click(button);
   fireEvent.click(button);
@@ -89,8 +91,7 @@ test("排队只可取消，运行中可完成或取消，终态没有操作", as
   );
   renderApp({ tasks: async () => Response.json(tasks) });
   await screen.findByText("QUEUED");
-  const row = (status: string) =>
-    within(screen.getByText(status).closest("tr")!);
+  const row = taskRow;
   expect(row("QUEUED").queryByRole("button", { name: "完成" })).toBeNull();
   expect(row("QUEUED").getByRole("button", { name: "取消" })).toBeTruthy();
   expect(row("RUNNING").getByRole("button", { name: "完成" })).toBeTruthy();

@@ -8,16 +8,9 @@ import {
 } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
-import { emptyList, freeCluster, occupy, renderApp } from "./testApp";
+import { emptyList, freeCluster, nodeCard, occupy, renderApp } from "./testApp";
 
 const trainId = "d4e5f6a7-8910-4000-8000-000000000001";
-
-function nodeCard(name: string) {
-  const panel = within(screen.getByRole("region", { name: "节点占用" }));
-  return panel.getByRole("article", {
-    name: (heading) => heading.startsWith(`${name} · `),
-  });
-}
 
 function slotTexts(node: HTMLElement) {
   return within(node)
