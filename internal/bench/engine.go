@@ -213,19 +213,32 @@ func applySlotChange(nodes []domain.NodeOccupancy, placement domain.Placement, o
 }
 
 func metrics(workload []Task, results []TaskResult, last time.Duration) Metrics {
+	_, meanWait, maxWait := waitMetrics(workload, results, nil)
+	return Metrics{
+		MeanWait: meanWait,
+		MaxWait:  maxWait,
+		Makespan: (last - workload[0].Arrival).Seconds(),
+	}
+}
+
+// A nil filter includes every task. Both wait metrics are in seconds.
+func waitMetrics(workload []Task, results []TaskResult, include func(Task) bool) (count int, meanWait, maxWait float64) {
 	// The sum can exceed time.Duration. Keep nanoseconds exact until the final division.
 	var totalNS big.Int
 	var longest time.Duration
-	for i, task := range results {
-		wait := task.AdmittedAt - workload[i].Arrival
+	for i, task := range workload {
+		if include != nil && !include(task) {
+			continue
+		}
+		count++
+		wait := results[i].AdmittedAt - task.Arrival
 		totalNS.Add(&totalNS, big.NewInt(wait.Nanoseconds()))
 		longest = max(longest, wait)
 	}
-	divisor := new(big.Int).Mul(big.NewInt(int64(len(results))), big.NewInt(time.Second.Nanoseconds()))
-	meanWait, _ := new(big.Rat).SetFrac(&totalNS, divisor).Float64()
-	return Metrics{
-		MeanWait: meanWait,
-		MaxWait:  longest.Seconds(),
-		Makespan: (last - workload[0].Arrival).Seconds(),
+	if count == 0 {
+		return 0, 0, 0
 	}
+	divisor := new(big.Int).Mul(big.NewInt(int64(count)), big.NewInt(time.Second.Nanoseconds()))
+	meanWait, _ = new(big.Rat).SetFrac(&totalNS, divisor).Float64()
+	return count, meanWait, longest.Seconds()
 }

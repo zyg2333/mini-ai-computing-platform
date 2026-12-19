@@ -38,7 +38,7 @@ func Report() (string, error) {
 		largeProbability*100, (1-largeProbability)*100)
 	fmt.Fprintf(&out, "- 时长服从均值为 %d 的指数分布。首项在 t=0 到达，后续到达间隔服从均值为 1/λ 的指数分布。负载强度 ρ=%g，λ = ρ × GPU 总数 ÷（平均申请量 × 平均时长）。\n\n", meanDuration, load)
 	out.WriteString("主表各格为 5 个种子的平均值 [最小, 最大]。三项指标均越小越好。只有 5 个种子的未舍入值都严格更小才判为更优，平局或方向不同时记为无一致差异。这一判定不代表统计显著性。\n\n")
-	if err := writeHandCases(&out); err != nil {
+	if err := writeHandCases(&out, topologies[0]); err != nil {
 		return "", err
 	}
 	for _, topology := range topologies {
@@ -61,7 +61,7 @@ func topologyName(topology domain.Topology) string {
 //go:embed testdata/hand_cases.json
 var handCasesJSON []byte
 
-func writeHandCases(out *strings.Builder) error {
+func writeHandCases(out *strings.Builder, topology domain.Topology) error {
 	// Decode only inputs. The hand-calculated timelines and metrics stay in tests.
 	var cases []struct {
 		Name     string
@@ -71,7 +71,8 @@ func writeHandCases(out *strings.Builder) error {
 	if err := json.Unmarshal(handCasesJSON, &cases); err != nil {
 		return err
 	}
-	out.WriteString("## 人工算例\n\n| 算例 | 队列规则 | 放置规则 | 平均等待 | 最大等待 | 全部完成用时 |\n|---|---|---|---:|---:|---:|\n")
+	out.WriteString("## 人工算例\n\n")
+	writeMetricHeader(out, "| 算例 | 队列规则 | 放置规则 |", "|---|---|---|")
 	for _, c := range cases {
 		switch c.Name {
 		case "M5-d2", "M5-d6", "3a-fragmentation", "3b-preserve-large-node":
@@ -85,13 +86,12 @@ func writeHandCases(out *strings.Builder) error {
 		for _, run := range c.Runs {
 			p := run.Policies
 			p.ProtectionThreshold *= time.Second
-			result, err := Run(RandomTopologies()[0], p, c.Workload)
+			result, err := Run(topology, p, c.Workload)
 			if err != nil {
 				return fmt.Errorf("%s %v: %w", c.Name, p, err)
 			}
-			m := result.Metrics
-			fmt.Fprintf(out, "| %s | %s | %s | %.3f | %.3f | %.3f |\n", c.Name,
-				queueNames[p.Queue], placementNames[p.Placement], m.MeanWait, m.MaxWait, m.Makespan)
+			fmt.Fprintf(out, "| %s | %s | %s |", c.Name, queueNames[p.Queue], placementNames[p.Placement])
+			writeMetrics(out, result.Metrics)
 		}
 	}
 	return nil
@@ -102,6 +102,7 @@ func writeRandomGroups(out *strings.Builder, topology domain.Topology) error {
 	if err != nil {
 		return err
 	}
+	isLarge := func(task Task) bool { return task.RequestedGPUs == largest }
 	queues := []domain.QueuePolicy{domain.StrictFIFO, domain.RunnableFirst, domain.NodeProtection}
 	queueGroup := make([]PolicySeries, len(queues))
 	best := PolicySeries{Name: placementNames[domain.BestFit]}
@@ -128,7 +129,7 @@ func writeRandomGroups(out *strings.Builder, topology domain.Topology) error {
 			if queue == domain.RunnableFirst {
 				best.BySeed[i] = result.Metrics
 			}
-			count, meanWait, maxWait := largeTaskWaits(largest, workload, result.Tasks)
+			count, meanWait, maxWait := waitMetrics(workload, result.Tasks, isLarge)
 			fmt.Fprintf(&large, "| %d | %s | %d | %.3f | %.3f |\n", seed, queueNames[queue], count, meanWait, maxWait)
 		}
 		p := domain.SchedulingPolicies{Queue: domain.RunnableFirst, Placement: domain.FirstFit}
@@ -146,29 +147,13 @@ func writeRandomGroups(out *strings.Builder, topology domain.Topology) error {
 	return nil
 }
 
-func largeTaskWaits(largest int, workload []Task, results []TaskResult) (count int, meanWait, maxWait float64) {
-	var total, longest time.Duration
-	for i, task := range workload {
-		if task.RequestedGPUs == largest {
-			wait := results[i].AdmittedAt - task.Arrival
-			count++
-			total += wait
-			longest = max(longest, wait)
-		}
-	}
-	if count == 0 {
-		return 0, 0, 0
-	}
-	return count, total.Seconds() / float64(count), longest.Seconds()
-}
-
 // PolicySeries holds one policy's metrics in RandomSeeds order.
 type PolicySeries struct {
 	Name   string
 	BySeed [len(randomSeeds)]Metrics
 }
 
-var columns = []struct {
+var metricColumns = []struct {
 	name  string
 	value func(Metrics) float64
 }{
@@ -177,13 +162,28 @@ var columns = []struct {
 	{"全部完成用时", func(m Metrics) float64 { return m.Makespan }},
 }
 
+func writeMetricHeader(out *strings.Builder, prefix, divider string) {
+	out.WriteString(prefix)
+	for _, column := range metricColumns {
+		fmt.Fprintf(out, " %s |", column.name)
+	}
+	fmt.Fprintf(out, "\n%s%s\n", divider, strings.Repeat("---:|", len(metricColumns)))
+}
+
+func writeMetrics(out *strings.Builder, m Metrics) {
+	for _, column := range metricColumns {
+		fmt.Fprintf(out, " %.3f |", column.value(m))
+	}
+	out.WriteByte('\n')
+}
+
 // GroupReport compares policies replayed on the same five workloads.
 func GroupReport(series []PolicySeries) string {
 	var out strings.Builder
-	out.WriteString("| 策略 | 平均等待 | 最大等待 | 全部完成用时 |\n|---|---:|---:|---:|\n")
+	writeMetricHeader(&out, "| 策略 |", "|---|")
 	for _, policy := range series {
 		fmt.Fprintf(&out, "| %s |", policy.Name)
-		for _, column := range columns {
+		for _, column := range metricColumns {
 			low, high := column.value(policy.BySeed[0]), column.value(policy.BySeed[0])
 			var total float64
 			for _, metrics := range policy.BySeed {
@@ -196,21 +196,23 @@ func GroupReport(series []PolicySeries) string {
 		out.WriteByte('\n')
 	}
 
-	out.WriteString("\n#### 一致性判定\n\n| 策略对 | 平均等待 | 最大等待 | 全部完成用时 |\n|---|---|---|---|\n")
+	out.WriteString("\n#### 一致性判定\n\n")
+	writeMetricHeader(&out, "| 策略对 |", "|---|")
 	for i, a := range series {
 		for _, b := range series[i+1:] {
 			fmt.Fprintf(&out, "| %s vs %s |", a.Name, b.Name)
-			for _, column := range columns {
+			for _, column := range metricColumns {
 				fmt.Fprintf(&out, " %s |", verdict(a, b, column.value))
 			}
 			out.WriteByte('\n')
 		}
 	}
-	out.WriteString("\n#### 逐种子明细\n\n| 种子 | 策略 | 平均等待 | 最大等待 | 全部完成用时 |\n|---:|---|---:|---:|---:|\n")
+	out.WriteString("\n#### 逐种子明细\n\n")
+	writeMetricHeader(&out, "| 种子 | 策略 |", "|---:|---|")
 	for i, seed := range RandomSeeds() {
 		for _, policy := range series {
-			m := policy.BySeed[i]
-			fmt.Fprintf(&out, "| %d | %s | %.3f | %.3f | %.3f |\n", seed, policy.Name, m.MeanWait, m.MaxWait, m.Makespan)
+			fmt.Fprintf(&out, "| %d | %s |", seed, policy.Name)
+			writeMetrics(&out, policy.BySeed[i])
 		}
 	}
 	return out.String()

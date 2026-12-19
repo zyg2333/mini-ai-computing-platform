@@ -2,6 +2,7 @@ package bench_test
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -59,20 +60,25 @@ func TestReportHandCases(t *testing.T) {
 	if rows := strings.Count(table, "\n|") - 2; rows != 10 {
 		t.Fatalf("got %d hand case rows, want 10:\n%s", rows, table)
 	}
-	for _, c := range handCases(t) {
-		switch c.Name {
-		case "M5-d2", "M5-d6", "3a-fragmentation", "3b-preserve-large-node":
-		default:
-			continue
+	cases := handCases(t)
+	queue := map[string]string{"strict-fifo": "严格先来", "runnable-first": "可运行优先", "node-protection": "节点保护"}
+	placement := map[string]string{"best-fit": "Best Fit", "first-fit": "First Fit"}
+	for name, want := range map[string]int{
+		"M5-d2": 3, "M5-d6": 3, "3a-fragmentation": 2, "3b-preserve-large-node": 2,
+	} {
+		i := slices.IndexFunc(cases, func(c handCase) bool { return c.Name == name })
+		if i < 0 || len(cases[i].Runs) != want {
+			t.Fatalf("expected %d hand calculations for %s", want, name)
 		}
-		for _, run := range c.Runs {
+		if got := strings.Count(table, "| "+name+" |"); got != want {
+			t.Errorf("%s: got %d rows, want %d", name, got, want)
+		}
+		for _, run := range cases[i].Runs {
 			m := run.Metrics
-			queue := map[string]string{"strict-fifo": "严格先来", "runnable-first": "可运行优先", "node-protection": "节点保护"}
-			placement := map[string]string{"best-fit": "Best Fit", "first-fit": "First Fit"}
-			row := fmt.Sprintf("| %s | %s | %s | %.3f | %.3f | %.3f |", c.Name,
+			row := fmt.Sprintf("| %s | %s | %s | %.3f | %.3f | %.3f |", name,
 				queue[string(run.Policies.Queue)], placement[string(run.Policies.Placement)], m.MeanWait, m.MaxWait, m.Makespan)
 			if !strings.Contains(table, row) {
-				t.Errorf("missing hand result for %s %v in:\n%s", c.Name, run.Policies, table)
+				t.Errorf("missing hand result for %s %v in:\n%s", name, run.Policies, table)
 			}
 		}
 	}
