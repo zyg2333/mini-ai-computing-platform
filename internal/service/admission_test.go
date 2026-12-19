@@ -64,14 +64,17 @@ func startPlatform(t *testing.T, path string, args []string, options ...service.
 		db.Close()
 		t.Fatal(err)
 	}
-	checkAndClose := sync.OnceFunc(func() {
+	// CheckInvariants can call t.Fatal. OnceFunc would turn Goexit into a panic.
+	var once sync.Once
+	finish := func() {
 		defer func() {
 			if err := db.Close(); err != nil {
 				t.Error(err)
 			}
 		}()
 		servicetest.CheckInvariants(t, svc, cfg.Policies.Queue)
-	})
+	}
+	checkAndClose := func() { once.Do(finish) }
 	t.Cleanup(checkAndClose)
 	return testPlatform{svc: svc, db: db, checkAndClose: checkAndClose}
 }
