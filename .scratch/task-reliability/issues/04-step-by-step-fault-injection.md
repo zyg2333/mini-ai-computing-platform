@@ -26,3 +26,4 @@
 ## Comments
 
 - 来自 01：`internal/service/scale_up_test.go` 的 `TestScaleUpRollsBackAndCanRetry` 已覆盖新增节点、新增槽位、更新容量和 C 的放行事件，并与无故障基准比较重试结果。验收例 3 的扩容重启一行还需分别注入 C 改为运行、C 分配槽位失败，沿用固定时钟、错误链标记、完整快照和逐步不变量检查。
+- 来自 02：扩容重启注入失败后，可用 `requireRejectedRestart(t, path, before, domain.RunnableFirst, "--nodes="+nodes)` 核对完整快照、不变量和无拓扑变更日志。用返回的错误继续核对触发器标记。
