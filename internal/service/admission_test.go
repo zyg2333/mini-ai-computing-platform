@@ -285,41 +285,53 @@ func TestStrictFIFOReportsFragmentationBehindHead(t *testing.T) {
 	requireQueued(t, getTask(t, svc, task.ID), want)
 }
 
-func startWithBlockedTask(t *testing.T) (testPlatform, domain.Task) {
+func startWithBlockedTask(t *testing.T, path string) (testPlatform, domain.Task) {
 	t.Helper()
-	strict := startPlatform(t, "", []string{"--queue-policy=strict-fifo"}, servicetest.WithTaskIDs())
+	strict := startPlatform(t, path, []string{"--queue-policy=strict-fifo"}, servicetest.WithTaskIDs())
+	servicetest.CheckInvariants(t, strict.svc, domain.StrictFIFO)
 	requirePlacement(t, submit(t, strict.svc, "P", 3), "node-a", 0, 1, 2)
+	servicetest.CheckInvariants(t, strict.svc, domain.StrictFIFO)
 	requireQueued(t, submit(t, strict.svc, "R", 3), domain.QueueReason{Kind: domain.Fragmented, TotalFree: 3, MaxNodeFree: 2})
+	servicetest.CheckInvariants(t, strict.svc, domain.StrictFIFO)
 	e := submit(t, strict.svc, "E", 1)
+	servicetest.CheckInvariants(t, strict.svc, domain.StrictFIFO)
 	requireQueued(t, e, domain.QueueReason{Kind: domain.BlockedByHead})
 	return strict, e
 }
 
 func TestRejectedResumePreservesBlockedQueue(t *testing.T) {
-	for _, tc := range []struct{ arg, want string }{
-		{"--mode=k8s", service.ErrModeMismatch.Error()},
-		{"--nodes=node-a:4", "拓扑变化的对账尚未实现"},
-	} {
-		t.Run(tc.arg, func(t *testing.T) {
-			strict, _ := startWithBlockedTask(t)
+	for _, arg := range []string{"--mode=k8s", "--nodes=node-a:2,node-b:3"} {
+		t.Run(arg, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "platform.db")
+			strict, _ := startWithBlockedTask(t, path)
 			before := snapshot(t, strict.svc)
-			cfg, err := config.Parse([]string{tc.arg, "--queue-policy=runnable-first"})
-			if err != nil {
-				t.Fatal(err)
-			}
+			strict.checkAndClose()
+
 			// E could run under the new policy if startup committed a round.
-			svc := service.New(strict.db, service.WithPolicies(cfg.Policies))
-			resumed, err := svc.Resume(t.Context(), cfg.Mode, cfg.Topology)
-			if resumed || err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("Resume = %v, %v, want rejection containing %q", resumed, err, tc.want)
+			err := requireRejectedRestart(t, path, before, domain.StrictFIFO, arg, "--queue-policy=runnable-first")
+			if arg == "--mode=k8s" {
+				if !errors.Is(err, service.ErrModeMismatch) {
+					t.Fatalf("Resume returned %v, want mode mismatch", err)
+				}
+			} else {
+				requireTopologyConflict(t, err, []domain.NodeCapacityChange{
+					{Name: "node-a", Before: 4, After: 2}, {Name: "node-b", Before: 2, After: 3},
+				}, []service.TopologyViolation{{
+					TaskID: before.tasks[0].ID, TaskName: "P", Status: domain.Running,
+					Placement: domain.Placement{NodeName: "node-a", SlotNumbers: []int{0, 1, 2}},
+					Reason:    service.OccupiesRemovedSlots, RemovedSlots: []int{2},
+				}})
 			}
-			requireUnchanged(t, strict.svc, before)
+
+			restored := startPlatform(t, path, []string{"--queue-policy=strict-fifo"})
+			servicetest.CheckInvariants(t, restored.svc, domain.StrictFIFO)
+			requireUnchanged(t, restored.svc, before)
 		})
 	}
 }
 
 func TestQueriesRejectHeadBlockingUnderRunnableFirst(t *testing.T) {
-	strict, e := startWithBlockedTask(t)
+	strict, e := startWithBlockedTask(t, "")
 	before := snapshot(t, strict.svc)
 
 	// A reader configured for runnable-first has not yet run startup scheduling.
@@ -431,18 +443,8 @@ type platformState struct {
 
 func snapshot(t *testing.T, svc *service.Service) platformState {
 	t.Helper()
-	nodes, err := svc.NodeOccupancy(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	state := platformState{
-		tasks: listTasks(t, svc), nodes: nodes,
-		history: make(map[string][]domain.TaskEvent),
-	}
-	for _, task := range state.tasks {
-		state.history[task.ID] = events(t, svc, task.ID)
-	}
-	return state
+	state := servicetest.ReadSnapshot(t, svc)
+	return platformState{tasks: state.Tasks, nodes: state.Nodes, history: state.History}
 }
 
 func requireUnchanged(t *testing.T, svc *service.Service, before platformState) {

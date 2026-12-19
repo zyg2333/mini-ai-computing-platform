@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
-	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -112,47 +110,17 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 		return false, err
 	}
 	for _, change := range changes {
-		from := "none"
-		if !change.AddsNode() {
-			from = strconv.Itoa(change.Before)
-		}
-		s.startupLog.InfoContext(ctx, "topology changed", "node", change.Name, "from", from, "to", change.After)
+		s.startupLog.InfoContext(ctx, "topology changed", "node", change.Name,
+			"from", loggedCapacity(change.Before), "to", loggedCapacity(change.After))
 	}
 	return started, nil
 }
 
-func reconcileTopology(ctx context.Context, tx *store.Tx, requested domain.Topology) ([]domain.NodeCapacityChange, error) {
-	stored, err := tx.Topology(ctx)
-	if err != nil {
-		return nil, err
+func loggedCapacity(capacity int) string {
+	if capacity == 0 {
+		return "none"
 	}
-	changes, err := planScaleUp(stored, requested)
-	if err != nil {
-		return nil, err
-	}
-	for _, change := range changes {
-		if err := tx.CreateOrExpandNode(ctx, change); err != nil {
-			return nil, err
-		}
-	}
-	return changes, nil
-}
-
-func planScaleUp(stored, requested domain.Topology) ([]domain.NodeCapacityChange, error) {
-	for name, capacity := range stored {
-		if requested[name] < capacity {
-			return nil, errors.New("拓扑变化的对账尚未实现")
-		}
-	}
-	var changes []domain.NodeCapacityChange
-	for _, name := range slices.Sorted(maps.Keys(requested)) {
-		if previous, exists := stored[name]; !exists || requested[name] != previous {
-			changes = append(changes, domain.NodeCapacityChange{
-				Name: name, Before: previous, After: requested[name],
-			})
-		}
-	}
-	return changes, nil
+	return strconv.Itoa(capacity)
 }
 
 func (s *Service) NodeOccupancy(ctx context.Context) ([]domain.NodeOccupancy, error) {

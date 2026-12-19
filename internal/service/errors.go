@@ -7,6 +7,33 @@ import (
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 )
 
+type TopologyConflictError struct {
+	Changes    []domain.NodeCapacityChange
+	Violations []TopologyViolation
+}
+
+func (e *TopologyConflictError) Error() string {
+	return fmt.Sprintf("拓扑变化影响 %d 项任务，拒绝启动", len(e.Violations))
+}
+
+type TopologyViolationReason string
+
+const (
+	OccupiesRemovedSlots TopologyViolationReason = "占用被删除的槽位"
+	ExceedsNewLimit      TopologyViolationReason = "超过新的单任务上限"
+)
+
+type TopologyViolation struct {
+	TaskID        string
+	TaskName      string
+	Status        domain.TaskStatus
+	Reason        TopologyViolationReason
+	Placement     domain.Placement // Running tasks retain their full placement in the report.
+	RemovedSlots  []int
+	RequestedGPUs int // Queued tasks are checked against the new limit.
+	Limit         int
+}
+
 type InvalidRequestError struct {
 	Field  string
 	Reason string

@@ -27,24 +27,37 @@ func (t *Tx) Initialize(ctx context.Context, mode domain.ExecutionMode, topology
 		return fmt.Errorf("save execution mode: %w", err)
 	}
 	for name, capacity := range topology {
-		if err := t.CreateOrExpandNode(ctx, domain.NodeCapacityChange{Name: name, After: capacity}); err != nil {
+		if err := t.ApplyNodeChange(ctx, domain.NodeCapacityChange{Name: name, After: capacity}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (t *Tx) CreateOrExpandNode(ctx context.Context, change domain.NodeCapacityChange) error {
-	if change.AddsNode() {
+func (t *Tx) ApplyNodeChange(ctx context.Context, change domain.NodeCapacityChange) error {
+	for number := change.After; number < change.Before; number++ {
+		result, err := t.tx.ExecContext(ctx, "DELETE FROM slots WHERE node_name = ? AND slot_number = ? AND task_id IS NULL",
+			change.Name, number)
+		if err := requireOneRow(result, err); err != nil {
+			return fmt.Errorf("delete slot %s/%d: %w", change.Name, number, err)
+		}
+	}
+	switch {
+	case change.After == 0:
+		result, err := t.tx.ExecContext(ctx, "DELETE FROM nodes WHERE name = ? AND capacity = ?", change.Name, change.Before)
+		if err := requireOneRow(result, err); err != nil {
+			return fmt.Errorf("delete node %q: %w", change.Name, err)
+		}
+	case change.AddsNode():
 		result, err := t.tx.ExecContext(ctx, "INSERT INTO nodes (name, capacity) VALUES (?, ?)", change.Name, change.After)
 		if err := requireOneRow(result, err); err != nil {
 			return fmt.Errorf("insert node %q: %w", change.Name, err)
 		}
-	} else {
+	default:
 		result, err := t.tx.ExecContext(ctx, "UPDATE nodes SET capacity = ? WHERE name = ? AND capacity = ?",
 			change.After, change.Name, change.Before)
 		if err := requireOneRow(result, err); err != nil {
-			return fmt.Errorf("expand node %q: %w", change.Name, err)
+			return fmt.Errorf("resize node %q: %w", change.Name, err)
 		}
 	}
 	for number := change.Before; number < change.After; number++ {

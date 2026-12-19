@@ -98,9 +98,9 @@ func TestScaleUpAdmitsQueuedTaskOnNewNode(t *testing.T) {
 	}
 }
 
-func requireRejectedRestart(t *testing.T, path, nodes string, before platformState) error {
+func requireRejectedRestart(t *testing.T, path string, before platformState, originalQueue domain.QueuePolicy, args ...string) error {
 	t.Helper()
-	cfg, err := config.Parse([]string{"--nodes=" + nodes})
+	cfg, err := config.Parse(args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,36 +110,20 @@ func requireRejectedRestart(t *testing.T, path, nodes string, before platformSta
 	}
 	defer db.Close()
 	var logs bytes.Buffer
-	svc := service.New(db, service.WithClock(func() time.Time { return fixedTime.Add(time.Hour) }),
+	svc := service.New(db, service.WithPolicies(cfg.Policies), service.WithClock(func() time.Time { return fixedTime.Add(time.Hour) }),
 		service.WithStartupLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	resumed, err := svc.Resume(t.Context(), cfg.Mode, cfg.Topology)
 	if resumed || err == nil {
-		t.Fatalf("Resume with %s = %v, %v, want startup failure", nodes, resumed, err)
+		t.Fatalf("Resume with %v = %v, %v, want startup failure", args, resumed, err)
 	}
 	if strings.Contains(logs.String(), "topology changed") {
 		t.Errorf("rolled-back changes were logged: %s", logs.String())
 	}
-	requireUnchanged(t, svc, before)
-	servicetest.CheckInvariants(t, svc, domain.RunnableFirst)
+	// A rejected policy change must leave the original queue valid.
+	reader := service.New(db, service.WithPolicies(domain.SchedulingPolicies{Queue: originalQueue}))
+	requireUnchanged(t, reader, before)
+	servicetest.CheckInvariants(t, reader, originalQueue)
 	return err
-}
-
-func TestScaleDownStillRejectedWithoutChanges(t *testing.T) {
-	for _, nodes := range []string{
-		"node-a:3,node-b:2",
-		"node-a:4",
-		"node-a:4,node-z:2",
-		"node-a:2,node-b:4",
-	} {
-		t.Run(nodes, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "platform.db")
-			before := seedFullCluster(t, path)
-			err := requireRejectedRestart(t, path, nodes, before)
-			if err.Error() != "拓扑变化的对账尚未实现" {
-				t.Fatalf("unexpected rejection: %v", err)
-			}
-		})
-	}
 }
 
 func TestScaleUpRollsBackAndCanRetry(t *testing.T) {
@@ -181,7 +165,7 @@ func TestScaleUpRollsBackAndCanRetry(t *testing.T) {
 			if _, err := db.ExecContext(t.Context(), trigger); err != nil {
 				t.Fatal(err)
 			}
-			err = requireRejectedRestart(t, path, tc.nodes, before)
+			err = requireRejectedRestart(t, path, before, domain.RunnableFirst, "--nodes="+tc.nodes)
 			if cause := errors.Unwrap(err); cause == nil || !strings.Contains(cause.Error(), marker) {
 				t.Fatalf("startup failed for an unexpected reason: %v", err)
 			}

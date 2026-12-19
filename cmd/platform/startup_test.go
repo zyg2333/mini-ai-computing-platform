@@ -9,8 +9,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -168,7 +170,7 @@ func TestRunRejectsModeChangeBeforeCheckingImplementation(t *testing.T) {
 	requireUnchangedOccupancy(t, path, before)
 }
 
-func TestRunAcceptsScaleUpAndRejectsScaleDown(t *testing.T) {
+func TestRunAcceptsScaleUp(t *testing.T) {
 	const expandedNodes = "--nodes=node-a:4,node-b:2,node-c:1"
 	path := filepath.Join(t.TempDir(), "platform.db")
 	requireStartup(t, path)
@@ -179,13 +181,68 @@ func TestRunAcceptsScaleUpAndRejectsScaleDown(t *testing.T) {
 	if !reflect.DeepEqual(expanded, want) {
 		t.Fatalf("expanded occupancy = %+v, want %+v", expanded, want)
 	}
-	err := run(t.Context(), []string{"--addr=invalid", "--db", path, "--nodes=node-a:3,node-b:2,node-c:1"})
-	if err == nil || !strings.Contains(err.Error(), "拓扑变化的对账尚未实现") {
-		t.Fatalf("run returned %v, want rejection of scale-down", err)
-	}
-	requireUnchangedOccupancy(t, path, expanded)
 	requireStartup(t, path, expandedNodes)
 	requireUnchangedOccupancy(t, path, expanded)
+}
+
+func TestRunRejectsScaleDownWithReport(t *testing.T) {
+	// Exercise main's real stderr and exit status. Listening first would fail
+	// on the invalid address and hide the topology conflict.
+	const dbEnv = "PLATFORM_TEST_SCALE_DOWN_DB"
+	if path := os.Getenv(dbEnv); path != "" {
+		os.Args = []string{"platform", "--db", path, "--nodes=node-a:1", "--addr=invalid"}
+		main()
+		return
+	}
+
+	path := filepath.Join(t.TempDir(), "platform.db")
+	before := seedStartupTasks(t, path, nil, startupRequest{"P", 1}, startupRequest{"Q", 2}, startupRequest{"X", 4})
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunRejectsScaleDownWithReport$")
+	cmd.Env = append(os.Environ(), dbEnv+"="+path)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
+		t.Fatalf("startup returned %v, want exit 1, stderr: %s", err, stderr.String())
+	}
+	output := stderr.String()
+	header, tasks, found := strings.Cut(output, "受影响任务\n")
+	if !found || !strings.Contains(header, path) || !strings.Contains(header, "node-a 4 → 1") ||
+		!strings.Contains(header, "node-b 2 → 无") || strings.Contains(output, "topology changed") {
+		t.Errorf("expected database path and both changes before affected tasks, stderr:\n%s", output)
+	}
+	lines := strings.Split(strings.TrimSpace(tasks), "\n")
+	if len(lines) != 3 {
+		t.Errorf("expected three task lines, stderr:\n%s", output)
+	}
+	for i, details := range []string{
+		`"P" RUNNING 占用 node-b 槽位 [0]，占用被删除的槽位 node-b/0`,
+		`"Q" RUNNING 占用 node-a 槽位 [0 1]，占用被删除的槽位 node-a/1`,
+		`"X" QUEUED 申请 4 个 GPU，超过新的单任务上限 1`,
+	} {
+		id := before.Tasks[i].ID
+		if strings.Count(output, id) != 1 || !slices.ContainsFunc(lines, func(line string) bool {
+			return strings.TrimSpace(line) == id+" "+details
+		}) {
+			t.Errorf("missing unique line for %s %s, stderr:\n%s", id, details, output)
+		}
+	}
+	checkUnchanged := func() {
+		t.Helper()
+		db, err := store.Open(t.Context(), path, store.Migrations())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		svc := service.New(db)
+		servicetest.CheckInvariants(t, svc, domain.RunnableFirst)
+		if got := servicetest.ReadSnapshot(t, svc); !reflect.DeepEqual(got, before) {
+			t.Fatalf("state changed: before %+v, after %+v", before, got)
+		}
+	}
+	checkUnchanged()
+	requireStartup(t, path)
+	checkUnchanged()
 }
 
 func TestRunLogsScaleUpBeforeListenFailure(t *testing.T) {
@@ -235,6 +292,12 @@ func TestRunLogsScaleUpBeforeListenFailure(t *testing.T) {
 		t.Errorf("unchanged topology logged a change: %s", output)
 	}
 	requireUnchangedOccupancy(t, path, expanded)
+
+	output = restart("node-a:4,node-b:2")
+	if !strings.Contains(output, "node=node-a from=6 to=4") || !strings.Contains(output, "node=node-c from=1 to=none") {
+		t.Errorf("missing capacity reduction or node removal in startup log: %s", output)
+	}
+	checkInvariantsAndReadOccupancy(t, path)
 }
 
 func TestRunAcceptsReorderedTopology(t *testing.T) {
@@ -245,9 +308,14 @@ func TestRunAcceptsReorderedTopology(t *testing.T) {
 	requireUnchangedOccupancy(t, path, before)
 }
 
-func seedBlockedTask(t *testing.T, path string) string {
+type startupRequest struct {
+	name string
+	gpus int
+}
+
+func seedStartupTasks(t *testing.T, path string, flags []string, requests ...startupRequest) servicetest.Snapshot {
 	t.Helper()
-	cfg, err := config.Parse([]string{"--queue-policy=strict-fifo", "--placement=first-fit"})
+	cfg, err := config.Parse(flags)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,20 +329,25 @@ func seedBlockedTask(t *testing.T, path string) string {
 	if err := svc.Start(t.Context(), cfg.Mode, cfg.Topology); err != nil {
 		t.Fatal(err)
 	}
-	submit := func(name string, gpus int) domain.Task {
-		t.Helper()
-		task, err := svc.Submit(t.Context(), name, gpus)
-		if err != nil {
+	servicetest.CheckInvariants(t, svc, cfg.Policies.Queue)
+	for _, request := range requests {
+		if _, err := svc.Submit(t.Context(), request.name, request.gpus); err != nil {
 			t.Fatal(err)
 		}
-		return task
+		servicetest.CheckInvariants(t, svc, cfg.Policies.Queue)
 	}
-	p, r, e := submit("P", 1), submit("R", 4), submit("E", 2)
+	return servicetest.ReadSnapshot(t, svc)
+}
+
+func seedBlockedTask(t *testing.T, path string) string {
+	t.Helper()
+	before := seedStartupTasks(t, path, []string{"--queue-policy=strict-fifo", "--placement=first-fit"},
+		startupRequest{"P", 1}, startupRequest{"R", 4}, startupRequest{"E", 2})
+	p, r, e := before.Tasks[0], before.Tasks[1], before.Tasks[2]
 	if !reflect.DeepEqual(p.Placement, &domain.Placement{NodeName: "node-a", SlotNumbers: []int{0}}) ||
 		r.Status != domain.Queued || e.Status != domain.Queued {
 		t.Fatalf("expected P on node-a/0 and R, E queued, got %+v %+v %+v", p, r, e)
 	}
-	servicetest.CheckInvariants(t, svc, domain.StrictFIFO)
 	return e.ID
 }
 
