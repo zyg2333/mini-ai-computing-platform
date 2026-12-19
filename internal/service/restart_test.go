@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,13 +16,11 @@ import (
 )
 
 func TestSameConfigRestartPreservesCompletedAndRunningTasks(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "platform.db")
-	p, full := startFullCluster(t, path)
+	p, full := startFullCluster(t, "")
 	a, b, c := full.Tasks[0], full.Tasks[1], full.Tasks[2]
 	before := completeAAndCheckAdmissionOfC(t, p.svc, a, b, c, fixedTime)
-	p.checkAndClose()
 
-	restarted := startPlatform(t, path, nil, servicetest.WithTaskIDs(4), withAdvancingClock(fixedTime.Add(time.Hour)))
+	restarted := p.restart(t, nil, servicetest.WithTaskIDs(4), withAdvancingClock(fixedTime.Add(time.Hour)))
 	requireUnchanged(t, restarted.svc, before)
 }
 
@@ -39,12 +36,16 @@ func TestRandomizedTaskInvariants(t *testing.T) {
 	}
 	for seed := uint64(1); seed <= defaultSeeds+extra; seed++ {
 		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+			if seed > defaultSeeds {
+				t.Logf("replay: TASK_RELIABILITY_EXTRA_SEEDS=%d go test -count=1 -v ./internal/service -run '^%s$'", seed-defaultSeeds, t.Name())
+			}
 			runTaskSequence(t, seed)
 		})
 	}
 }
 
 func runTaskSequence(t *testing.T, seed uint64) {
+	const stepsPerSeed = 50
 	rng := rand.New(rand.NewPCG(seed, 0))
 	nodes := make([]string, 1+rng.IntN(3))
 	limit := 0
@@ -54,24 +55,23 @@ func runTaskSequence(t *testing.T, seed uint64) {
 		limit = max(limit, capacity)
 	}
 
-	path := filepath.Join(t.TempDir(), "platform.db")
+	topology := strings.Join(nodes, ",")
 	ids := servicetest.WithTaskIDs()
 	now := fixedTime
 	clock := service.WithClock(func() time.Time { return now })
 	policies := domain.DefaultSchedulingPolicies()
-	start := func() testPlatform {
-		args := []string{
-			"--nodes=" + strings.Join(nodes, ","),
+	args := func() []string {
+		return []string{
+			"--nodes=" + topology,
 			"--queue-policy=" + string(policies.Queue),
 			"--placement=" + string(policies.Placement),
 		}
-		return startPlatform(t, path, args, ids, clock)
 	}
 
-	t.Logf("seed=%d start %s %s %s", seed, strings.Join(nodes, ","), policies.Queue, policies.Placement)
-	p := start()
+	t.Logf("seed=%d start %s %s %s", seed, topology, policies.Queue, policies.Placement)
+	p := startPlatform(t, "", args(), ids, clock)
 	servicetest.CheckInvariants(t, p.svc, policies.Queue)
-	for step := 1; step <= 50; step++ {
+	for step := 1; step <= stepsPerSeed; step++ {
 		now = now.Add(time.Second)
 		switch rng.IntN(10) {
 		case 0, 1, 2, 3:
@@ -79,16 +79,15 @@ func runTaskSequence(t *testing.T, seed uint64) {
 		case 4, 5, 6, 7:
 			randomEndTask(t, rng, p.svc, step, now)
 		case 8:
-			t.Logf("%02d restart %s %s", step, policies.Queue, policies.Placement)
+			t.Logf("%02d restart same-config %s %s", step, policies.Queue, policies.Placement)
 			before := servicetest.ReadSnapshot(t, p.svc)
-			p.checkAndClose()
-			p = start()
+			p = p.restart(t, args(), ids, clock)
 			requireUnchanged(t, p.svc, before)
 		case 9:
-			policies = differentPolicies(rng, policies)
-			t.Logf("%02d restart %s %s", step, policies.Queue, policies.Placement)
-			p.checkAndClose()
-			p = start()
+			next := differentPolicies(rng, policies)
+			t.Logf("%02d restart change-policy %s %s -> %s %s", step, policies.Queue, policies.Placement, next.Queue, next.Placement)
+			policies = next
+			p = p.restart(t, args(), ids, clock)
 		}
 		servicetest.CheckInvariants(t, p.svc, policies.Queue)
 		if t.Failed() {
@@ -138,11 +137,12 @@ func randomEndTask(t *testing.T, rng *rand.Rand, svc *service.Service, step int,
 		end, op, target, label = svc.Cancel, service.OperationCancel, domain.Canceled, "取消"
 	}
 	if missing {
-		const id = "00000000-0000-4000-8000-000000000000"
-		t.Logf("%02d %s missing id=%s", step, op, id)
-		_, err := end(t.Context(), id)
-		if notFound, ok := errors.AsType[*service.TaskNotFoundError](err); !ok || notFound.ID != id {
-			t.Errorf("got %#v, want task not found for %s", err, id)
+		// WithTaskIDs assigns suffixes from 1, leaving this valid UUID unused.
+		const missingID = "00000000-0000-4000-8000-000000000000"
+		t.Logf("%02d %s missing id=%s", step, op, missingID)
+		_, err := end(t.Context(), missingID)
+		if notFound, ok := errors.AsType[*service.TaskNotFoundError](err); !ok || notFound.ID != missingID {
+			t.Errorf("got %#v, want task not found for %s", err, missingID)
 		}
 		requireUnchanged(t, svc, before)
 		return

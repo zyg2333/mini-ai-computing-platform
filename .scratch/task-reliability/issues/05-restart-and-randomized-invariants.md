@@ -25,3 +25,4 @@
 - 运行 `go test -race -count=1 ./internal/service -run '^Test(SameConfigRestartPreservesCompletedAndRunningTasks|RandomizedTaskInvariants)$'` 复现验收例 4 和 10。随机测试默认使用种子 1–20，每个种子执行 50 步。失败时输出初始拓扑、策略和截至失败步骤的完整操作序列。
 - 设置 `TASK_RELIABILITY_EXTRA_SEEDS=100` 可将范围扩展到种子 1–120，本次已全部通过。单独复现种子 25 可运行 `TASK_RELIABILITY_EXTRA_SEEDS=5 go test -count=1 -v ./internal/service -run '^TestRandomizedTaskInvariants$/^seed=25$'`。
 - 留给 07：基准与植入缺陷时均使用默认 20 个种子，保持 `TASK_RELIABILITY_EXTRA_SEEDS` 未设置。植入“跳过重调度”和“重复释放”后，分别核对随机序列中的 I8 和重复请求后的状态不变断言。记录实际失败的 `TestRandomizedTaskInvariants/seed=N` 子用例和报错，保留规格中的预期。
+- 加跑的种子失败时，可在仓库根目录执行日志中的 `replay` 命令。用 `-v` 确认输出包含 `=== RUN   TestRandomizedTaskInvariants/seed=N`。如果只看到 `[no tests to run]`，说明没有运行目标种子，请检查种子范围和筛选条件。

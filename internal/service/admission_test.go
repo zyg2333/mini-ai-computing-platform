@@ -40,10 +40,22 @@ func startTasks(t *testing.T, nodes string, options ...service.Option) *service.
 type testPlatform struct {
 	svc           *service.Service
 	db            *store.Store
+	path          string
 	checkAndClose func()
 }
 
 func startPlatform(t *testing.T, path string, args []string, options ...service.Option) testPlatform {
+	t.Helper()
+	return openPlatform(t, path, args, false, options...)
+}
+
+func (p testPlatform) restart(t *testing.T, args []string, options ...service.Option) testPlatform {
+	t.Helper()
+	p.checkAndClose()
+	return openPlatform(t, p.path, args, true, options...)
+}
+
+func openPlatform(t *testing.T, path string, args []string, resume bool, options ...service.Option) testPlatform {
 	t.Helper()
 	cfg, err := config.Parse(args)
 	if err != nil {
@@ -60,7 +72,16 @@ func startPlatform(t *testing.T, path string, args []string, options ...service.
 	options = append([]service.Option{defaultClock}, options...)
 	options = append(options, service.WithPolicies(cfg.Policies))
 	svc := service.New(db, options...)
-	if err := svc.Start(t.Context(), cfg.Mode, cfg.Topology); err != nil {
+	if resume {
+		var resumed bool
+		resumed, err = svc.Resume(t.Context(), cfg.Mode, cfg.Topology)
+		if err == nil && !resumed {
+			err = errors.New("Resume did not recognize the existing database")
+		}
+	} else {
+		err = svc.Start(t.Context(), cfg.Mode, cfg.Topology)
+	}
+	if err != nil {
 		db.Close()
 		t.Fatal(err)
 	}
@@ -76,7 +97,7 @@ func startPlatform(t *testing.T, path string, args []string, options ...service.
 	}
 	checkAndClose := func() { once.Do(finish) }
 	t.Cleanup(checkAndClose)
-	return testPlatform{svc: svc, db: db, checkAndClose: checkAndClose}
+	return testPlatform{svc: svc, db: db, path: path, checkAndClose: checkAndClose}
 }
 
 func submit(t *testing.T, svc *service.Service, name string, gpus int) domain.Task {
