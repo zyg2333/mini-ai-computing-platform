@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,15 +17,17 @@ import (
 
 type handCase struct {
 	Name     string
+	Topology domain.Topology
 	Workload []struct {
 		Name string
 		bench.Task
 	}
-	Runs []struct {
-		Policies domain.SchedulingPolicies
-		Tasks    []bench.TaskResult
-		Metrics  bench.Metrics
-	}
+	Runs []handRun
+}
+
+type handRun struct {
+	Policies domain.SchedulingPolicies
+	bench.Result
 }
 
 func handCases(t *testing.T) []handCase {
@@ -38,15 +41,25 @@ func handCases(t *testing.T) []handCase {
 		t.Fatal(err)
 	}
 	// Convert the fixture's integer seconds to durations once. Metrics stay in seconds.
-	for _, c := range cases {
+	for index := range cases {
+		c := &cases[index]
+		if c.Topology == nil {
+			c.Topology = domain.Topology{"node-a": 4, "node-b": 2}
+		}
 		for i := range c.Workload {
 			c.Workload[i].Arrival *= time.Second
 			c.Workload[i].Duration *= time.Second
 		}
-		for _, run := range c.Runs {
+		for j := range c.Runs {
+			run := &c.Runs[j]
+			run.Policies.ProtectionThreshold *= time.Second
 			for i := range run.Tasks {
 				run.Tasks[i].AdmittedAt *= time.Second
 				run.Tasks[i].CompletedAt *= time.Second
+			}
+			for i := range run.Reservations {
+				run.Reservations[i].ReservedAt *= time.Second
+				run.Reservations[i].ReleasedAt *= time.Second
 			}
 		}
 	}
@@ -62,11 +75,10 @@ func (c handCase) tasks() []bench.Task {
 }
 
 func TestRunHandCases(t *testing.T) {
-	topology := domain.Topology{"node-a": 4, "node-b": 2}
 	for _, c := range handCases(t) {
 		for _, run := range c.Runs {
 			t.Run(c.Name+"/"+string(run.Policies.Queue)+"/"+string(run.Policies.Placement), func(t *testing.T) {
-				got, err := bench.Run(topology, run.Policies, c.tasks())
+				got, err := bench.Run(c.Topology, run.Policies, c.tasks())
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -77,6 +89,9 @@ func TestRunHandCases(t *testing.T) {
 					if !reflect.DeepEqual(got.Tasks[i], want) {
 						t.Errorf("%s: got %+v, want %+v", c.Workload[i].Name, got.Tasks[i], want)
 					}
+				}
+				if !slices.Equal(got.Reservations, run.Reservations) {
+					t.Errorf("reservations: got %+v, want %+v", got.Reservations, run.Reservations)
 				}
 				if got.Metrics != run.Metrics {
 					t.Errorf("metrics: got %+v, want %+v", got.Metrics, run.Metrics)
@@ -102,6 +117,37 @@ func TestRunKeepsNanosecondPrecision(t *testing.T) {
 	}
 	if got.Metrics.MeanWait != 0.5e-9 || got.Metrics.MaxWait != 1e-9 {
 		t.Errorf("mean and max wait should be 0.5 ns and 1 ns: %+v", got.Metrics)
+	}
+}
+
+func TestRunReservesAtNanosecondThresholdAndRechecksNextRound(t *testing.T) {
+	// T-1 and T are adjacent completion events beyond float64 nanosecond precision.
+	const threshold = 1<<58*time.Nanosecond + 1
+	topology := domain.Topology{"node-a": 3, "node-b": 3, "node-c": 1}
+	policies := domain.SchedulingPolicies{
+		Queue: domain.NodeProtection, Placement: domain.BestFit, ProtectionThreshold: threshold,
+	}
+	tasks := []bench.Task{
+		{RequestedGPUs: 3, Duration: threshold + 2}, // a/0–2
+		{RequestedGPUs: 2, Duration: threshold + 5}, // b/0–1
+		{RequestedGPUs: 1, Duration: threshold},     // b/2
+		{RequestedGPUs: 1, Duration: threshold - 1}, // c/0
+		{RequestedGPUs: 2, Duration: 4},
+		{RequestedGPUs: 2, Duration: 4},
+		{Arrival: threshold + 3, RequestedGPUs: 1, Duration: 4},
+	}
+	got, err := bench.Run(topology, policies, tasks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// At T only b has a free slot and enough capacity. At T+2 the first
+	// head starts on a. The next round sees one free slot on both a and b.
+	want := []bench.Reservation{
+		{NodeName: "node-b", ReservedAt: threshold, ReleasedAt: threshold + 2},
+		{NodeName: "node-a", ReservedAt: threshold + 3, ReleasedAt: threshold + 5},
+	}
+	if !slices.Equal(got.Reservations, want) {
+		t.Errorf("reservations: got %+v, want %+v", got.Reservations, want)
 	}
 }
 
@@ -190,6 +236,7 @@ func TestRunRejectsInvalidSetup(t *testing.T) {
 	}{
 		{"unknown queue", topology, domain.SchedulingPolicies{Queue: "unknown", Placement: domain.BestFit}, tasks},
 		{"unknown placement", topology, domain.SchedulingPolicies{Queue: domain.StrictFIFO, Placement: "unknown"}, tasks},
+		{"node protection with first fit", topology, domain.SchedulingPolicies{Queue: domain.NodeProtection, Placement: domain.FirstFit}, tasks},
 		{"invalid capacity", domain.Topology{"a": 1, "b": 0}, policies, tasks},
 		{"empty workload", topology, policies, nil},
 	} {

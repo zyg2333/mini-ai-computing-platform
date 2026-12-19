@@ -16,10 +16,12 @@ import (
 )
 
 func TestHandCasesMatchOnline(t *testing.T) {
-	topology := domain.Topology{"node-a": 4, "node-b": 2}
 	for _, c := range handCases(t) {
+		if !slices.ContainsFunc(c.Runs, func(run handRun) bool { return run.Policies.Queue != domain.NodeProtection }) {
+			continue
+		}
 		t.Run(c.Name, func(t *testing.T) {
-			checkOnlineAdmissions(t, topology, c.tasks())
+			checkOnlineAdmissions(t, c.Topology, c.tasks())
 		})
 	}
 }

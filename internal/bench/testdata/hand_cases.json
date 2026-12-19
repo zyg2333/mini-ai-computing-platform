@@ -27,6 +27,17 @@
           {"admittedAt": 3, "nodeName": "node-a", "slotNumbers": [3], "completedAt": 9}
         ],
         "metrics": {"meanWait": 2, "maxWait": 8, "makespan": 13}
+      },
+      {
+        "policies": {"queue": "node-protection", "placement": "best-fit"},
+        "tasks": [
+          {"admittedAt": 0, "nodeName": "node-a", "slotNumbers": [0, 1, 2], "completedAt": 6},
+          {"admittedAt": 6, "nodeName": "node-a", "slotNumbers": [0, 1, 2, 3], "completedAt": 10},
+          {"admittedAt": 2, "nodeName": "node-b", "slotNumbers": [0, 1], "completedAt": 4},
+          {"admittedAt": 4, "nodeName": "node-b", "slotNumbers": [0], "completedAt": 10}
+        ],
+        "reservations": [{"nodeName": "node-a", "reservedAt": 1, "releasedAt": 6}],
+        "metrics": {"meanWait": 1.5, "maxWait": 5, "makespan": 10}
       }
     ]
   },
@@ -58,6 +69,17 @@
           {"admittedAt": 3, "nodeName": "node-a", "slotNumbers": [3], "completedAt": 9}
         ],
         "metrics": {"meanWait": 2, "maxWait": 8, "makespan": 13}
+      },
+      {
+        "policies": {"queue": "node-protection", "placement": "best-fit"},
+        "tasks": [
+          {"admittedAt": 0, "nodeName": "node-a", "slotNumbers": [0, 1, 2], "completedAt": 6},
+          {"admittedAt": 6, "nodeName": "node-a", "slotNumbers": [0, 1, 2, 3], "completedAt": 10},
+          {"admittedAt": 2, "nodeName": "node-b", "slotNumbers": [0, 1], "completedAt": 8},
+          {"admittedAt": 8, "nodeName": "node-b", "slotNumbers": [0], "completedAt": 14}
+        ],
+        "reservations": [{"nodeName": "node-a", "reservedAt": 1, "releasedAt": 6}],
+        "metrics": {"meanWait": 2.5, "maxWait": 5, "makespan": 14}
       }
     ]
   },
@@ -154,6 +176,78 @@
           {"admittedAt": 5, "nodeName": "node-b", "slotNumbers": [0, 1], "completedAt": 6}
         ],
         "metrics": {"meanWait": 0, "maxWait": 0, "makespan": 6}
+      }
+    ]
+  },
+  {
+    "name": "protection-threshold-and-release",
+    "topology": {"node-a": 8, "node-b": 8, "node-c": 4, "node-d": 2},
+    "workload": [
+      {"name": "A", "arrival": 0, "requestedGPUs": 5, "duration": 40},
+      {"name": "B", "arrival": 0, "requestedGPUs": 6, "duration": 25},
+      {"name": "H", "arrival": 1, "requestedGPUs": 8, "duration": 5},
+      {"name": "C", "arrival": 20, "requestedGPUs": 4, "duration": 20},
+      {"name": "D", "arrival": 21, "requestedGPUs": 3, "duration": 5}
+    ],
+    "runs": [
+      {
+        "policies": {"queue": "node-protection", "placement": "best-fit", "protectionThreshold": 20},
+        "tasks": [
+          {"admittedAt": 0, "nodeName": "node-a", "slotNumbers": [0, 1, 2, 3, 4], "completedAt": 40},
+          {"admittedAt": 0, "nodeName": "node-b", "slotNumbers": [0, 1, 2, 3, 4, 5], "completedAt": 25},
+          {"admittedAt": 25, "nodeName": "node-b", "slotNumbers": [0, 1, 2, 3, 4, 5, 6, 7], "completedAt": 30},
+          {"admittedAt": 20, "nodeName": "node-c", "slotNumbers": [0, 1, 2, 3], "completedAt": 40},
+          {"admittedAt": 25, "nodeName": "node-a", "slotNumbers": [5, 6, 7], "completedAt": 30}
+        ],
+        "reservations": [{"nodeName": "node-a", "reservedAt": 21, "releasedAt": 25}],
+        "metrics": {"meanWait": 5.6, "maxWait": 24, "makespan": 40}
+      }
+    ]
+  },
+  {
+    "name": "protection-keeps-reservation",
+    "topology": {"node-a": 4, "node-b": 4},
+    "workload": [
+      {"name": "R1", "arrival": 0, "requestedGPUs": 3, "duration": 10},
+      {"name": "R2", "arrival": 0, "requestedGPUs": 2, "duration": 4},
+      {"name": "R3", "arrival": 0, "requestedGPUs": 2, "duration": 20},
+      {"name": "H", "arrival": 1, "requestedGPUs": 4, "duration": 5},
+      {"name": "S", "arrival": 5, "requestedGPUs": 1, "duration": 3}
+    ],
+    "runs": [
+      {
+        "policies": {"queue": "node-protection", "placement": "best-fit"},
+        "tasks": [
+          {"admittedAt": 0, "nodeName": "node-a", "slotNumbers": [0, 1, 2], "completedAt": 10},
+          {"admittedAt": 0, "nodeName": "node-b", "slotNumbers": [0, 1], "completedAt": 4},
+          {"admittedAt": 0, "nodeName": "node-b", "slotNumbers": [2, 3], "completedAt": 20},
+          {"admittedAt": 10, "nodeName": "node-a", "slotNumbers": [0, 1, 2, 3], "completedAt": 15},
+          {"admittedAt": 5, "nodeName": "node-b", "slotNumbers": [0], "completedAt": 8}
+        ],
+        "reservations": [{"nodeName": "node-a", "reservedAt": 1, "releasedAt": 10}],
+        "metrics": {"meanWait": 1.8, "maxWait": 9, "makespan": 20}
+      }
+    ]
+  },
+  {
+    "name": "protection-capacity-tie-break",
+    "workload": [
+      {"name": "X", "arrival": 0, "requestedGPUs": 1, "duration": 5},
+      {"name": "Y", "arrival": 0, "requestedGPUs": 3, "duration": 10},
+      {"name": "H", "arrival": 1, "requestedGPUs": 2, "duration": 1},
+      {"name": "S", "arrival": 2, "requestedGPUs": 1, "duration": 6}
+    ],
+    "runs": [
+      {
+        "policies": {"queue": "node-protection", "placement": "best-fit"},
+        "tasks": [
+          {"admittedAt": 0, "nodeName": "node-b", "slotNumbers": [0], "completedAt": 5},
+          {"admittedAt": 0, "nodeName": "node-a", "slotNumbers": [0, 1, 2], "completedAt": 10},
+          {"admittedAt": 5, "nodeName": "node-b", "slotNumbers": [0, 1], "completedAt": 6},
+          {"admittedAt": 2, "nodeName": "node-a", "slotNumbers": [3], "completedAt": 8}
+        ],
+        "reservations": [{"nodeName": "node-b", "reservedAt": 1, "releasedAt": 5}],
+        "metrics": {"meanWait": 1, "maxWait": 4, "makespan": 10}
       }
     ]
   }

@@ -71,7 +71,7 @@ func (s *Service) schedule(ctx context.Context, tx *store.Tx, at time.Time, subm
 	if err != nil {
 		return err
 	}
-	result := scheduler.Schedule(nodes, queue, s.policies)
+	result := scheduler.Schedule(nodes, queue, s.policies, at, "")
 	if submitted != nil {
 		submitted.QueueReason = result.Reasons[submitted.ID]
 	}

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 )
 
 func TestRunRejectsInvalidArgumentsBeforeStartup(t *testing.T) {
@@ -25,7 +27,7 @@ func TestRunRejectsInvalidArgumentsBeforeStartup(t *testing.T) {
 		{"--mode=", "sim"},
 		{"--queue-policy=unknown", "--queue-policy"},
 		{"--queue-policy=", "--queue-policy"},
-		{"--queue-policy=node-protection", "--queue-policy"},
+		{"--queue-policy=" + string(domain.NodeProtection), "--queue-policy"},
 		{"--placement=unknown", "first-fit"},
 		{"--placement=", "best-fit"},
 	} {

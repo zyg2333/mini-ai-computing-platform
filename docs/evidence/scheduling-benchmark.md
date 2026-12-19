@@ -1,6 +1,6 @@
 # 离线调度基准证据（REQ-018）
 
-队列规则如何影响平均等待和长时间排队的大任务？固定 Best Fit，比较严格先来、可运行优先，后续加入节点保护。放置规则如何影响资源碎片？固定可运行优先，比较 Best Fit 与 First Fit。两组都看平均等待、最大等待和全部完成用时，数值越小越好。
+队列规则如何影响平均等待和长时间排队的大任务？固定 Best Fit，比较严格先来、可运行优先和节点保护。放置规则如何影响资源碎片？固定可运行优先，比较 Best Fit 与 First Fit。两组都看平均等待、最大等待和全部完成用时，数值越小越好。
 
 ## 事件与时间
 
@@ -13,12 +13,12 @@
 在仓库根目录运行以下命令（本次使用 Go 1.27.5，linux/amd64）。
 
 ```sh
-go test -race -count=1 ./internal/bench -run '^TestRun(HandCases|RejectsInvalidWorkload)$' -v
+go test -race -count=1 ./internal/bench -run '^TestRun(HandCases|RejectsInvalidWorkload|RejectsInvalidSetup|ReservesAtNanosecondThresholdAndRechecksNextRound)$' -v
 go test -race -count=1 ./internal/bench -run '^TestHandCasesMatchOnline$' -v
 go test -race -count=1 ./cmd/platform -run '^Test(HelpListsOnlineQueuePolicies|RunRejectsInvalidArgumentsBeforeStartup)$' -v
 ```
 
-[人工算例测试](../../internal/bench/engine_test.go)在默认拓扑 `node-a:4,node-b:2` 上按[手推时间线](../../internal/bench/testdata/hand_cases.json)核对了 6 组负载、10 行策略结果。每项任务的放行时刻、节点、槽位、完成时刻和每组的三项指标均与手推一致。非法申请量、非正时长和到达乱序均被拒绝。
+[人工算例测试](../../internal/bench/engine_test.go)按[手推时间线](../../internal/bench/testdata/hand_cases.json)核对了 9 组负载、15 行策略结果。每项任务的放行时刻、节点、槽位、完成时刻，以及每轮的预留变化和每组的三项指标均与手推一致。除例 11、12 外，拓扑均为 `node-a:4,node-b:2`。非法申请量、非正时长、到达乱序和节点保护搭配 First Fit 均被拒绝。
 
 | 验收例 | 手推结果中的关键差异（时间单位为秒） |
 |---|---|
@@ -28,17 +28,36 @@ go test -race -count=1 ./cmd/platform -run '^Test(HelpListsOnlineQueuePolicies|R
 | 5 · 同时完成 | 可运行优先、Best Fit 下，A 在 t=5 完成后 C 立即占用 node-a 的槽位 0、1。B 随后完成，H 仍要等到 t=15。 |
 | 5 · 完成与到达同刻 | 同一策略下，t=5 先完成 A，B 才能在到达时复用 node-b 的槽位 0、1。 |
 
-[交叉测试](../../internal/bench/online_test.go)让每组负载都跑严格先来、可运行优先与 Best Fit、First Fit 的 4 种组合。每次用全新的临时 SQLite 文件和可控时钟启动模拟服务。驱动程序在每个事件前设置时钟，调用提交或完成，通过任务查询读取放行时刻和放置结果。在线完成时刻只由服务报告的放行时刻加任务时长得出。在线重放结束后才运行离线基准。
+### 节点保护
+
+节点保护（`node-protection`）只在离线基准中与 Best Fit 搭配。每轮开始时，若没有预留，提交序号最小的排队任务已等待至少 T 且仍放不下，就在容量足够的节点中选空闲量最多者。空闲量相同取容量最小者，再平局取节点名字节序最靠前者。阈值按整数纳秒判断，达到阈值本身不触发调度。
+
+同一时刻最多预留一个节点。预留期间，已运行的任务照常完成，后续任务按可运行优先使用其他节点。预留不随空闲量变化而迁移。队头在全部节点中按 Best Fit 放置，放行时立即解除预留，同轮后续任务就能使用原预留节点。到下一轮才判断是否保护新队头。
+
+下表记录引擎返回的预留区间和指标，时间单位为秒。例 11–13 只用于测试。
+
+| 验收例 | T | 预留节点 | 设立 → 解除 | 关键放行结果 | 平均等待 / 最大等待 / 全部完成 |
+|---|---:|---|---|---|---|
+| 1 · M5，d=2 | 0 | node-a | 1 → 6 | T4 在 t=4 使用 node-b 的槽位 0，T2 在 t=6 独占 node-a。 | 1.5 / 5 / 10 |
+| 2 · M5，d=6 | 0 | node-a | 1 → 6 | T2 仍在 t=6 放行，T4 等到 t=8 才能使用 node-b 的槽位 0。 | 2.5 / 5 / 14 |
+| 11 · 8+8+4+2 | 20 | node-a | 21 → 25 | H 在 t=21 恰好等待 20 秒。t=25 时 H 占用 node-b 的槽位 0–7，D 同轮取得 node-a 的槽位 5–7。 | 5.6 / 24 / 40 |
+| 12 · 4+4 | 0 | node-a | 1 → 10 | t=4 时 node-b 空闲更多，预留不变。S 在 t=5 使用 node-b 的槽位 0，H 在 t=10 独占 node-a。 | 1.8 / 9 / 20 |
+| 13 · 空闲量相同 | 0 | node-b | 1 → 5 | 两节点各空闲 1 个槽位，选容量较小的 node-b。S 在 t=2 使用 node-a 的槽位 3，H 在 t=5 独占 node-b。 | 1 / 4 / 10 |
+
+另用相隔 1 ns 的完成事件核对阈值边界。第一项预留在等待恰好达到 T 时设立，队头放行后，下一轮才为新队头设立第二项预留。
+
+### 在线核对
+
+[交叉测试](../../internal/bench/online_test.go)让验收例 1–5 的 6 组负载各跑严格先来、可运行优先与 Best Fit、First Fit 的 4 种组合。每次用全新的临时 SQLite 文件和可控时钟启动模拟服务。驱动程序在每个事件前设置时钟，调用提交或完成，通过任务查询读取放行时刻和放置结果。在线完成时刻只由服务报告的放行时刻加任务时长得出。在线重放结束后才运行离线基准。
 
 24 次对照中，84 项任务的放行时刻精确到纳秒，节点和槽位逐项一致，84 次完成操作均返回 `Changed=true`。[启动参数测试](../../cmd/platform/main_test.go)确认 `--queue-policy=node-protection` 在打开数据库前被拒绝，错误提示和 `--help` 中的队列规则都只列出 `runnable-first` 和 `strict-fifo`。
 
 ## 待完成
 
-当前只验证了默认拓扑的人工负载，尚不能据此判断策略在随机负载上的表现。按[规格](../../.scratch/scheduling-benchmark/spec.md)逐票更新下表，若提前停止，逐项补记原因、风险和下一步。
+当前已验证人工负载，尚不能据此判断策略在随机负载上的表现。按[规格](../../.scratch/scheduling-benchmark/spec.md)逐票更新下表，若提前停止，逐项补记原因、风险和下一步。
 
 | 工单 | 待补证据 |
 |---|---|
-| [03](../../.scratch/scheduling-benchmark/issues/03-node-protection.md) | 节点保护规则、两组 M5 的预留时间线和验收例 11–13，复核在线行为。 |
 | [04](../../.scratch/scheduling-benchmark/issues/04-random-workloads-and-cross-check.md) | 随机负载生成与黄金测试，两种拓扑下种子 1 的前 30 项任务交叉核对。 |
 | [05](../../.scratch/scheduling-benchmark/issues/05-report-and-make-target.md) | 提供 `make bench-sched` 和报告复现方式，验证汇总、一致性判定及输出确定性。 |
 | [06](../../.scratch/scheduling-benchmark/issues/06-results-and-evidence.md) | 保存原始报告和计时记录，补齐复现环境、精选结果、五个种子的判定、大任务等待、策略取舍和适用边界。 |

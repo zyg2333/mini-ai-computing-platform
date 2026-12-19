@@ -26,6 +26,12 @@ type TaskResult struct {
 	CompletedAt time.Duration
 }
 
+type Reservation struct {
+	NodeName   string
+	ReservedAt time.Duration
+	ReleasedAt time.Duration
+}
+
 // Metrics are in workload units (one second each).
 type Metrics struct {
 	MeanWait float64
@@ -34,8 +40,9 @@ type Metrics struct {
 }
 
 type Result struct {
-	Tasks   []TaskResult // In input order.
-	Metrics Metrics
+	Tasks        []TaskResult  // In input order.
+	Reservations []Reservation // In event order.
+	Metrics      Metrics
 }
 
 type completion struct {
@@ -59,6 +66,8 @@ func Run(topology domain.Topology, policies domain.SchedulingPolicies, workload 
 	var queue []domain.Task
 	waiting := make(map[string]int)
 	var completions []completion
+	var reservedNode string
+	var reservations []Reservation
 	var now time.Duration
 	next, finished := 0, 0
 	for next < len(workload) || len(completions) > 0 {
@@ -82,7 +91,16 @@ func Run(topology domain.Topology, policies domain.SchedulingPolicies, workload 
 			})
 		}
 
-		round := scheduler.Schedule(nodes, queue, policies)
+		round := scheduler.Schedule(nodes, queue, policies, epoch.Add(now), reservedNode)
+		if round.ReservedNode != reservedNode {
+			if reservedNode != "" {
+				reservations[len(reservations)-1].ReleasedAt = now
+			}
+			if round.ReservedNode != "" {
+				reservations = append(reservations, Reservation{NodeName: round.ReservedNode, ReservedAt: now})
+			}
+			reservedNode = round.ReservedNode
+		}
 		for _, admission := range round.Admissions {
 			id := admission.Task.ID
 			seq := waiting[id]
@@ -105,11 +123,17 @@ func Run(topology domain.Topology, policies domain.SchedulingPolicies, workload 
 	if finished != len(workload) {
 		return nil, fmt.Errorf("events exhausted after completing %d of %d tasks", finished, len(workload))
 	}
-	return &Result{Tasks: results, Metrics: metrics(workload, results, now)}, nil
+	return &Result{Tasks: results, Reservations: reservations, Metrics: metrics(workload, results, now)}, nil
 }
 
 func validate(topology domain.Topology, policies domain.SchedulingPolicies, workload []Task) error {
-	if policies.Queue != domain.StrictFIFO && policies.Queue != domain.RunnableFirst {
+	switch policies.Queue {
+	case domain.StrictFIFO, domain.RunnableFirst:
+	case domain.NodeProtection:
+		if policies.Placement != domain.BestFit {
+			return errors.New("node protection requires best fit")
+		}
+	default:
 		return fmt.Errorf("unsupported queue policy %q", policies.Queue)
 	}
 	if policies.Placement != domain.BestFit && policies.Placement != domain.FirstFit {
