@@ -1,0 +1,59 @@
+import {
+  type QueryFunction,
+  type SkipToken,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+
+/**
+ * 查询键为 `[scope, ...params]`，失败后等下一轮轮询或手动重新加载。
+ *
+ * `refresh` 用于写操作之后：先取消这一范围内此前发出、尚未返回的请求，再重新
+ * 获取正在显示的那一项，避免复用写操作之前的结果。它不读取创建它时的参数，
+ * 所以写操作期间参数变了，或者查询停用了，刷新的仍是当时显示的内容；
+ * 没有显示的查询不发请求。
+ */
+export function useFreshQuery<T>({
+  scope,
+  params = [],
+  queryFn,
+  enabled = true,
+}: {
+  scope: string;
+  params?: unknown[];
+  queryFn: QueryFunction<T> | SkipToken;
+  enabled?: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const query = useQuery({
+    queryKey: [scope, ...params],
+    queryFn,
+    enabled,
+    networkMode: "always",
+    // TanStack Query 默认在标签页隐藏时暂停轮询。
+    refetchInterval: 5000,
+    retry: false,
+  });
+  async function refresh() {
+    await queryClient.cancelQueries({ queryKey: [scope] });
+    await queryClient.refetchQueries({ queryKey: [scope], type: "active" });
+  }
+  // 无数据时重试会回到 pending。只延续本次查看期间的失败提示，
+  // 避免把缓存中上次访问的错误当作新请求的结果。
+  const isError =
+    query.isError || (query.isPending && query.isFetchedAfterMount);
+  return {
+    query: {
+      data: query.data,
+      dataUpdatedAt: query.dataUpdatedAt,
+      isPending: query.isPending && !isError,
+      isError,
+      isRefetchError: query.isRefetchError,
+      isFetching: query.isFetching,
+      refetch: query.refetch,
+    },
+    refresh,
+  };
+}
+
+export type FreshQuery<T> = ReturnType<typeof useFreshQuery<T>>["query"];

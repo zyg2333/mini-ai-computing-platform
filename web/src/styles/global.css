@@ -1,41 +1,85 @@
+:root {
+  --ink: #171932;
+  --muted: #515772;
+  --line: #e3e5ef;
+  --page: #f8f9fd;
+  --primary: #5046cc;
+  --page-width: 1200px;
+  --detail-width: 28rem;
+  --detail-height: 50vh;
+  --detail-height: 50svh;
+}
+
 body {
   margin: 0;
   font-family: system-ui, sans-serif;
-  color: #171932;
-  background: #f8f9fd;
+  color: var(--ink);
+  background: var(--page);
 }
 
-main {
-  min-height: 100svh;
+/* 为详情抽屉留出位置，表格的操作列和节点占用不被遮住。宽窗口在右侧留白；
+   窄窗口的抽屉从底部打开，在底部留白，页面的每一部分都能滚动到抽屉上方。 */
+.page {
+  transition:
+    padding-right 0.3s,
+    padding-bottom 0.3s;
+}
+
+@media (min-width: 48rem) {
+  .page.detail-open {
+    padding-right: var(--detail-width);
+  }
+}
+
+@media not all and (min-width: 48rem) {
+  .page.detail-open {
+    padding-bottom: var(--detail-height);
+  }
+}
+
+.top-bar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: color-mix(in srgb, white 88%, transparent);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--line);
+}
+
+.top-bar-inner {
   box-sizing: border-box;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  text-align: center;
-  padding: 1rem;
-  background:
-    radial-gradient(ellipse at center, transparent 12%, #f8f9fd 75%),
-    radial-gradient(#dcdff1 1px, transparent 1px) center / 20px 20px;
+  max-width: var(--page-width);
+  margin: 0 auto;
+  padding: 0.625rem 1.5rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
 }
 
-h1 {
-  margin: 1.25rem 0 1.75rem;
-  font-size: clamp(1.75rem, 4vw, 2.5rem);
-  letter-spacing: -0.045em;
-  text-wrap: balance;
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
 .system-status {
   --accent: #5046cc;
   margin: 0;
-  padding: 0.75rem 1.25rem;
-  color: #515772;
+  padding: 0.25rem 0.875rem;
+  font-size: 0.875rem;
+  color: var(--muted);
   line-height: 1.6;
   overflow-wrap: anywhere;
   background: white;
-  border: 1px solid #e3e5ef;
-  border-radius: 0.875rem;
-  box-shadow: 0 3px 12px #2627630a;
+  border: 1px solid var(--line);
+  /* 单行时呈胶囊形，错误提示换行后仍是圆角矩形。 */
+  border-radius: 1rem;
 }
 
 .system-status[data-state="success"] {
@@ -61,4 +105,450 @@ h1 {
   border-radius: 50%;
   background: currentColor;
   box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.system-settings {
+  display: flex;
+  margin: 0 0 0 auto;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: var(--muted);
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  overflow: hidden;
+}
+
+.system-settings li {
+  padding: 0.25rem 0.875rem;
+  white-space: nowrap;
+}
+
+.system-settings li + li {
+  border-left: 1px solid var(--line);
+}
+
+.console {
+  grid-template-columns: minmax(0, 1fr);
+  box-sizing: border-box;
+  max-width: var(--page-width);
+  margin: 0 auto;
+  padding: 1.5rem;
+  display: grid;
+  gap: 1rem;
+}
+
+.console h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.overview dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  overflow: hidden;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+/* 用阴影画格线，外缘的线被容器裁掉。 */
+.overview dl > div {
+  padding: 1rem 1.25rem;
+  box-shadow:
+    1px 0 0 var(--line),
+    0 1px 0 var(--line);
+}
+
+.overview dt {
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.overview dd {
+  margin: 0.25rem 0 0;
+  font-size: 1.5rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.query-time {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.stale-data {
+  opacity: 0.65;
+}
+
+/* 与 .console 相同，长节点名不能撑宽这一列。 */
+.node-occupancy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.occupancy-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+/* 槽位等宽，节点卡片的宽度随容量变化；放不下时卡片和槽位依次换行。 */
+.nodes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.node {
+  --slot-width: 10rem;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  padding: 1rem;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.console .node h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  /* 节点名最长 63 个字符且可能没有连字符，窄窗口下要能断开。 */
+  overflow-wrap: anywhere;
+}
+
+.node h3 strong {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.slots {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+/* 固定宽度：卡片宽度只取决于容量，不随槽位内容变化。 */
+.slot {
+  flex: none;
+  width: var(--slot-width);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  height: 2.75rem;
+  padding: 0 0.625rem;
+  display: flex;
+  align-items: center;
+  font-size: 0.8125rem;
+  border: 1px dashed #c9ccdb;
+  border-radius: 6px;
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  transition: outline-color 0.3s;
+}
+
+.slot-taken {
+  color: hsl(var(--task-hue) 45% 28%);
+  background: hsl(var(--task-hue) 80% 96%);
+  border: 1px solid hsl(var(--task-hue) 55% 85%);
+  border-left: 3px solid hsl(var(--task-hue) 55% 55%);
+}
+
+.slot-taken > button {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: 0 0.625rem;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.slot-taken > button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.slot-taken {
+  padding: 0;
+  transition:
+    outline-color 0.3s,
+    background-color 0.15s;
+}
+
+.slot-taken:hover {
+  background: hsl(var(--task-hue) 80% 92%);
+}
+
+/* 与变化描边区分：关联的槽位只加深底色和边框。 */
+.slot-taken.slot-linked {
+  background: hsl(var(--task-hue) 70% 85%);
+  border-color: hsl(var(--task-hue) 50% 62%);
+  border-left-color: hsl(var(--task-hue) 55% 42%);
+}
+
+.slot-task {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* 单行显示，但与任务表一样保留名称中的连续空格。 */
+  white-space: pre;
+}
+
+.slot-id {
+  flex: none;
+  white-space: pre;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.75;
+}
+
+/* 用正文色描边，与任意任务底色都能区分。 */
+.slot.slot-changed {
+  outline: 2px solid var(--ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page,
+  .slot {
+    transition: none;
+  }
+}
+
+.submit-task {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(11rem, 1fr) 7rem;
+  gap: 1rem;
+  align-items: start;
+}
+
+.submit-task .ant-form-item {
+  margin: 0;
+  min-width: 0;
+}
+
+.submit-task + .ant-alert {
+  margin-top: 1rem;
+}
+
+.submit-task + .ant-alert,
+.console .task-name,
+.task-detail .task-name {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.task-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-row {
+  cursor: pointer;
+}
+
+.task-open {
+  all: unset;
+  cursor: pointer;
+}
+
+.task-open:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.task-row:hover .task-open {
+  color: var(--primary);
+}
+
+.console .ant-table-tbody > tr.task-row-open > td {
+  background: color-mix(in srgb, var(--primary) 6%, white);
+}
+
+.console .ant-table-tbody > tr.task-row-open > td:first-child {
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+.task-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.task-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.625rem;
+  margin-top: 1.25rem;
+  font-size: 0.9375rem;
+}
+
+.task-state .ant-tag {
+  margin: 0;
+}
+
+.task-facts {
+  margin-top: 0.375rem;
+  font-size: 0.875rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-facts span + span::before {
+  content: "·";
+  margin: 0 0.5rem;
+}
+
+.timeline {
+  margin: 1.5rem 0 0;
+  padding: 1.5rem 0 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.timeline li {
+  --dot: var(--muted);
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 1rem;
+  padding: 0 0 1.5rem 1.5rem;
+}
+
+.timeline li:last-child {
+  padding-bottom: 0;
+}
+
+.timeline li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.4rem;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  background: var(--dot);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 15%, transparent);
+}
+
+/* 连线接在两个圆点之间，最后一条事件没有。 */
+.timeline li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: calc(0.3125rem - 1px);
+  top: 1.4rem;
+  bottom: 0.2rem;
+  width: 2px;
+  background: var(--line);
+}
+
+.timeline li[data-kind="SUBMITTED"] {
+  --dot: var(--primary);
+}
+
+.timeline li[data-kind="ADMITTED"] {
+  --dot: #047857;
+}
+
+.timeline li[data-kind="CANCELED"] {
+  --dot: #9a9eb5;
+}
+
+.timeline strong {
+  font-weight: 600;
+}
+
+.timeline time {
+  font-size: 0.8125rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.timeline p {
+  grid-column: 1 / -1;
+  margin: 0.125rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .submit-task {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .submit-action .ant-form-item-label {
+    display: none;
+  }
+
+  .top-bar {
+    position: static;
+  }
+
+  .node {
+    --slot-width: 8rem;
+  }
+
+  .top-bar-inner,
+  .console {
+    padding-inline: 1rem;
+  }
+
+  /* 平台名称宽于窗口时按单词换行，避免整页横向滚动。 */
+  .brand {
+    white-space: normal;
+  }
+
+  /* 窄窗口下拆成可换行的独立标签，避免被裁掉。 */
+  .system-settings {
+    flex-wrap: wrap;
+    gap: 0.375rem;
+    margin-left: 0;
+    background: none;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .system-settings li,
+  .system-settings li + li {
+    background: white;
+    border: 1px solid var(--line);
+    border-radius: 1rem;
+  }
+
+  /* 前三项来自节点占用，后两项来自任务列表，分两行排列。 */
+  .overview dl {
+    grid-template-columns: repeat(6, 1fr);
+  }
+
+  .overview dl > div {
+    grid-column: span 2;
+    padding: 0.75rem;
+  }
+
+  .overview dl > div:nth-child(n + 4) {
+    grid-column: span 3;
+  }
 }

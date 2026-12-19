@@ -1,0 +1,55 @@
+import type { components } from "../../api/schema";
+
+export type Task = components["schemas"]["Task"];
+type Placement = components["schemas"]["Placement"];
+
+export const statusLabels: Record<Task["status"], string> = {
+  QUEUED: "排队",
+  RUNNING: "运行",
+  COMPLETED: "已完成",
+  CANCELED: "已取消",
+};
+
+export const statusColors = {
+  RUNNING: "success",
+  QUEUED: "processing",
+  COMPLETED: "default",
+  CANCELED: "default",
+} as const;
+
+export function taskLabel(task: Task) {
+  return `${task.name} · ${task.id.slice(0, 8)}`;
+}
+
+export function slotsText({ nodeName, slots }: Placement) {
+  const range =
+    slots.length > 1 && slots.at(-1) === slots[0] + slots.length - 1;
+  const numbers = range ? `${slots[0]}–${slots.at(-1)}` : slots.join("、");
+  return `${nodeName} 槽位 ${numbers}`;
+}
+
+export function taskLocation({ placement, queueReason }: Task) {
+  if (placement) return slotsText(placement);
+  if (!queueReason) return "—";
+  const { kind, totalFree, maxNodeFree } = queueReason;
+  switch (kind) {
+    case "INSUFFICIENT_TOTAL":
+      return `总量不足，全局空闲 ${totalFree} 个`;
+    case "FRAGMENTED":
+      return `资源碎片，全局空闲 ${totalFree} 个，单节点最多空闲 ${maxNodeFree} 个`;
+    case "BLOCKED_BY_HEAD":
+      return "被队头阻塞";
+  }
+}
+
+export function waitDuration(seconds: number) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const prefix = hours ? `${hours}时` : "";
+  const middle = hours || minutes ? `${minutes}分` : "";
+  return `${prefix}${middle}${seconds % 60}秒`;
+}
+
+export function localTime(iso: string) {
+  return new Date(iso).toLocaleString();
+}

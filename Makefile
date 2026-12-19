@@ -1,4 +1,4 @@
-.PHONY: help deps dev-api dev-web build run gen fmt lint test check smoke db-reset clean
+.PHONY: help deps dev-api dev-web build run gen fmt lint test check smoke e2e db-reset clean
 
 GO_FMT_DIRS := ./cmd ./internal
 PLATFORM_BIN := .local/bin/platform
@@ -43,16 +43,21 @@ lint: ## 检查前后端代码、格式和类型
 	go tool staticcheck ./...
 	npm --prefix web run lint
 
-test: ## 运行 Go 竞态测试和前端测试
+test: ## 运行 Go 竞态测试、前端测试和 E2E 启动脚本的中断测试
 	go test -race ./...
 	npm --prefix web test
+	./scripts/test-e2e-interrupt.sh
 
-check: lint test ## 运行全部检查和测试，核对生成的前端类型
+check: lint test ## 运行静态检查、Go 和前端测试，核对生成的前端类型
 	$(MAKE) gen
 	git diff --exit-code -- web/src/api/schema.d.ts
 
 smoke: build ## 在临时端口验证页面、API 和优雅退出
 	./scripts/smoke.sh $(PLATFORM_BIN) $(WEB_DIST)
+
+e2e: ## 用 Chromium 验证任务提交、排队和重新放行
+	@test -x $(PLATFORM_BIN) && test -f $(WEB_DIST)/index.html || $(MAKE) build
+	./scripts/e2e.sh $(PLATFORM_BIN) $(WEB_DIST)
 
 db-reset: ## 删除本地默认数据库和 WAL 相关文件（先停止平台）
 	rm -f .local/data/platform.db .local/data/platform.db-wal .local/data/platform.db-shm

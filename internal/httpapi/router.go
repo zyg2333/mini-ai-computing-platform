@@ -9,6 +9,9 @@ import (
 	"net/http"
 	"path"
 	"strings"
+
+	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
 )
 
 type Store interface {
@@ -16,36 +19,67 @@ type Store interface {
 	SchemaVersion(context.Context) (int, error)
 }
 
-// NewHandler serves the API and health check. A nil web disables static hosting.
-func NewHandler(store Store, version string, logger *slog.Logger, web fs.FS) http.Handler {
+// Options carries the build and startup settings the HTTP layer serves or reports.
+type Options struct {
+	Version  string
+	Mode     domain.ExecutionMode
+	Policies domain.SchedulingPolicies
+	Logger   *slog.Logger
+	// Web holds the built pages. Nil disables static hosting.
+	Web fs.FS
+}
+
+// NewHandler serves the API, health check and optional static pages.
+// Task routes call tasks, which must be started before the handler serves them.
+func NewHandler(store Store, tasks *service.Service, opts Options) http.Handler {
+	h := &handler{store: store, tasks: tasks, opts: opts}
 	nonAPI := http.NewServeMux()
-	nonAPI.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		if err := store.Ping(r.Context()); err != nil {
-			recordError(r, err)
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"status":"ok"}`)
-	})
-	if web != nil {
-		nonAPI.Handle("GET /", staticFiles(web))
+	nonAPI.HandleFunc("GET /healthz", h.getHealth)
+	if opts.Web != nil {
+		nonAPI.Handle("GET /", staticFiles(opts.Web))
 	}
 	api := http.NewServeMux()
-	api.HandleFunc("GET /api/system", func(w http.ResponseWriter, r *http.Request) {
-		schemaVersion, err := store.SchemaVersion(r.Context())
-		if err != nil {
-			recordError(r, err)
-			writeError(w, http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(struct {
-			Version       string `json:"version"`
-			SchemaVersion int    `json:"schemaVersion"`
-		}{version, schemaVersion})
-	})
-	return assembleHandler(api, nonAPI, logger)
+	api.HandleFunc("GET /api/system", h.getSystem)
+	api.HandleFunc("POST /api/tasks", h.submitTask)
+	api.HandleFunc("GET /api/tasks", h.listTasks)
+	api.HandleFunc("GET /api/tasks/{id}", h.getTask)
+	api.HandleFunc("POST /api/tasks/{id}/complete", changeTask(tasks.Complete))
+	api.HandleFunc("POST /api/tasks/{id}/cancel", changeTask(tasks.Cancel))
+	api.HandleFunc("GET /api/cluster", h.getCluster)
+	return assembleHandler(api, nonAPI, opts.Logger)
+}
+
+type handler struct {
+	store Store
+	tasks *service.Service
+	opts  Options
+}
+
+func (h *handler) getHealth(w http.ResponseWriter, r *http.Request) {
+	if err := h.store.Ping(r.Context()); err != nil {
+		recordError(r, err)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	io.WriteString(w, `{"status":"ok"}`)
+}
+
+func (h *handler) getSystem(w http.ResponseWriter, r *http.Request) {
+	schemaVersion, err := h.store.SchemaVersion(r.Context())
+	if err != nil {
+		recordError(r, err)
+		writeError(w, http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(struct {
+		Version       string                 `json:"version"`
+		SchemaVersion int                    `json:"schemaVersion"`
+		Mode          domain.ExecutionMode   `json:"mode"`
+		QueuePolicy   domain.QueuePolicy     `json:"queuePolicy"`
+		Placement     domain.PlacementPolicy `json:"placement"`
+	}{h.opts.Version, schemaVersion, h.opts.Mode, h.opts.Policies.Queue, h.opts.Policies.Placement})
 }
 
 func assembleHandler(api *http.ServeMux, nonAPI http.Handler, logger *slog.Logger) http.Handler {
@@ -87,10 +121,17 @@ func writeError(w http.ResponseWriter, status int) {
 	default:
 		status, code = http.StatusInternalServerError, "INTERNAL"
 	}
+	writeJSON(w, status, apiError{Code: code, Message: http.StatusText(status)})
+}
+
+type apiError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Details any    `json:"details,omitempty"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-	}{code, http.StatusText(status)})
+	json.NewEncoder(w).Encode(body)
 }

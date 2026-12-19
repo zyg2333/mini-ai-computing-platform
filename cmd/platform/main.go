@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -15,7 +14,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/zyg2333/mini-ai-computing-platform/internal/config"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
@@ -34,36 +35,19 @@ func newLogger(level slog.Level) *slog.Logger {
 }
 
 func run(ctx context.Context, args []string) (err error) {
-	flags := flag.NewFlagSet("platform", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	addr := flags.String("addr", ":8080", "HTTP listen address")
-	dbPath := flags.String("db", ".local/data/platform.db", "SQLite database path")
-	webDir := flags.String("web-dir", "", "static web directory containing index.html (empty for API only)")
-	logLevel := flags.String("log-level", "info", "minimum runtime log level (debug, info, warn, error)")
-	if err := flags.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			flags.SetOutput(os.Stderr)
-			flags.Usage()
-			return nil
-		}
+	cfg, err := config.Parse(args)
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	if err != nil {
 		return err
-	}
-	if flags.NArg() != 0 {
-		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
-	}
-	if *addr == "" || *dbPath == "" {
-		return errors.New("--addr and --db must not be empty")
-	}
-	var level slog.Level
-	if err := level.UnmarshalText([]byte(*logLevel)); err != nil {
-		return fmt.Errorf("invalid --log-level: %w", err)
 	}
 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	db, err := store.Open(ctx, *dbPath, store.Migrations())
+	db, err := store.Open(ctx, cfg.DBPath, store.Migrations())
 	if err != nil {
-		return fmt.Errorf("open database %q: %w", *dbPath, err)
+		return fmt.Errorf("open database %q: %w", cfg.DBPath, err)
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 	schemaVersion, err := db.SchemaVersion(ctx)
@@ -72,40 +56,72 @@ func run(ctx context.Context, args []string) (err error) {
 	}
 
 	var web fs.FS
-	if *webDir != "" {
-		root, err := os.OpenRoot(*webDir)
+	if cfg.WebDir != "" {
+		root, err := os.OpenRoot(cfg.WebDir)
 		if err != nil {
-			return fmt.Errorf("open --web-dir %q: %w", *webDir, err)
+			return fmt.Errorf("open --web-dir %q: %w", cfg.WebDir, err)
 		}
 		defer root.Close()
 		web = root.FS()
 		index, err := fs.Stat(web, "index.html")
 		if err != nil {
-			return fmt.Errorf("check --web-dir %q: %w", *webDir, err)
+			return fmt.Errorf("check --web-dir %q: %w", cfg.WebDir, err)
 		}
 		if !index.Mode().IsRegular() {
-			return fmt.Errorf("index.html in --web-dir %q is not a regular file", *webDir)
+			return fmt.Errorf("index.html in --web-dir %q is not a regular file", cfg.WebDir)
 		}
 	}
 
-	listener, err := net.Listen("tcp", *addr)
+	tasks := service.New(db, service.WithPolicies(cfg.Policies))
+	resumed, err := tasks.Resume(ctx, cfg.Mode, cfg.Topology)
 	if err != nil {
-		return fmt.Errorf("listen on %q: %w", *addr, err)
+		return taskStartupError(cfg.DBPath, err)
 	}
-	logger := newLogger(level)
+
+	startupLog := newLogger(slog.LevelInfo).With("db", cfg.DBPath,
+		"queue-policy", cfg.Policies.Queue, "placement", cfg.Policies.Placement)
+	listener, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		if resumed {
+			startupLog.InfoContext(ctx, "startup scheduling committed before listen failure", "addr", cfg.Addr)
+		}
+		return fmt.Errorf("listen on %q: %w", cfg.Addr, err)
+	}
+	if !resumed {
+		// Only commit the first topology once the port is ours. Start rechecks
+		// the database in case another process initialized it while we bound it.
+		if err := tasks.Start(ctx, cfg.Mode, cfg.Topology); err != nil {
+			listener.Close()
+			return taskStartupError(cfg.DBPath, err)
+		}
+	}
+	logger := newLogger(cfg.LogLevel)
 	server := &http.Server{
-		Handler:           httpapi.NewHandler(db, version, logger, web),
+		Handler: httpapi.NewHandler(db, tasks, httpapi.Options{
+			Version:  version,
+			Mode:     cfg.Mode,
+			Policies: cfg.Policies,
+			Logger:   logger,
+			Web:      web,
+		}),
 		ReadHeaderTimeout: 5 * time.Second,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
-	newLogger(slog.LevelInfo).InfoContext(ctx, "platform started",
-		"version", version, "addr", listener.Addr().String(), "db", *dbPath,
-		"schemaVersion", schemaVersion, "web-dir", *webDir)
+	startupLog.InfoContext(ctx, "platform started",
+		"version", version, "addr", listener.Addr().String(),
+		"schemaVersion", schemaVersion, "web-dir", cfg.WebDir)
 	if err := serve(ctx, server, listener); err != nil {
 		return err
 	}
 	logger.DebugContext(ctx, "HTTP server stopped")
 	return nil
+}
+
+func taskStartupError(path string, err error) error {
+	if errors.Is(err, service.ErrModeMismatch) {
+		err = fmt.Errorf("%w，请改用另一个 --db", err)
+	}
+	return fmt.Errorf("使用数据库 %q 启动任务服务失败，%w", path, err)
 }
 
 func serve(ctx context.Context, server *http.Server, listener net.Listener) error {

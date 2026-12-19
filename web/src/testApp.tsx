@@ -1,0 +1,229 @@
+import { QueryClient } from "@tanstack/react-query";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, vi } from "vitest";
+import { createApiClient } from "./api/client";
+import type { components } from "./api/schema";
+import App from "./App";
+import "./styles/global.css";
+
+type SystemInfo = components["schemas"]["SystemInfo"];
+
+/** 从固定的本地时间开始，短步推进以等待请求结果渲染。 */
+export function startPollingClock() {
+  vi.useFakeTimers({ now: new Date(2026, 0, 1, 9, 5, 3) });
+  return (ms = 50) => act(() => vi.advanceTimersByTimeAsync(ms));
+}
+
+/** 模拟请求等待 respond() 后才返回。 */
+export function deferResponse<T = void>() {
+  let respond!: (value: T) => void;
+  const pending = new Promise<T>((resolve) => {
+    respond = resolve;
+  });
+  return { pending, respond };
+}
+
+export function overviewValue(label: string) {
+  const overview = within(screen.getByRole("region", { name: "概览" }));
+  return overview.getByText(label).nextElementSibling!;
+}
+
+/** 区块的透明度作用于整个子树，子元素的计算样式不会继承它。 */
+export function isDimmed(element: Element) {
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    if (Number(getComputedStyle(node).opacity || "1") < 1) return true;
+  }
+  return false;
+}
+
+/**
+ * 包含给定文字的任务行，例如“A · ID 前 8 位”或某个状态。
+ * 不按行的可访问名称查找：那要计算整行的文字，在 jsdom 中很慢。
+ */
+export function taskRow(text: string) {
+  return within(screen.getByText(text).closest("tr")!);
+}
+
+/** 节点占用中名为 `name` 的节点卡片。 */
+export function nodeCard(name: string) {
+  const panel = within(screen.getByRole("region", { name: "节点占用" }));
+  return panel.getByRole("article", {
+    name: (heading) => heading.startsWith(`${name} · `),
+  });
+}
+
+export function systemInfo(overrides: Partial<SystemInfo> = {}): SystemInfo {
+  return {
+    version: "dev",
+    schemaVersion: 0,
+    mode: "sim",
+    queuePolicy: "runnable-first",
+    placement: "best-fit",
+    ...overrides,
+  };
+}
+
+// jsdom 没有布局引擎，Ant Design 的表格和表单会订阅尺寸与媒体查询。
+beforeEach(() => {
+  // 表格测量滚动条时会读取 jsdom 不支持的伪元素样式。
+  const getStyle = window.getComputedStyle.bind(window);
+  vi.stubGlobal(
+    "getComputedStyle",
+    (element: Element, pseudo?: string | null) =>
+      getStyle(element, pseudo === "::-webkit-scrollbar" ? null : pseudo),
+  );
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal("matchMedia", () =>
+    Object.assign(new EventTarget(), { matches: false }),
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+type Fetch = (request: Request) => Promise<Response>;
+
+// 模拟真实 fetch 持有进行中的 Request。Request 只通过弱引用跟随调用方
+// 的 signal，不持有它会导致垃圾回收后收不到超时中止事件。
+export function unresponsiveFetch(): Fetch {
+  const inFlight: Request[] = [];
+  return (request) => {
+    inFlight.push(request);
+    return new Promise((_, reject) => {
+      request.signal.addEventListener("abort", () =>
+        reject(request.signal.reason),
+      );
+    });
+  };
+}
+
+export const emptyList: components["schemas"]["TaskList"] = {
+  items: [],
+  total: 0,
+  page: 1,
+  pageSize: 20,
+  statusCounts: { QUEUED: 0, RUNNING: 0, COMPLETED: 0, CANCELED: 0 },
+};
+
+/** 只含给定任务的第 1 页，计数按这些任务统计。 */
+export function taskPage(
+  ...items: components["schemas"]["Task"][]
+): components["schemas"]["TaskList"] {
+  const statusCounts = { ...emptyList.statusCounts };
+  for (const task of items) statusCounts[task.status]++;
+  return { ...emptyList, items, total: items.length, statusCounts };
+}
+
+/** 按请求筛选、分页，任务顺序由用例给定，计数覆盖所有状态。 */
+export function queryTaskPage(
+  params: URLSearchParams,
+  tasks: components["schemas"]["Task"][],
+): components["schemas"]["TaskList"] {
+  const statuses = params.getAll("status");
+  const matches = statuses.length
+    ? tasks.filter((task) => statuses.includes(task.status))
+    : tasks;
+  const page = Number(params.get("page") ?? 1);
+  const pageSize = Number(params.get("pageSize") ?? emptyList.pageSize);
+  const start = (page - 1) * pageSize;
+  return {
+    ...taskPage(...tasks),
+    page,
+    pageSize,
+    total: matches.length,
+    items: matches.slice(start, start + pageSize),
+  };
+}
+
+type Cluster = components["schemas"]["Cluster"];
+
+/** 按 `名称:容量` 生成全部空闲的节点占用。 */
+export function freeCluster(...nodes: [string, number][]): Cluster {
+  const capacity = nodes.reduce((sum, [, n]) => sum + n, 0);
+  return {
+    totalCapacity: capacity,
+    totalFree: capacity,
+    maxNodeFree: Math.max(...nodes.map(([, n]) => n)),
+    nodes: nodes.map(([name, n]) => ({
+      name,
+      capacity: n,
+      free: n,
+      slots: Array.from({ length: n }, (_, index) => ({
+        index,
+        taskId: null,
+        taskName: null,
+      })),
+    })),
+  };
+}
+
+/** 把 `nodeName` 上的 `slots` 交给 `task`，并重新计算空闲量。 */
+export function occupy(
+  cluster: Cluster,
+  nodeName: string,
+  slots: number[],
+  task: { id: string; name: string },
+): Cluster {
+  const nodes = cluster.nodes.map((node) => {
+    if (node.name !== nodeName) return node;
+    const taken = node.slots.map((slot) =>
+      slots.includes(slot.index)
+        ? { ...slot, taskId: task.id, taskName: task.name }
+        : slot,
+    );
+    const free = taken.filter((slot) => !slot.taskId).length;
+    return { ...node, slots: taken, free };
+  });
+  const totalFree = nodes.reduce((sum, node) => sum + node.free, 0);
+  const maxNodeFree = Math.max(...nodes.map((node) => node.free));
+  return { ...cluster, nodes, totalFree, maxNodeFree };
+}
+
+export function renderApp({
+  system,
+  tasks,
+  cluster,
+}: {
+  system?: Fetch;
+  tasks?: Fetch;
+  cluster?: Fetch;
+}) {
+  // 按发出顺序记录任务和节点占用的请求，格式为“方法 路径”。
+  // 系统信息独立轮询，不计入。
+  const requests: string[] = [];
+  const api = createApiClient(async (request) => {
+    const path = new URL(request.url).pathname;
+    if (path !== "/api/system") requests.push(`${request.method} ${path}`);
+    if (tasks && path.startsWith("/api/tasks/")) return tasks(request);
+    switch (path) {
+      case "/api/system":
+        return system ? system(request) : Response.json(systemInfo());
+      case "/api/tasks":
+        if (tasks) return tasks(request);
+        if (request.method === "GET") return Response.json(emptyList);
+        break;
+      case "/api/cluster":
+        if (cluster) return cluster(request);
+        return Response.json(freeCluster(["node-a", 4], ["node-b", 2]));
+    }
+    return Response.json(
+      { code: "NOT_FOUND", message: "Not Found" },
+      { status: 404 },
+    );
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(<App api={api} queryClient={queryClient} />);
+  return { requests };
+}

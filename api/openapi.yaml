@@ -28,32 +28,562 @@ paths:
   /api/system:
     get:
       operationId: getSystem
-      summary: 获取平台版本和数据库 schema 版本
+      summary: 获取平台版本、数据库 schema 版本、执行模式和调度策略
       responses:
         "200":
-          description: 当前运行的平台和数据库版本
+          description: 当前运行的平台和数据库版本，以及启动时选定的执行模式和调度策略
           content:
             application/json:
               schema:
-                type: object
-                required: [version, schemaVersion]
-                additionalProperties: false
-                properties:
-                  version:
-                    type: string
-                  schemaVersion:
-                    type: integer
+                $ref: "#/components/schemas/SystemInfo"
         "500":
-          description: 服务器内部错误（INTERNAL）
+          $ref: "#/components/responses/500"
+  /api/tasks:
+    get:
+      operationId: listTasks
+      summary: 按状态筛选任务，排序后分页返回，并统计全部任务的状态
+      description: |
+        默认按提交序号倒序。排序值相同时按提交序号升序。
+        页码超出最后一页时 items 为空，total 仍为符合筛选条件的任务数。
+        只有 status 可重复，未定义的参数或非法参数值返回 INVALID_ARGUMENT。
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: sort
+          in: query
+          description: 按提交序号、申请 GPU 数或响应中的等待时长（秒）排序
+          schema:
+            type: string
+            enum: [submitted, requestedGpus, waitSeconds]
+            default: submitted
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+        - name: status
+          in: query
+          description: 选择一种或多种状态，省略时返回全部状态的任务
+          style: form
+          explode: true
+          schema:
+            type: array
+            minItems: 1
+            items:
+              $ref: "#/components/schemas/TaskStatus"
+      responses:
+        "200":
+          description: 任务列表
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Error"
+                $ref: "#/components/schemas/TaskList"
+        "400":
+          description: 列表查询参数不合法，details.field 为出错的参数名
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvalidArgument"
+        "500":
+          $ref: "#/components/responses/500"
+    post:
+      operationId: submitTask
+      summary: 提交任务，返回放行位置或排队原因
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubmitTask"
+      responses:
+        "400":
+          description: 提交请求不合法或申请量超过单节点上限
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/InvalidArgument"
+                  - $ref: "#/components/schemas/GpuRequestExceedsLimit"
+        "201":
+          description: 已接受任务
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "500":
+          $ref: "#/components/responses/500"
+  /api/tasks/{id}:
+    get:
+      operationId: getTask
+      summary: 获取任务详情和按发生顺序排列的事件
+      parameters:
+        - $ref: "#/components/parameters/TaskId"
+      responses:
+        "200":
+          description: 任务视图和事件，在同一时刻读出
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskDetail"
+        "404":
+          $ref: "#/components/responses/TaskNotFound"
+        "500":
+          $ref: "#/components/responses/500"
+  /api/tasks/{id}/complete:
+    post:
+      operationId: completeTask
+      summary: 完成运行中的任务
+      description: 无需请求体，提供时忽略。
+      parameters:
+        - $ref: "#/components/parameters/TaskId"
+      responses:
+        "200":
+          $ref: "#/components/responses/TaskChange"
+        "404":
+          $ref: "#/components/responses/TaskNotFound"
+        "409":
+          $ref: "#/components/responses/StateConflict"
+        "500":
+          $ref: "#/components/responses/500"
+  /api/tasks/{id}/cancel:
+    post:
+      operationId: cancelTask
+      summary: 取消排队中或运行中的任务
+      description: 无需请求体，提供时忽略。
+      parameters:
+        - $ref: "#/components/parameters/TaskId"
+      responses:
+        "200":
+          $ref: "#/components/responses/TaskChange"
+        "404":
+          $ref: "#/components/responses/TaskNotFound"
+        "409":
+          $ref: "#/components/responses/StateConflict"
+        "500":
+          $ref: "#/components/responses/500"
+  /api/cluster:
+    get:
+      operationId: getCluster
+      summary: 获取各节点的槽位归属和资源汇总
+      responses:
+        "200":
+          description: 节点占用与汇总，全部在同一时刻读出
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Cluster"
+        "500":
+          $ref: "#/components/responses/500"
 components:
+  parameters:
+    TaskId:
+      name: id
+      in: path
+      required: true
+      description: 任务 ID，非规范形式的 UUID v4 与不存在的任务同样处理
+      schema:
+        type: string
   schemas:
+    TaskChange:
+      type: object
+      required: [changed, task]
+      additionalProperties: false
+      properties:
+        changed:
+          type: boolean
+          description: 本次操作是否改变了任务状态。已处于目标终态时为 false
+        task:
+          $ref: "#/components/schemas/Task"
+    Cluster:
+      type: object
+      required: [totalCapacity, totalFree, maxNodeFree, nodes]
+      additionalProperties: false
+      properties:
+        totalCapacity:
+          type: integer
+          minimum: 1
+        totalFree:
+          type: integer
+          minimum: 0
+        maxNodeFree:
+          type: integer
+          minimum: 0
+          description: 空闲槽位最多的单个节点的空闲量
+        nodes:
+          type: array
+          minItems: 1
+          description: 按节点名字节序排列
+          items:
+            $ref: "#/components/schemas/Node"
+    Node:
+      type: object
+      required: [name, capacity, free, slots]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        capacity:
+          type: integer
+          minimum: 1
+        free:
+          type: integer
+          minimum: 0
+        slots:
+          type: array
+          minItems: 1
+          description: 按槽位编号升序排列
+          items:
+            $ref: "#/components/schemas/Slot"
+    Slot:
+      type: object
+      required: [index, taskId, taskName]
+      additionalProperties: false
+      properties:
+        index:
+          type: integer
+          minimum: 0
+        taskId:
+          type: string
+          format: uuid
+          nullable: true
+          description: 占用该槽位的任务，空闲时为 null
+        taskName:
+          type: string
+          nullable: true
+          description: 占用该槽位的任务名称，空闲时为 null
+    TaskList:
+      type: object
+      required: [items, total, page, pageSize, statusCounts]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Task"
+        total:
+          type: integer
+          minimum: 0
+          description: 符合筛选条件的任务数
+        page:
+          type: integer
+          format: int64
+          minimum: 1
+        pageSize:
+          type: integer
+          minimum: 1
+          maximum: 100
+        statusCounts:
+          type: object
+          description: 全部任务的状态计数，不受筛选和分页影响
+          additionalProperties: false
+          required: [QUEUED, RUNNING, COMPLETED, CANCELED]
+          properties:
+            QUEUED:
+              type: integer
+              minimum: 0
+            RUNNING:
+              type: integer
+              minimum: 0
+            COMPLETED:
+              type: integer
+              minimum: 0
+            CANCELED:
+              type: integer
+              minimum: 0
+    SubmitTask:
+      type: object
+      required: [name, requestedGpus]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        requestedGpus:
+          type: integer
+          format: int64
+    TaskId:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
+    TaskStatus:
+      type: string
+      enum: [QUEUED, RUNNING, COMPLETED, CANCELED]
+    TaskOperation:
+      type: string
+      enum: [complete, cancel]
+    Task:
+      type: object
+      required: [id, name, requestedGpus, status, submittedAt, admittedAt, endedAt, placement, queueReason, waitSeconds]
+      additionalProperties: false
+      properties:
+        id:
+          $ref: "#/components/schemas/TaskId"
+        name:
+          type: string
+        requestedGpus:
+          type: integer
+          minimum: 1
+        status:
+          $ref: "#/components/schemas/TaskStatus"
+        submittedAt:
+          type: string
+          format: date-time
+        admittedAt:
+          type: string
+          format: date-time
+          nullable: true
+        endedAt:
+          type: string
+          format: date-time
+          nullable: true
+        placement:
+          $ref: "#/components/schemas/NullablePlacement"
+        queueReason:
+          type: object
+          nullable: true
+          required: [kind, totalFree, maxNodeFree]
+          additionalProperties: false
+          properties:
+            kind:
+              type: string
+              enum: [INSUFFICIENT_TOTAL, FRAGMENTED, BLOCKED_BY_HEAD]
+            totalFree:
+              type: integer
+              minimum: 0
+              nullable: true
+            maxNodeFree:
+              type: integer
+              minimum: 0
+              nullable: true
+        waitSeconds:
+          type: integer
+          minimum: 0
+    Placement:
+      type: object
+      required: [nodeName, slots]
+      additionalProperties: false
+      properties:
+        nodeName:
+          type: string
+        slots:
+          type: array
+          minItems: 1
+          description: 按槽位编号升序排列
+          items:
+            type: integer
+            minimum: 0
+    NullablePlacement:
+      description: 与 Placement 相同，不适用时为 null。任务视图中只有 RUNNING 任务有值
+      type: object
+      nullable: true
+      required: [nodeName, slots]
+      additionalProperties: false
+      properties:
+        nodeName:
+          $ref: "#/components/schemas/Placement/properties/nodeName"
+        slots:
+          $ref: "#/components/schemas/Placement/properties/slots"
+    TaskDetail:
+      description: 任务视图的全部字段，外加事件
+      type: object
+      required: [id, name, requestedGpus, status, submittedAt, admittedAt, endedAt, placement, queueReason, waitSeconds, events]
+      additionalProperties: false
+      properties:
+        id:
+          $ref: "#/components/schemas/Task/properties/id"
+        name:
+          $ref: "#/components/schemas/Task/properties/name"
+        requestedGpus:
+          $ref: "#/components/schemas/Task/properties/requestedGpus"
+        status:
+          $ref: "#/components/schemas/Task/properties/status"
+        submittedAt:
+          $ref: "#/components/schemas/Task/properties/submittedAt"
+        admittedAt:
+          $ref: "#/components/schemas/Task/properties/admittedAt"
+        endedAt:
+          $ref: "#/components/schemas/Task/properties/endedAt"
+        placement:
+          $ref: "#/components/schemas/Task/properties/placement"
+        queueReason:
+          $ref: "#/components/schemas/Task/properties/queueReason"
+        waitSeconds:
+          $ref: "#/components/schemas/Task/properties/waitSeconds"
+        events:
+          type: array
+          minItems: 1
+          description: 按发生顺序排列，第一条总是 SUBMITTED
+          items:
+            $ref: "#/components/schemas/TaskEvent"
+    TaskEvent:
+      oneOf:
+        - $ref: "#/components/schemas/SubmittedEvent"
+        - $ref: "#/components/schemas/AdmittedEvent"
+        - $ref: "#/components/schemas/EndedEvent"
+    SubmittedEvent:
+      type: object
+      required: [kind, occurredAt, details]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [SUBMITTED]
+        occurredAt:
+          type: string
+          format: date-time
+        details:
+          type: object
+          required: [name, requestedGpus]
+          additionalProperties: false
+          properties:
+            name:
+              type: string
+            requestedGpus:
+              type: integer
+              minimum: 1
+    AdmittedEvent:
+      type: object
+      required: [kind, occurredAt, details]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [ADMITTED]
+        occurredAt:
+          type: string
+          format: date-time
+        details:
+          $ref: "#/components/schemas/Placement"
+    EndedEvent:
+      type: object
+      required: [kind, occurredAt, details]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [COMPLETED, CANCELED]
+        occurredAt:
+          type: string
+          format: date-time
+        details:
+          type: object
+          description: released 为归还的槽位，从排队中取消时为 null
+          required: [released]
+          additionalProperties: false
+          properties:
+            released:
+              $ref: "#/components/schemas/NullablePlacement"
+    SystemInfo:
+      type: object
+      required: [version, schemaVersion, mode, queuePolicy, placement]
+      additionalProperties: false
+      properties:
+        version:
+          type: string
+        schemaVersion:
+          type: integer
+        mode:
+          $ref: "#/components/schemas/ExecutionMode"
+        queuePolicy:
+          $ref: "#/components/schemas/QueuePolicy"
+        placement:
+          $ref: "#/components/schemas/PlacementPolicy"
+    ExecutionMode:
+      type: string
+      enum: [sim, k8s]
+      description: 执行模式，取值与启动参数 `--mode` 相同
+    QueuePolicy:
+      type: string
+      enum: [runnable-first, strict-fifo]
+      description: 队列规则，取值与启动参数 `--queue-policy` 相同
+    PlacementPolicy:
+      type: string
+      enum: [best-fit, first-fit]
+      description: 放置规则，取值与启动参数 `--placement` 相同
+    InvalidArgument:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          required: [code, details]
+          properties:
+            code:
+              type: string
+              enum: [INVALID_ARGUMENT]
+            details:
+              type: object
+              required: [field, reason]
+              additionalProperties: false
+              properties:
+                field:
+                  type: string
+                  nullable: true
+                  description: API 字段名或查询参数名，请求体整体有误时为 null
+                reason:
+                  type: string
+                  minLength: 1
+    GpuRequestExceedsLimit:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          required: [code, details]
+          properties:
+            code:
+              type: string
+              enum: [GPU_REQUEST_EXCEEDS_LIMIT]
+            details:
+              type: object
+              required: [limit]
+              additionalProperties: false
+              properties:
+                limit:
+                  type: integer
+                  minimum: 1
+    TaskNotFound:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          required: [code]
+          properties:
+            code:
+              type: string
+              enum: [TASK_NOT_FOUND]
+          not:
+            required: [details]
+    StateConflict:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          required: [code, details]
+          properties:
+            code:
+              type: string
+              enum: [STATE_CONFLICT]
+            details:
+              type: object
+              required: [taskId, status, operation]
+              additionalProperties: false
+              properties:
+                taskId:
+                  $ref: "#/components/schemas/TaskId"
+                status:
+                  $ref: "#/components/schemas/TaskStatus"
+                operation:
+                  $ref: "#/components/schemas/TaskOperation"
     ErrorCode:
       type: string
-      enum: [NOT_FOUND, METHOD_NOT_ALLOWED, INTERNAL]
+      enum: [NOT_FOUND, METHOD_NOT_ALLOWED, INTERNAL, INVALID_ARGUMENT, GPU_REQUEST_EXCEEDS_LIMIT, TASK_NOT_FOUND, STATE_CONFLICT]
     Error:
       type: object
       required: [code, message]
@@ -70,12 +600,50 @@ components:
           additionalProperties: true
           description: 可选的结构化补充信息
   responses:
+    StateConflict:
+      description: 任务当前状态不允许执行请求的操作
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/StateConflict"
+    TaskNotFound:
+      description: 任务不存在或 ID 非规范形式
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/TaskNotFound"
+    TaskChange:
+      description: 操作后的任务和状态是否发生变化
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/TaskChange"
+    "500":
+      description: 服务器内部错误（INTERNAL）
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - type: object
+                required: [code]
+                properties:
+                  code:
+                    type: string
+                    enum: [INTERNAL]
     "404":
       description: 未知的 API 路径（NOT_FOUND）
       content:
         application/json:
           schema:
-            $ref: "#/components/schemas/Error"
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - type: object
+                required: [code]
+                properties:
+                  code:
+                    type: string
+                    enum: [NOT_FOUND]
     "405":
       description: API 路径不支持该请求方法（METHOD_NOT_ALLOWED）
       headers:

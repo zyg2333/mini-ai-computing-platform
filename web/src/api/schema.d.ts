@@ -28,8 +28,105 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 获取平台版本和数据库 schema 版本 */
+        /** 获取平台版本、数据库 schema 版本、执行模式和调度策略 */
         get: operations["getSystem"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 按状态筛选任务，排序后分页返回，并统计全部任务的状态
+         * @description 默认按提交序号倒序。排序值相同时按提交序号升序。
+         *     页码超出最后一页时 items 为空，total 仍为符合筛选条件的任务数。
+         *     只有 status 可重复，未定义的参数或非法参数值返回 INVALID_ARGUMENT。
+         */
+        get: operations["listTasks"];
+        put?: never;
+        /** 提交任务，返回放行位置或排队原因 */
+        post: operations["submitTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取任务详情和按发生顺序排列的事件 */
+        get: operations["getTask"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 完成运行中的任务
+         * @description 无需请求体，提供时忽略。
+         */
+        post: operations["completeTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 取消排队中或运行中的任务
+         * @description 无需请求体，提供时忽略。
+         */
+        post: operations["cancelTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/cluster": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取各节点的槽位归属和资源汇总 */
+        get: operations["getCluster"];
         put?: never;
         post?: never;
         delete?: never;
@@ -42,8 +139,188 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        TaskChange: {
+            /** @description 本次操作是否改变了任务状态。已处于目标终态时为 false */
+            changed: boolean;
+            task: components["schemas"]["Task"];
+        };
+        Cluster: {
+            totalCapacity: number;
+            totalFree: number;
+            /** @description 空闲槽位最多的单个节点的空闲量 */
+            maxNodeFree: number;
+            /** @description 按节点名字节序排列 */
+            nodes: components["schemas"]["Node"][];
+        };
+        Node: {
+            name: string;
+            capacity: number;
+            free: number;
+            /** @description 按槽位编号升序排列 */
+            slots: components["schemas"]["Slot"][];
+        };
+        Slot: {
+            index: number;
+            /**
+             * Format: uuid
+             * @description 占用该槽位的任务，空闲时为 null
+             */
+            taskId: string | null;
+            /** @description 占用该槽位的任务名称，空闲时为 null */
+            taskName: string | null;
+        };
+        TaskList: {
+            items: components["schemas"]["Task"][];
+            /** @description 符合筛选条件的任务数 */
+            total: number;
+            /** Format: int64 */
+            page: number;
+            pageSize: number;
+            /** @description 全部任务的状态计数，不受筛选和分页影响 */
+            statusCounts: {
+                QUEUED: number;
+                RUNNING: number;
+                COMPLETED: number;
+                CANCELED: number;
+            };
+        };
+        SubmitTask: {
+            name: string;
+            /** Format: int64 */
+            requestedGpus: number;
+        };
+        /** Format: uuid */
+        TaskId: string;
         /** @enum {string} */
-        ErrorCode: "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "INTERNAL";
+        TaskStatus: "QUEUED" | "RUNNING" | "COMPLETED" | "CANCELED";
+        /** @enum {string} */
+        TaskOperation: "complete" | "cancel";
+        Task: {
+            id: components["schemas"]["TaskId"];
+            name: string;
+            requestedGpus: number;
+            status: components["schemas"]["TaskStatus"];
+            /** Format: date-time */
+            submittedAt: string;
+            /** Format: date-time */
+            admittedAt: string | null;
+            /** Format: date-time */
+            endedAt: string | null;
+            placement: components["schemas"]["NullablePlacement"];
+            queueReason: {
+                /** @enum {string} */
+                kind: "INSUFFICIENT_TOTAL" | "FRAGMENTED" | "BLOCKED_BY_HEAD";
+                totalFree: number | null;
+                maxNodeFree: number | null;
+            } | null;
+            waitSeconds: number;
+        };
+        Placement: {
+            nodeName: string;
+            /** @description 按槽位编号升序排列 */
+            slots: number[];
+        };
+        /** @description 与 Placement 相同，不适用时为 null。任务视图中只有 RUNNING 任务有值 */
+        NullablePlacement: {
+            nodeName: components["schemas"]["Placement"]["nodeName"];
+            slots: components["schemas"]["Placement"]["slots"];
+        } | null;
+        /** @description 任务视图的全部字段，外加事件 */
+        TaskDetail: {
+            id: components["schemas"]["Task"]["id"];
+            name: components["schemas"]["Task"]["name"];
+            requestedGpus: components["schemas"]["Task"]["requestedGpus"];
+            status: components["schemas"]["Task"]["status"];
+            submittedAt: components["schemas"]["Task"]["submittedAt"];
+            admittedAt: components["schemas"]["Task"]["admittedAt"];
+            endedAt: components["schemas"]["Task"]["endedAt"];
+            placement: components["schemas"]["Task"]["placement"];
+            queueReason: components["schemas"]["Task"]["queueReason"];
+            waitSeconds: components["schemas"]["Task"]["waitSeconds"];
+            /** @description 按发生顺序排列，第一条总是 SUBMITTED */
+            events: components["schemas"]["TaskEvent"][];
+        };
+        TaskEvent: components["schemas"]["SubmittedEvent"] | components["schemas"]["AdmittedEvent"] | components["schemas"]["EndedEvent"];
+        SubmittedEvent: {
+            /** @enum {string} */
+            kind: "SUBMITTED";
+            /** Format: date-time */
+            occurredAt: string;
+            details: {
+                name: string;
+                requestedGpus: number;
+            };
+        };
+        AdmittedEvent: {
+            /** @enum {string} */
+            kind: "ADMITTED";
+            /** Format: date-time */
+            occurredAt: string;
+            details: components["schemas"]["Placement"];
+        };
+        EndedEvent: {
+            /** @enum {string} */
+            kind: "COMPLETED" | "CANCELED";
+            /** Format: date-time */
+            occurredAt: string;
+            /** @description released 为归还的槽位，从排队中取消时为 null */
+            details: {
+                released: components["schemas"]["NullablePlacement"];
+            };
+        };
+        SystemInfo: {
+            version: string;
+            schemaVersion: number;
+            mode: components["schemas"]["ExecutionMode"];
+            queuePolicy: components["schemas"]["QueuePolicy"];
+            placement: components["schemas"]["PlacementPolicy"];
+        };
+        /**
+         * @description 执行模式，取值与启动参数 `--mode` 相同
+         * @enum {string}
+         */
+        ExecutionMode: "sim" | "k8s";
+        /**
+         * @description 队列规则，取值与启动参数 `--queue-policy` 相同
+         * @enum {string}
+         */
+        QueuePolicy: "runnable-first" | "strict-fifo";
+        /**
+         * @description 放置规则，取值与启动参数 `--placement` 相同
+         * @enum {string}
+         */
+        PlacementPolicy: "best-fit" | "first-fit";
+        InvalidArgument: components["schemas"]["Error"] & {
+            /** @enum {string} */
+            code: "INVALID_ARGUMENT";
+            details: {
+                /** @description API 字段名或查询参数名，请求体整体有误时为 null */
+                field: string | null;
+                reason: string;
+            };
+        };
+        GpuRequestExceedsLimit: components["schemas"]["Error"] & {
+            /** @enum {string} */
+            code: "GPU_REQUEST_EXCEEDS_LIMIT";
+            details: {
+                limit: number;
+            };
+        };
+        TaskNotFound: components["schemas"]["Error"] & {
+            /** @enum {string} */
+            code: "TASK_NOT_FOUND";
+        };
+        StateConflict: components["schemas"]["Error"] & {
+            /** @enum {string} */
+            code: "STATE_CONFLICT";
+            details: {
+                taskId: components["schemas"]["TaskId"];
+                status: components["schemas"]["TaskStatus"];
+                operation: components["schemas"]["TaskOperation"];
+            };
+        };
+        /** @enum {string} */
+        ErrorCode: "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "INTERNAL" | "INVALID_ARGUMENT" | "GPU_REQUEST_EXCEEDS_LIMIT" | "TASK_NOT_FOUND" | "STATE_CONFLICT";
         Error: {
             code: components["schemas"]["ErrorCode"];
             /** @description 供人阅读的提示，调用方按 code 判断错误类型 */
@@ -61,7 +338,10 @@ export interface components {
                 [name: string]: unknown;
             };
             content: {
-                "application/json": components["schemas"]["Error"];
+                "application/json": components["schemas"]["Error"] & {
+                    /** @enum {string} */
+                    code: "NOT_FOUND";
+                };
             };
         };
         /** @description API 路径不支持该请求方法（METHOD_NOT_ALLOWED） */
@@ -75,8 +355,50 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
+        /** @description 服务器内部错误（INTERNAL） */
+        500: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"] & {
+                    /** @enum {string} */
+                    code: "INTERNAL";
+                };
+            };
+        };
+        /** @description 任务当前状态不允许执行请求的操作 */
+        StateConflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["StateConflict"];
+            };
+        };
+        /** @description 任务不存在或 ID 非规范形式 */
+        TaskNotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["TaskNotFound"];
+            };
+        };
+        /** @description 操作后的任务和状态是否发生变化 */
+        TaskChange: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["TaskChange"];
+            };
+        };
     };
-    parameters: never;
+    parameters: {
+        /** @description 任务 ID，非规范形式的 UUID v4 与不存在的任务同样处理 */
+        TaskId: string;
+    };
     requestBodies: never;
     headers: never;
     pathItems: never;
@@ -122,27 +444,170 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 当前运行的平台和数据库版本 */
+            /** @description 当前运行的平台和数据库版本，以及启动时选定的执行模式和调度策略 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        version: string;
-                        schemaVersion: number;
-                    };
+                    "application/json": components["schemas"]["SystemInfo"];
                 };
             };
-            /** @description 服务器内部错误（INTERNAL） */
-            500: {
+            500: components["responses"]["500"];
+        };
+    };
+    listTasks: {
+        parameters: {
+            query?: {
+                page?: number;
+                pageSize?: number;
+                /** @description 按提交序号、申请 GPU 数或响应中的等待时长（秒）排序 */
+                sort?: "submitted" | "requestedGpus" | "waitSeconds";
+                order?: "asc" | "desc";
+                /** @description 选择一种或多种状态，省略时返回全部状态的任务 */
+                status?: components["schemas"]["TaskStatus"][];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 任务列表 */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Error"];
+                    "application/json": components["schemas"]["TaskList"];
                 };
             };
+            /** @description 列表查询参数不合法，details.field 为出错的参数名 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvalidArgument"];
+                };
+            };
+            500: components["responses"]["500"];
+        };
+    };
+    submitTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmitTask"];
+            };
+        };
+        responses: {
+            /** @description 已接受任务 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            /** @description 提交请求不合法或申请量超过单节点上限 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InvalidArgument"] | components["schemas"]["GpuRequestExceedsLimit"];
+                };
+            };
+            500: components["responses"]["500"];
+        };
+    };
+    getTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 任务 ID，非规范形式的 UUID v4 与不存在的任务同样处理 */
+                id: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 任务视图和事件，在同一时刻读出 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskDetail"];
+                };
+            };
+            404: components["responses"]["TaskNotFound"];
+            500: components["responses"]["500"];
+        };
+    };
+    completeTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 任务 ID，非规范形式的 UUID v4 与不存在的任务同样处理 */
+                id: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["TaskChange"];
+            404: components["responses"]["TaskNotFound"];
+            409: components["responses"]["StateConflict"];
+            500: components["responses"]["500"];
+        };
+    };
+    cancelTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 任务 ID，非规范形式的 UUID v4 与不存在的任务同样处理 */
+                id: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["TaskChange"];
+            404: components["responses"]["TaskNotFound"];
+            409: components["responses"]["StateConflict"];
+            500: components["responses"]["500"];
+        };
+    };
+    getCluster: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 节点占用与汇总，全部在同一时刻读出 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Cluster"];
+                };
+            };
+            500: components["responses"]["500"];
         };
     };
 }
