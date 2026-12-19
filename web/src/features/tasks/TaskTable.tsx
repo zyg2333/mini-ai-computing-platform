@@ -61,18 +61,17 @@ const columns: TableColumnsType<Task> = [
 type TaskList = components["schemas"]["TaskList"];
 type TaskAction = { task: Task; operation: TaskOperation };
 
-export function TaskTable({
-  query,
-  api,
-  refresh,
-}: {
-  query: UseQueryResult<TaskList>;
-  api: ApiClient;
-  refresh: () => void;
-}) {
+function useTaskActions(api: ApiClient, refresh: () => void) {
   const [notice, holder] = notification.useNotification();
+  // 按任务同步拦截连击，按钮在下一次渲染时读取快照。
   const inFlight = useRef(new Set<string>());
   const [pending, setPending] = useState<string[]>([]);
+  function markPending(id: string, active: boolean) {
+    if (active) inFlight.current.add(id);
+    else inFlight.current.delete(id);
+    setPending([...inFlight.current]);
+  }
+
   const change = useMutation({
     mutationFn: ({ task, operation }: TaskAction) =>
       api.changeTask({ id: task.id, operation }),
@@ -80,16 +79,14 @@ export function TaskTable({
     networkMode: "always",
     onSettled: (result, error, { task, operation }) => {
       const id = task.id;
-      inFlight.current.delete(id);
-      setPending([...inFlight.current]);
+      markPending(id, false);
       refresh();
-      const feedback = changeFeedback(result, error);
-      if (feedback.type === "warning") {
+      const { canRetry, ...feedback } = changeFeedback(result, error);
+      if (canRetry) {
         notice.open({
           key: id,
           ...feedback,
           description: `${operation === "complete" ? "完成" : "取消"} ${taskLabel(task)}`,
-          duration: 0,
           actions: (
             <Button
               size="small"
@@ -108,11 +105,23 @@ export function TaskTable({
   function run(task: Task, operation: TaskOperation) {
     const id = task.id;
     if (inFlight.current.has(id)) return;
-    inFlight.current.add(id);
-    setPending([...inFlight.current]);
+    markPending(id, true);
     notice.destroy(id);
     change.mutate({ task, operation });
   }
+  return { run, pending, holder };
+}
+
+export function TaskTable({
+  query,
+  api,
+  refresh,
+}: {
+  query: UseQueryResult<TaskList>;
+  api: ApiClient;
+  refresh: () => void;
+}) {
+  const { run, pending, holder } = useTaskActions(api, refresh);
   const actions: TableColumnsType<Task>[number] = {
     title: "操作",
     key: "actions",

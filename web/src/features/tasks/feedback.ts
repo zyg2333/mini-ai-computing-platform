@@ -1,3 +1,4 @@
+import type { NotificationArgsProps } from "antd";
 import { ApiError } from "../../api/client";
 import type { components } from "../../api/schema";
 
@@ -21,7 +22,7 @@ export function rejectedSubmission(error: Error | null) {
 export function changeFeedback(
   result: components["schemas"]["TaskChange"] | undefined,
   error: Error | null,
-) {
+): NotificationArgsProps & { canRetry?: boolean } {
   if (result) {
     const { name, status } = result.task;
     if (!result.changed) {
@@ -29,20 +30,25 @@ export function changeFeedback(
         type: "info",
         role: "status",
         title: `${name} 已是 ${status}，无变化`,
-      } as const;
+      };
     }
     const action = status === "CANCELED" ? "取消" : "完成";
     return {
       type: "success",
       role: "status",
       title: `已${action} ${name}`,
-    } as const;
+    };
   }
   if (
     error instanceof ApiError &&
     (error.code === "STATE_CONFLICT" || error.code === "TASK_NOT_FOUND")
   ) {
-    return { type: "error", title: error.message } as const;
+    return { type: "error", title: error.message };
   }
-  return { type: "warning", title: "操作结果未知" } as const;
+  return {
+    type: "warning",
+    title: "操作结果未知",
+    canRetry: true,
+    duration: 0,
+  };
 }
