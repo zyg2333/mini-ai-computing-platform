@@ -9,8 +9,12 @@ import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
 import {
   emptyList,
+  freeCluster,
+  isDimmed,
+  occupy,
   queryTaskPage,
   renderApp,
+  startPollingClock,
   taskPage,
   taskRow,
   unresponsiveFetch,
@@ -174,6 +178,91 @@ function numberedTasks(task: Task, count: number) {
   }));
 }
 
+test("两次轮询更新等待时长，不打断名称输入、焦点、详情、筛选、排序和分页", async () => {
+  const advance = startPollingClock();
+  const queue = numberedTasks(queued, 21);
+  const target = queue[20];
+  const lists: URLSearchParams[] = [];
+  let waitSeconds = 0;
+  renderApp({
+    cluster: async () =>
+      Response.json(
+        occupy(freeCluster(["node-a", 4]), "node-a", [0, 1, 2, 3], running),
+      ),
+    tasks: async (request) => {
+      const { pathname, searchParams } = new URL(request.url);
+      if (pathname === `/api/tasks/${target.id}`) {
+        return Response.json({
+          ...target,
+          waitSeconds,
+          events: [
+            {
+              kind: "SUBMITTED",
+              occurredAt: target.submittedAt,
+              details: {
+                name: target.name,
+                requestedGpus: target.requestedGpus,
+              },
+            },
+          ],
+        } satisfies components["schemas"]["TaskDetail"]);
+      }
+      lists.push(searchParams);
+      const items = [
+        running,
+        ...queue.map((task) => ({ ...task, waitSeconds })),
+      ];
+      if (searchParams.get("sort") === "submitted") items.reverse();
+      return Response.json(queryTaskPage(searchParams, items));
+    },
+  });
+  await advance();
+  const table = within(screen.getByRole("region", { name: "任务" }));
+  fireEvent.click(table.getByText("排队 21"));
+  await advance();
+  const gpu = () => table.getByRole("columnheader", { name: "GPU" });
+  fireEvent.click(gpu());
+  await advance();
+  fireEvent.click(table.getByLabelText("页 2"));
+  await advance();
+  fireEvent.click(table.getByText("T21 · 00000000"));
+  await advance();
+  const name = screen.getByLabelText<HTMLInputElement>("名称");
+  name.focus();
+  fireEvent.change(name, { target: { value: "train-" } });
+  const drawer = screen.getByRole("dialog", { name: "T21" });
+  expect(within(drawer).getByText("等待 0秒")).toBeTruthy();
+
+  for (const seconds of [5, 10]) {
+    const before = lists.length;
+    waitSeconds = seconds;
+    await advance(5000);
+    expect(
+      lists.slice(before).map((params) => Object.fromEntries(params)),
+    ).toEqual([
+      {
+        page: "2",
+        pageSize: "20",
+        sort: "requestedGpus",
+        order: "desc",
+        status: "QUEUED",
+      },
+    ]);
+    expect(name.value).toBe("train-");
+    expect(document.activeElement).toBe(name);
+    expect(screen.getByRole("dialog", { name: "T21" })).toBe(drawer);
+    expect(within(drawer).getByText(`等待 ${seconds}秒`)).toBeTruthy();
+    expect(
+      table.getByRole("button", { name: "排队 21", pressed: true }),
+    ).toBeTruthy();
+    expect(gpu().getAttribute("aria-sort")).toBe("descending");
+    expect(
+      table.getByRole("button", { name: "页 2", current: "page" }),
+    ).toBeTruthy();
+    expect(taskRow("T21 · 00000000").getByText(`${seconds}秒`)).toBeTruthy();
+  }
+});
+
 test("翻页期间和失败后保留上一页及计数，重新加载请求目标页", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(2026, 0, 1, 9, 5, 3));
@@ -225,6 +314,53 @@ test("翻页期间和失败后保留上一页及计数，重新加载请求目�
   );
   expect(Number(getComputedStyle(count).opacity || "1")).toBe(1);
   expect(pages).toEqual(["1", "2", "2"]);
+});
+
+test("翻页失败后保持上一页的过时提示，直到下一轮查询成功才显示目标页", async () => {
+  const advance = startPollingClock();
+  const tasks = numberedTasks(queued, 21).reverse();
+  const pages: number[] = [];
+  let respond!: () => void;
+  renderApp({
+    tasks: async (request) => {
+      const page = queryTaskPage(new URL(request.url).searchParams, tasks);
+      pages.push(page.page);
+      if (pages.length === 2) throw new TypeError("Failed to fetch");
+      if (pages.length === 3)
+        await new Promise<void>((resolve) => {
+          respond = resolve;
+        });
+      return Response.json(page);
+    },
+  });
+  await advance(1000);
+  const table = within(screen.getByRole("region", { name: "任务" }));
+  const overview = within(screen.getByRole("region", { name: "概览" }));
+  const count = overview.getByText("排队").nextElementSibling!;
+  fireEvent.click(table.getByLabelText("页 2"));
+  await advance();
+  function expectStalePage() {
+    expect(table.getByText("未能更新，以下为 09:05:03 的数据")).toBeTruthy();
+    expect(isDimmed(table.getByText("T21 · 00000000"))).toBe(true);
+    expect(isDimmed(table.getByText("排队 21"))).toBe(true);
+    expect(isDimmed(count)).toBe(true);
+    expect(table.getByLabelText("页 1").getAttribute("aria-current")).toBe(
+      "page",
+    );
+  }
+  expectStalePage();
+  await advance(5000);
+  expect(pages).toEqual([1, 2, 2]);
+  expectStalePage();
+  respond();
+  await advance();
+  expect(table.queryByRole("alert")).toBeNull();
+  expect(table.getByText("更新于 09:05:09")).toBeTruthy();
+  expect(table.getByLabelText("页 2").getAttribute("aria-current")).toBe(
+    "page",
+  );
+  expect(isDimmed(table.getByText("T1 · 00000000"))).toBe(false);
+  expect(isDimmed(count)).toBe(false);
 });
 
 test("切换筛选失败后保留原筛选，重选目标可恢复，排序失败也不改动已显示的条件", async () => {

@@ -1,7 +1,7 @@
-import type { UseQueryResult } from "@tanstack/react-query";
 import { Drawer, Skeleton, Tag, Typography } from "antd";
 import type { components } from "../../api/schema";
-import { QueryNotice } from "../../components/QueryNotice";
+import { QueryNotice, QueryTime } from "../../components/QueryNotice";
+import type { FreshQuery } from "../../lib/useFreshQuery";
 import { useMediaQuery } from "../../lib/useMediaQuery";
 import {
   localTime,
@@ -44,7 +44,7 @@ export function TaskDetailDrawer({
   open,
   onClose,
 }: {
-  query: UseQueryResult<TaskDetail>;
+  query: FreshQuery<TaskDetail>;
   open: boolean;
   onClose: () => void;
 }) {
@@ -60,6 +60,7 @@ export function TaskDetailDrawer({
       size={wide ? "var(--detail-width)" : "var(--detail-height)"}
       rootClassName="task-detail"
       title={task && <span className="task-name">{task.name}</span>}
+      extra={<QueryTime query={query} />}
       aria-label={task ? undefined : "任务详情"}
     >
       <QueryNotice query={query} />

@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, vi } from "vitest";
 import { createApiClient } from "./api/client";
 import type { components } from "./api/schema";
@@ -7,6 +7,20 @@ import App from "./App";
 import "./styles/global.css";
 
 type SystemInfo = components["schemas"]["SystemInfo"];
+
+/** 从固定的本地时间开始，短步推进以等待请求结果渲染。 */
+export function startPollingClock() {
+  vi.useFakeTimers({ now: new Date(2026, 0, 1, 9, 5, 3) });
+  return (ms = 50) => act(() => vi.advanceTimersByTimeAsync(ms));
+}
+
+/** 区块的透明度作用于整个子树，子元素的计算样式不会继承它。 */
+export function isDimmed(element: Element) {
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    if (Number(getComputedStyle(node).opacity || "1") < 1) return true;
+  }
+  return false;
+}
 
 /**
  * 包含给定文字的任务行，例如“A · ID 前 8 位”或某个状态。

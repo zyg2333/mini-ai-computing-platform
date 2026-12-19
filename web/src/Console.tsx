@@ -3,6 +3,7 @@ import { type ReactNode, useId, useState } from "react";
 import { SubmitTaskForm } from "./features/tasks/SubmitTaskForm";
 import { TaskTable } from "./features/tasks/TaskTable";
 import type { ApiClient } from "./api/client";
+import { QueryTime } from "./components/QueryNotice";
 import { NodeOccupancy } from "./features/cluster/NodeOccupancy";
 import { useCluster } from "./features/cluster/useCluster";
 import { statusLabels } from "./features/tasks/display";
@@ -79,7 +80,7 @@ export function Console({ api }: { api: ApiClient }) {
             onOpenTask={openTask}
           />
         </Panel>
-        <Panel title="任务">
+        <Panel title="任务" extra={<QueryTime query={tasks} />}>
           <TaskTable
             query={tasks}
             view={view}
@@ -101,11 +102,21 @@ export function Console({ api }: { api: ApiClient }) {
   );
 }
 
-function Panel({ title, children }: { title: string; children: ReactNode }) {
+function Panel({
+  title,
+  extra,
+  children,
+}: {
+  title: string;
+  extra?: ReactNode;
+  children: ReactNode;
+}) {
   const id = useId();
   return (
     <section aria-labelledby={id}>
-      <Card title={<h2 id={id}>{title}</h2>}>{children}</Card>
+      <Card title={<h2 id={id}>{title}</h2>} extra={extra}>
+        {children}
+      </Card>
     </section>
   );
 }

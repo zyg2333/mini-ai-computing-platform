@@ -3,9 +3,11 @@ import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
 import {
   freeCluster,
+  isDimmed,
   nodeCard,
   occupy,
   renderApp,
+  startPollingClock,
   taskPage,
   taskRow as row,
 } from "./testApp";
@@ -174,6 +176,77 @@ const runningA = detail(a, admitted(a));
 const runningB = detail(b, admitted(b));
 const canceledA = ended(a, "CANCELED");
 
+test("列表、节点占用和详情各自显示本地更新时间，轮询结果相同也更新时间", async () => {
+  const advance = startPollingClock();
+  renderApp({
+    tasks: server(
+      () => [a],
+      () => [runningA],
+    ),
+  });
+  await advance(1000);
+  fireEvent.click(screen.getByText("A · a0123456"));
+  await advance();
+  const list = within(screen.getByRole("region", { name: "任务" }));
+  const cluster = within(screen.getByRole("region", { name: "节点占用" }));
+  const drawer = within(screen.getByRole("dialog", { name: "A" }));
+  expect(list.getByText("更新于 09:05:03")).toBeTruthy();
+  expect(cluster.getByText("更新于 09:05:03")).toBeTruthy();
+  expect(drawer.getByText("更新于 09:05:04")).toBeTruthy();
+
+  await advance(4000);
+  expect(list.getByText("更新于 09:05:08")).toBeTruthy();
+  expect(cluster.getByText("更新于 09:05:08")).toBeTruthy();
+  expect(drawer.getByText("更新于 09:05:04")).toBeTruthy();
+  await advance(1000);
+  expect(drawer.getByText("更新于 09:05:09")).toBeTruthy();
+});
+
+test("每 5 秒轮询列表、节点占用和打开的详情，隐藏标签页暂停，关闭抽屉后只停详情", async () => {
+  const advance = startPollingClock();
+  const { requests } = renderApp({
+    tasks: server(
+      () => [a],
+      () => [runningA],
+    ),
+  });
+  await advance();
+  fireEvent.click(screen.getByText("A · a0123456"));
+  await advance();
+  const drawer = screen.getByRole("dialog", { name: "A" });
+  const open = ["GET /api/tasks", "GET /api/cluster", `GET /api/tasks/${a.id}`];
+  expect(requests).toEqual(open);
+  await advance(4899);
+  expect(requests).toEqual(open);
+  await advance(101);
+  expect(requests.slice(open.length).sort()).toEqual(open.toSorted());
+
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  try {
+    const before = requests.length;
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    await advance(10000);
+    expect(requests).toHaveLength(before);
+
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    await advance();
+    const resumed = requests.length;
+    await advance(5000);
+    expect(requests.slice(resumed).sort()).toEqual(open.toSorted());
+  } finally {
+    visibility.mockRestore();
+  }
+  fireEvent.click(within(drawer).getByRole("button", { name: "关闭" }));
+  const closed = requests.length;
+  await advance(5000);
+  expect(requests.slice(closed).sort()).toEqual([
+    "GET /api/cluster",
+    "GET /api/tasks",
+  ]);
+});
+
 test.each([
   ["完成", null],
   ["取消", "确认取消"],
@@ -221,7 +294,8 @@ test("打开一项任务的详情时，在另一行取消任务，请求发给�
   expect(within(drawer).getByText(b.id)).toBeTruthy();
 });
 
-test("打开排队任务 C 的详情后在表格中完成 A，抽屉仍显示 C，刷新后显示 C 已放行", async () => {
+/** A 归还 node-a 的 4 个槽位，C 随即获得槽位 0。 */
+function completingA() {
   let done = false;
   const runningC: Task = {
     ...c,
@@ -231,7 +305,14 @@ test("打开排队任务 C 的详情后在表格中完成 A，抽屉仍显示 C�
     placement: { nodeName: "node-a", slots: [0] },
     waitSeconds: 3,
   };
-  const { requests } = renderApp({
+  const after = occupy(
+    occupy(freeCluster(["node-a", 4], ["node-b", 2]), "node-b", [0, 1], b),
+    "node-a",
+    [0],
+    runningC,
+  );
+  return {
+    cluster: async () => Response.json(done ? after : occupied),
     tasks: server(
       () => (done ? [runningC, b, completedA] : [c, b, a]),
       () =>
@@ -243,7 +324,11 @@ test("打开排队任务 C 的详情后在表格中完成 A，抽屉仍显示 C�
         return changes({ complete: completedA })(request);
       },
     ),
-  });
+  };
+}
+
+test("打开排队任务 C 的详情后在表格中完成 A，抽屉仍显示 C，刷新后显示 C 已放行", async () => {
+  const { requests } = renderApp(completingA());
   fireEvent.click(await screen.findByText("C · c0123456"));
   const drawer = await screen.findByRole("dialog", { name: "C" });
   await within(drawer).findByText("总量不足，全局空闲 0 个");
@@ -266,6 +351,139 @@ test("打开排队任务 C 的详情后在表格中完成 A，抽屉仍显示 C�
     "GET /api/cluster",
     detailC,
   ]);
+});
+
+test("完成 A 后节点占用刷新失败，只调暗旧占用与容量，重新加载只查询节点占用", async () => {
+  const advance = startPollingClock();
+  const scenario = completingA();
+  let available = true;
+  const { requests } = renderApp({
+    tasks: scenario.tasks,
+    cluster: async () => {
+      if (!available) throw new TypeError("Failed to fetch");
+      return scenario.cluster();
+    },
+  });
+  await advance(1000);
+  available = false;
+  fireEvent.click(row("A · a0123456").getByRole("button", { name: "完成" }));
+  await advance();
+  const cluster = within(screen.getByRole("region", { name: "节点占用" }));
+  const table = within(screen.getByRole("region", { name: "任务" }));
+  const overview = within(screen.getByRole("region", { name: "概览" }));
+  const value = (label: string) =>
+    overview.getByText(label).nextElementSibling!;
+  expect(table.getByText("更新于 09:05:04")).toBeTruthy();
+  expect(row("C · c0123456").getByText("RUNNING")).toBeTruthy();
+  expect(isDimmed(row("C · c0123456").getByText("node-a 槽位 0"))).toBe(false);
+  expect(value("排队").textContent).toBe("0");
+  expect(isDimmed(value("排队"))).toBe(false);
+  expect(cluster.getByText("未能更新，以下为 09:05:03 的数据")).toBeTruthy();
+  expect(slots("node-a")[0].textContent).toBe("A · a0123456");
+  expect(isDimmed(nodeCard("node-a"))).toBe(true);
+  expect(value("全局空闲").textContent).toBe("0");
+  for (const label of ["总容量", "全局空闲", "单节点最多空闲"]) {
+    expect(isDimmed(value(label))).toBe(true);
+  }
+
+  available = true;
+  const before = requests.length;
+  fireEvent.click(cluster.getByRole("button", { name: "重新加载" }));
+  await advance();
+  expect(requests.slice(before)).toEqual(["GET /api/cluster"]);
+  expect(cluster.queryByRole("alert")).toBeNull();
+  expect(slots("node-a")[0].textContent).toBe("C · c0123456");
+  expect(isDimmed(nodeCard("node-a"))).toBe(false);
+  expect(value("全局空闲").textContent).toBe("3");
+  expect(isDimmed(value("全局空闲"))).toBe(false);
+});
+
+test("完成 A 后才返回的旧轮询不能覆盖列表、槽位归属和 C 的详情", async () => {
+  const advance = startPollingClock();
+  const scenario = completingA();
+  let delay = false;
+  const pending: (() => void)[] = [];
+  // 先取得请求发出时的数据，即使请求被取消也送回旧响应。
+  async function hold(response: Promise<Response>) {
+    if (delay) await new Promise<void>((resolve) => pending.push(resolve));
+    return response;
+  }
+  const { requests } = renderApp({
+    tasks: (request) => hold(scenario.tasks(request)),
+    cluster: () => hold(scenario.cluster()),
+  });
+  await advance();
+  fireEvent.click(screen.getByText("C · c0123456"));
+  await advance();
+  const drawer = () => within(screen.getByRole("dialog", { name: "C" }));
+  expect(drawer().getByText("QUEUED")).toBeTruthy();
+  expect(slots("node-a")[0].textContent).toBe("A · a0123456");
+
+  delay = true;
+  const before = requests.length;
+  await advance(5000);
+  expect(requests.slice(before).sort()).toEqual([
+    "GET /api/cluster",
+    "GET /api/tasks",
+    `GET /api/tasks/${c.id}`,
+  ]);
+  expect(pending).toHaveLength(3);
+  delay = false;
+  fireEvent.click(row("A · a0123456").getByRole("button", { name: "完成" }));
+  await advance();
+  function expectReleased() {
+    expect(row("A · a0123456").getByText("COMPLETED")).toBeTruthy();
+    expect(row("C · c0123456").getByText("RUNNING")).toBeTruthy();
+    expect(row("C · c0123456").getByText("node-a 槽位 0")).toBeTruthy();
+    expect(slots("node-a")[0].textContent).toBe("C · c0123456");
+    expect(drawer().getByText("RUNNING")).toBeTruthy();
+    expect(drawer().getAllByText("node-a 槽位 0")).toHaveLength(2);
+  }
+  expectReleased();
+  for (const respond of pending) respond();
+  await advance();
+  expectReleased();
+});
+
+test("详情首次失败可单独重载，轮询遇到 INTERNAL 保留并调暗旧详情，成功后恢复", async () => {
+  const advance = startPollingClock();
+  let available = false;
+  const { requests } = renderApp({
+    tasks: async (request) => {
+      if (new URL(request.url).pathname === "/api/tasks")
+        return Response.json(taskPage(a));
+      if (!available)
+        return Response.json(
+          { code: "INTERNAL", message: "Internal Server Error" },
+          { status: 500 },
+        );
+      return Response.json(runningA);
+    },
+  });
+  await advance(1000);
+  fireEvent.click(screen.getByText("A · a0123456"));
+  await advance();
+  const drawer = within(screen.getByRole("dialog", { name: "任务详情" }));
+  expect(drawer.getByText("加载失败")).toBeTruthy();
+  expect(drawer.queryByText(/更新于/)).toBeNull();
+  const before = requests.length;
+  available = true;
+  fireEvent.click(drawer.getByRole("button", { name: "重新加载" }));
+  await advance();
+  expect(requests.slice(before)).toEqual([`GET /api/tasks/${a.id}`]);
+  expect(drawer.getByText("更新于 09:05:04")).toBeTruthy();
+
+  available = false;
+  await advance(5000);
+  expect(drawer.getByText("未能更新，以下为 09:05:04 的数据")).toBeTruthy();
+  expect(isDimmed(drawer.getByText("RUNNING"))).toBe(true);
+  expect(isDimmed(row("A · a0123456").getByText("RUNNING"))).toBe(false);
+  available = true;
+  await advance(5000);
+  expect(screen.getByRole("dialog", { name: "A" })).toBeTruthy();
+  expect(drawer.queryByRole("alert")).toBeNull();
+  expect(drawer.getByText("更新于 09:05:14")).toBeTruthy();
+  expect(isDimmed(drawer.getByText("RUNNING"))).toBe(false);
 });
 
 // 页面仍显示 A 在运行，但别处已经取消了它。

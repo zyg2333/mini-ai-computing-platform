@@ -1,8 +1,8 @@
-import type { UseQueryResult } from "@tanstack/react-query";
 import { Skeleton } from "antd";
 import { type CSSProperties, useEffect, useId, useState } from "react";
 import type { components } from "../../api/schema";
-import { QueryNotice } from "../../components/QueryNotice";
+import { QueryNotice, QueryTime } from "../../components/QueryNotice";
+import type { FreshQuery } from "../../lib/useFreshQuery";
 
 type Cluster = components["schemas"]["Cluster"];
 type ClusterNode = components["schemas"]["Node"];
@@ -18,11 +18,14 @@ type SlotLinks = {
 export function NodeOccupancy({
   query,
   ...links
-}: { query: UseQueryResult<Cluster> } & SlotLinks) {
+}: { query: FreshQuery<Cluster> } & SlotLinks) {
   const id = useId();
   return (
     <section className="node-occupancy" aria-labelledby={id}>
-      <h2 id={id}>节点占用</h2>
+      <div className="occupancy-heading">
+        <h2 id={id}>节点占用</h2>
+        <QueryTime query={query} />
+      </div>
       <QueryNotice query={query} />
       {query.isPending && <Skeleton active title={false} />}
       {query.data && (

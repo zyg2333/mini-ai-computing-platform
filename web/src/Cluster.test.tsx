@@ -3,12 +3,18 @@ import {
   fireEvent,
   getDefaultNormalizer,
   screen,
-  waitFor,
   within,
 } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
-import { emptyList, freeCluster, nodeCard, occupy, renderApp } from "./testApp";
+import {
+  emptyList,
+  freeCluster,
+  nodeCard,
+  occupy,
+  renderApp,
+  startPollingClock,
+} from "./testApp";
 
 const trainId = "d4e5f6a7-8910-4000-8000-000000000001";
 
@@ -144,28 +150,77 @@ test("换主、占用和归还的槽位都描边 3 秒，首次加载不描边",
   expect(highlighted()).toEqual([]);
 });
 
-test("节点占用首次加载失败时显示加载失败，概览中的容量和空闲为占位，重新加载只查询节点占用", async () => {
-  let available = false;
-  const { requests } = renderApp({
-    cluster: async () => {
-      if (!available) throw new TypeError("Failed to fetch");
-      return Response.json(freeCluster(["node-a", 4], ["node-b", 2]));
-    },
-  });
-  const panel = within(screen.getByRole("region", { name: "节点占用" }));
-  await panel.findByText("加载失败");
-  expect(overviewValue("总容量")).toBe("—");
-  expect(overviewValue("全局空闲")).toBe("—");
-  expect(overviewValue("单节点最多空闲")).toBe("—");
-  await waitFor(() => expect(requests).toHaveLength(2));
-  const beforeReload = requests.length;
-  available = true;
-  fireEvent.click(panel.getByRole("button", { name: "重新加载" }));
-  await panel.findAllByRole("article");
-  expect(panel.queryByText("加载失败")).toBeNull();
-  expect(overviewValue("总容量")).toBe("6");
-  expect(requests.slice(beforeReload)).toEqual(["GET /api/cluster"]);
+test("轮询发现槽位归属变化时，只给变化的槽位描边 3 秒", async () => {
+  const advance = startPollingClock();
+  let cluster = freeCluster(["node-a", 2]);
+  renderApp({ cluster: async () => Response.json(cluster) });
+  await advance();
+  const outlines = () =>
+    within(nodeCard("node-a")).getAllByRole("listitem").map(outlined);
+  expect(outlines()).toEqual([false, false]);
+
+  cluster = occupy(cluster, "node-a", [0], { id: trainId, name: "train" });
+  await advance(5000);
+  expect(slotTexts(nodeCard("node-a"))).toEqual(["train · d4e5f6a7", ""]);
+  expect(outlines()).toEqual([true, false]);
+  await advance(2900);
+  expect(outlines()).toEqual([true, false]);
+  await advance(100);
+  expect(outlines()).toEqual([false, false]);
 });
+
+test.each(["重新加载", "下一次轮询"])(
+  "节点占用首次加载失败时容量和空闲为占位，%s成功后恢复",
+  async (retry) => {
+    const advance = startPollingClock();
+    let respond!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      respond = resolve;
+    });
+    let available = false;
+    const { requests } = renderApp({
+      cluster: async () => {
+        if (!available) throw new TypeError("Failed to fetch");
+        await pending;
+        return Response.json(freeCluster(["node-a", 4], ["node-b", 2]));
+      },
+    });
+    const panel = within(screen.getByRole("region", { name: "节点占用" }));
+    await advance();
+    expect(panel.getByText("加载失败")).toBeTruthy();
+    expect(panel.queryByText(/更新于/)).toBeNull();
+    expect(overviewValue("总容量")).toBe("—");
+    expect(overviewValue("全局空闲")).toBe("—");
+    expect(overviewValue("单节点最多空闲")).toBe("—");
+    expect(requests).toHaveLength(2);
+    const beforeReload = requests.length;
+    available = true;
+    if (retry === "重新加载") {
+      fireEvent.click(panel.getByRole("button", { name: "重新加载" }));
+      await advance();
+      expect(requests.slice(beforeReload)).toEqual(["GET /api/cluster"]);
+    } else {
+      await advance(5000);
+    }
+    expect(panel.getByText("加载失败")).toBeTruthy();
+    expect(
+      panel.getByRole<HTMLButtonElement>("button", { name: "重新加载" })
+        .disabled,
+    ).toBe(true);
+    respond();
+    await advance();
+    expect(
+      panel.getByText(
+        retry === "重新加载" ? "更新于 09:05:03" : "更新于 09:05:08",
+      ),
+    ).toBeTruthy();
+    expect(panel.getAllByRole("article")).toHaveLength(2);
+    expect(panel.queryByText("加载失败")).toBeNull();
+    expect(overviewValue("总容量")).toBe("6");
+    expect(overviewValue("全局空闲")).toBe("6");
+    expect(overviewValue("单节点最多空闲")).toBe("4");
+  },
+);
 
 test("节点卡片直接位于节点占用区块中，不嵌套在另一张卡片里", async () => {
   renderApp({});

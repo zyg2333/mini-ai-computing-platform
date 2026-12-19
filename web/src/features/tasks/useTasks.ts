@@ -35,7 +35,7 @@ export function useTasks(api: ApiClient) {
   // 切换查询键时，旧行、筛选条件、排序和页码一起保留到新请求成功。
   // 即使请求失败，重新加载仍指向目标视图。
   const [shown, setShown] = useState<DisplayedPage>();
-  if (query.isSuccess && !query.isFetching) {
+  if (query.data && !query.isError && !query.isFetching) {
     const { data, dataUpdatedAt } = query;
     const last = Math.ceil(data.total / data.pageSize);
     if (data.items.length === 0 && last > 0 && view.page > last) {
@@ -54,7 +54,7 @@ export function useTasks(api: ApiClient) {
     isError: query.isError,
     isRefetchError: query.isError && !!shown,
     isFetching: query.isFetching,
-    loading: query.isFetching && shown?.view !== view,
+    loading: !query.isError && query.isFetching && shown?.view !== view,
     refetch: query.refetch,
   };
   function setView(changes: Partial<TaskListView>) {
