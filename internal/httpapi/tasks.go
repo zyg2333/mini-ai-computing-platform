@@ -160,6 +160,52 @@ func changeTask(change func(context.Context, string) (service.TaskChange, error)
 	}
 }
 
+type eventView struct {
+	Kind       domain.EventKind `json:"kind"`
+	OccurredAt time.Time        `json:"occurredAt"`
+	Details    any              `json:"details"`
+}
+
+func viewEvent(e domain.TaskEvent) eventView {
+	view := eventView{Kind: e.Kind, OccurredAt: e.OccurredAt}
+	d := e.Details
+	switch e.Kind {
+	case domain.Submitted:
+		view.Details = struct {
+			Name          string `json:"name"`
+			RequestedGPUs int    `json:"requestedGpus"`
+		}{d.Name, d.RequestedGPUs}
+	case domain.Admitted:
+		view.Details = placement{NodeName: d.NodeName, Slots: d.SlotNumbers}
+	default:
+		// A task canceled from the queue held no slots.
+		var released *placement
+		if len(d.SlotNumbers) > 0 {
+			released = &placement{NodeName: d.NodeName, Slots: d.SlotNumbers}
+		}
+		view.Details = struct {
+			Released *placement `json:"released"`
+		}{released}
+	}
+	return view
+}
+
+func (h *handler) getTask(w http.ResponseWriter, r *http.Request) {
+	detail, err := h.tasks.TaskDetail(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeServiceError(w, r, err)
+		return
+	}
+	events := make([]eventView, len(detail.Events))
+	for i, event := range detail.Events {
+		events[i] = viewEvent(event)
+	}
+	writeJSON(w, http.StatusOK, struct {
+		taskView
+		Events []eventView `json:"events"`
+	}{viewTask(detail.Task, detail.ObservedAt), events})
+}
+
 func (h *handler) listTasks(w http.ResponseWriter, r *http.Request) {
 	page, err := h.tasks.TaskPage(r.Context())
 	if err != nil {

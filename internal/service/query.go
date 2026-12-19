@@ -39,6 +39,45 @@ func (s *Service) TaskEvents(ctx context.Context, id string) ([]domain.TaskEvent
 	return events, nil
 }
 
+// TaskDetail is a task and its events read on one snapshot, so the status
+// always matches the last event.
+type TaskDetail struct {
+	Task       domain.Task
+	Events     []domain.TaskEvent
+	ObservedAt time.Time
+}
+
+func (s *Service) TaskDetail(ctx context.Context, id string) (TaskDetail, error) {
+	if !canonicalID(id) {
+		return TaskDetail{}, &TaskNotFoundError{ID: id}
+	}
+	var detail TaskDetail
+	var found bool
+	err := s.db.Read(ctx, func(tx *store.Tx) error {
+		tasks, err := tx.Tasks(ctx, &id)
+		if err != nil || len(tasks) == 0 {
+			return err
+		}
+		found = true
+		detail.ObservedAt = s.now().UTC()
+		// Queue reasons compare each task with the same free capacity, so
+		// one task gets the same reason here as in the full list.
+		if err := s.loadPlacementsAndQueueReasons(ctx, tx, tasks); err != nil {
+			return err
+		}
+		detail.Task = tasks[0]
+		detail.Events, err = tx.TaskEvents(ctx, id)
+		return err
+	})
+	if err != nil {
+		return TaskDetail{}, &InternalError{cause: err}
+	}
+	if !found {
+		return TaskDetail{}, &TaskNotFoundError{ID: id}
+	}
+	return detail, nil
+}
+
 func (s *Service) ListTasks(ctx context.Context) ([]domain.Task, error) {
 	return s.readTasks(ctx, nil)
 }

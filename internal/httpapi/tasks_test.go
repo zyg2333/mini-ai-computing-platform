@@ -114,11 +114,16 @@ func TestDefaultTaskPageCountsAllStatusesAndReturnsNewestTwenty(t *testing.T) {
 type platformState struct {
 	tasks   taskList
 	cluster cluster
+	details []taskDetail
 }
 
 func observe(t *testing.T, h http.Handler) platformState {
 	t.Helper()
-	return platformState{listTasks(t, h), getCluster(t, h)}
+	state := platformState{tasks: listTasks(t, h), cluster: getCluster(t, h)}
+	for _, task := range state.tasks.Items {
+		state.details = append(state.details, getTaskDetail(t, h, task.ID))
+	}
+	return state
 }
 
 func assertUnchanged(t *testing.T, h http.Handler, before platformState) {

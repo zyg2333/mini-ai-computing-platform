@@ -77,6 +77,23 @@ paths:
                 $ref: "#/components/schemas/Task"
         "500":
           $ref: "#/components/responses/500"
+  /api/tasks/{id}:
+    get:
+      operationId: getTask
+      summary: 获取任务详情和按发生顺序排列的事件
+      parameters:
+        - $ref: "#/components/parameters/TaskId"
+      responses:
+        "200":
+          description: 任务视图和事件，在同一时刻读出
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskDetail"
+        "404":
+          $ref: "#/components/responses/TaskNotFound"
+        "500":
+          $ref: "#/components/responses/500"
   /api/tasks/{id}/complete:
     post:
       operationId: completeTask
@@ -280,19 +297,10 @@ components:
           format: date-time
           nullable: true
         placement:
-          type: object
+          allOf:
+            - $ref: "#/components/schemas/Placement"
           nullable: true
-          required: [nodeName, slots]
-          additionalProperties: false
-          properties:
-            nodeName:
-              type: string
-            slots:
-              type: array
-              minItems: 1
-              items:
-                type: integer
-                minimum: 0
+          description: 只有 RUNNING 任务有值
         queueReason:
           type: object
           nullable: true
@@ -313,6 +321,112 @@ components:
         waitSeconds:
           type: integer
           minimum: 0
+    Placement:
+      type: object
+      required: [nodeName, slots]
+      additionalProperties: false
+      properties:
+        nodeName:
+          type: string
+        slots:
+          type: array
+          minItems: 1
+          description: 按槽位编号升序排列
+          items:
+            type: integer
+            minimum: 0
+    TaskDetail:
+      description: 任务视图的全部字段，外加事件
+      type: object
+      required: [id, name, requestedGpus, status, submittedAt, admittedAt, endedAt, placement, queueReason, waitSeconds, events]
+      additionalProperties: false
+      properties:
+        id:
+          $ref: "#/components/schemas/Task/properties/id"
+        name:
+          $ref: "#/components/schemas/Task/properties/name"
+        requestedGpus:
+          $ref: "#/components/schemas/Task/properties/requestedGpus"
+        status:
+          $ref: "#/components/schemas/Task/properties/status"
+        submittedAt:
+          $ref: "#/components/schemas/Task/properties/submittedAt"
+        admittedAt:
+          $ref: "#/components/schemas/Task/properties/admittedAt"
+        endedAt:
+          $ref: "#/components/schemas/Task/properties/endedAt"
+        placement:
+          $ref: "#/components/schemas/Task/properties/placement"
+        queueReason:
+          $ref: "#/components/schemas/Task/properties/queueReason"
+        waitSeconds:
+          $ref: "#/components/schemas/Task/properties/waitSeconds"
+        events:
+          type: array
+          minItems: 1
+          description: 按发生顺序排列，第一条总是 SUBMITTED
+          items:
+            $ref: "#/components/schemas/TaskEvent"
+    TaskEvent:
+      oneOf:
+        - $ref: "#/components/schemas/SubmittedEvent"
+        - $ref: "#/components/schemas/AdmittedEvent"
+        - $ref: "#/components/schemas/EndedEvent"
+    SubmittedEvent:
+      type: object
+      required: [kind, occurredAt, details]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [SUBMITTED]
+        occurredAt:
+          type: string
+          format: date-time
+        details:
+          type: object
+          required: [name, requestedGpus]
+          additionalProperties: false
+          properties:
+            name:
+              type: string
+            requestedGpus:
+              type: integer
+              minimum: 1
+    AdmittedEvent:
+      type: object
+      required: [kind, occurredAt, details]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [ADMITTED]
+        occurredAt:
+          type: string
+          format: date-time
+        details:
+          $ref: "#/components/schemas/Placement"
+    EndedEvent:
+      type: object
+      required: [kind, occurredAt, details]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [COMPLETED, CANCELED]
+        occurredAt:
+          type: string
+          format: date-time
+        details:
+          type: object
+          required: [released]
+          additionalProperties: false
+          properties:
+            released:
+              allOf:
+                - $ref: "#/components/schemas/Placement"
+              nullable: true
+              description: 归还的槽位。从排队中取消时为 null
     SystemInfo:
       type: object
       required: [version, schemaVersion, mode, queuePolicy, placement]

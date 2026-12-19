@@ -80,7 +80,7 @@ func TestRepeatCompleteAndCancelReleaseSlotsOnlyOnce(t *testing.T) {
 
 func TestUnknownAndNonCanonicalTaskIDsLeaveStateUnchanged(t *testing.T) {
 	ids := []string{
-		"abcdef01-2345-4678-9abc-def012345678",
+		"9d58a71a-76d6-49c9-8144-74a9054e33b6",
 		"00000000-0000-4000-8000-000000000002",
 		"00000000-0000-4000-8000-000000000003",
 	}
@@ -91,14 +91,18 @@ func TestUnknownAndNonCanonicalTaskIDsLeaveStateUnchanged(t *testing.T) {
 	}))
 	h := p.handler(httpapi.Options{})
 	a, _, _ := submitABC(t, h)
+	getTaskDetail(t, h, a.ID)
 	before := observe(t, h)
 	for _, id := range []string{
 		"00000000-0000-4000-8000-000000000004",
 		strings.ToUpper(a.ID),
 		strings.ReplaceAll(a.ID, "-", ""),
 	} {
-		for _, op := range []string{"complete", "cancel"} {
+		for _, op := range []string{"complete", "cancel", ""} {
 			req := httptest.NewRequest("POST", "/api/tasks/"+id+"/"+op, nil)
+			if op == "" {
+				req = httptest.NewRequest("GET", "/api/tasks/"+id, nil)
+			}
 			var got struct{ Code string }
 			if status := serveContractJSON(t, h, req, &got); status != 404 || got.Code != "TASK_NOT_FOUND" {
 				t.Errorf("%s returned %d %+v, want 404 TASK_NOT_FOUND", req.URL.Path, status, got)

@@ -56,6 +56,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取任务详情和按发生顺序排列的事件 */
+        get: operations["getTask"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/complete": {
         parameters: {
             query?: never;
@@ -181,10 +198,8 @@ export interface components {
             admittedAt: string | null;
             /** Format: date-time */
             endedAt: string | null;
-            placement: {
-                nodeName: string;
-                slots: number[];
-            } | null;
+            /** @description 只有 RUNNING 任务有值 */
+            placement: components["schemas"]["Placement"] | null;
             queueReason: {
                 /** @enum {string} */
                 kind: "INSUFFICIENT_TOTAL" | "FRAGMENTED" | "BLOCKED_BY_HEAD";
@@ -192,6 +207,54 @@ export interface components {
                 maxNodeFree: number | null;
             } | null;
             waitSeconds: number;
+        };
+        Placement: {
+            nodeName: string;
+            /** @description 按槽位编号升序排列 */
+            slots: number[];
+        };
+        /** @description 任务视图的全部字段，外加事件 */
+        TaskDetail: {
+            id: components["schemas"]["Task"]["id"];
+            name: components["schemas"]["Task"]["name"];
+            requestedGpus: components["schemas"]["Task"]["requestedGpus"];
+            status: components["schemas"]["Task"]["status"];
+            submittedAt: components["schemas"]["Task"]["submittedAt"];
+            admittedAt: components["schemas"]["Task"]["admittedAt"];
+            endedAt: components["schemas"]["Task"]["endedAt"];
+            placement: components["schemas"]["Task"]["placement"];
+            queueReason: components["schemas"]["Task"]["queueReason"];
+            waitSeconds: components["schemas"]["Task"]["waitSeconds"];
+            /** @description 按发生顺序排列，第一条总是 SUBMITTED */
+            events: components["schemas"]["TaskEvent"][];
+        };
+        TaskEvent: components["schemas"]["SubmittedEvent"] | components["schemas"]["AdmittedEvent"] | components["schemas"]["EndedEvent"];
+        SubmittedEvent: {
+            /** @enum {string} */
+            kind: "SUBMITTED";
+            /** Format: date-time */
+            occurredAt: string;
+            details: {
+                name: string;
+                requestedGpus: number;
+            };
+        };
+        AdmittedEvent: {
+            /** @enum {string} */
+            kind: "ADMITTED";
+            /** Format: date-time */
+            occurredAt: string;
+            details: components["schemas"]["Placement"];
+        };
+        EndedEvent: {
+            /** @enum {string} */
+            kind: "COMPLETED" | "CANCELED";
+            /** Format: date-time */
+            occurredAt: string;
+            details: {
+                /** @description 归还的槽位。从排队中取消时为 null */
+                released: components["schemas"]["Placement"] | null;
+            };
         };
         SystemInfo: {
             version: string;
@@ -433,6 +496,31 @@ export interface operations {
                     "application/json": components["schemas"]["InvalidArgument"] | components["schemas"]["GpuRequestExceedsLimit"];
                 };
             };
+            500: components["responses"]["500"];
+        };
+    };
+    getTask: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 任务 ID，非规范形式的 UUID v4 与不存在的任务同样处理 */
+                id: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 任务视图和事件，在同一时刻读出 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskDetail"];
+                };
+            };
+            404: components["responses"]["TaskNotFound"];
             500: components["responses"]["500"];
         };
     };

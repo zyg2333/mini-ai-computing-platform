@@ -71,11 +71,15 @@ func TestHTTPContract(t *testing.T) {
 		body           string
 		closeDB        bool
 		checkUnchanged bool
+		seed           bool
 	}{
 		{method: "GET", path: "/healthz", status: 200},
 		{method: "GET", path: "/api/system", status: 200},
 		{method: "GET", path: "/api/tasks", status: 200},
 		{method: "POST", path: "/api/tasks", status: 201, body: `{"name":"train","requestedGpus":1}`},
+		{method: "GET", path: "/api/tasks/00000000-0000-4000-8000-000000000001", status: 200, seed: true},
+		{method: "GET", path: "/api/tasks/00000000-0000-4000-8000-000000000001", status: 404, code: "TASK_NOT_FOUND"},
+		{method: "GET", path: "/api/tasks/00000000-0000-4000-8000-000000000001", status: 500, code: "INTERNAL", closeDB: true},
 		{method: "POST", path: "/api/tasks/00000000-0000-4000-8000-000000000001/complete", status: 404, code: "TASK_NOT_FOUND"},
 		{method: "POST", path: "/api/tasks/00000000-0000-4000-8000-000000000001/cancel", status: 404, code: "TASK_NOT_FOUND"},
 		{method: "POST", path: "/api/tasks/00000000-0000-4000-8000-000000000001/complete", status: 500, code: "INTERNAL", closeDB: true},
@@ -111,6 +115,9 @@ func TestHTTPContract(t *testing.T) {
 		}
 		t.Run(fmt.Sprintf("%s %s %d", tc.method, tc.path, tc.status), func(t *testing.T) {
 			platform := newTestPlatform(t)
+			if tc.seed {
+				submitTask(t, platform.handler(httpapi.Options{}), "existing", 1)
+			}
 			if tc.closeDB {
 				if err := platform.db.Close(); err != nil {
 					t.Fatal(err)

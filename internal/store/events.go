@@ -24,7 +24,15 @@ func (t *Tx) appendEvent(ctx context.Context, id string, kind domain.EventKind, 
 }
 
 func (s *Store) TaskEvents(ctx context.Context, id string) ([]domain.TaskEvent, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	return taskEvents(ctx, s.db, id)
+}
+
+func (t *Tx) TaskEvents(ctx context.Context, id string) ([]domain.TaskEvent, error) {
+	return taskEvents(ctx, t.tx, id)
+}
+
+func taskEvents(ctx context.Context, q rowsQuerier, id string) ([]domain.TaskEvent, error) {
+	rows, err := q.QueryContext(ctx, `
 		SELECT kind, occurred_at, payload FROM task_events
 		WHERE task_id = ? ORDER BY event_seq`, id)
 	if err != nil {
