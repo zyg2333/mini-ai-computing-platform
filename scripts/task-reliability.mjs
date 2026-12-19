@@ -1,25 +1,38 @@
 #!/usr/bin/env node
 // Run from a checkout with Git, Node and the race-enabled Go toolchain.
 import { execFile, execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
 const root = join(import.meta.dirname, "..");
-const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+// Empty GOFLAGS would fall back to go env -w settings such as -skip.
+/** @type {NodeJS.ProcessEnv} */
+const env = { ...process.env, GOFLAGS: "-failfast=false", GOWORK: "off", GORACE: "" };
+delete env.TASK_RELIABILITY_EXTRA_SEEDS;
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+// Hooks can export GIT_INDEX_FILE and GIT_WORK_TREE pointing back to the caller.
+for (const key of git(root, "rev-parse", "--local-env-vars").split("\n")) delete env[key];
 const revision = git(root, "rev-parse", "--verify", "HEAD");
 const go = promisify(execFile);
-/** @type {NodeJS.ProcessEnv} */
-const env = { ...process.env, GOFLAGS: "", GOWORK: "off", GORACE: "" };
-delete env.TASK_RELIABILITY_EXTRA_SEEDS;
 const interrupt = new AbortController();
 for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) {
     process.on(signal, () => interrupt.abort(new Error(`收到 ${signal}，实验中断`)));
 }
+// A closed output pipe must not terminate Node before worktree cleanup.
+for (const stream of [process.stdout, process.stderr]) {
+    stream.on("error", error => {
+        process.exitCode = 1;
+        interrupt.abort(error);
+    });
+}
 
 const full = ["./internal/...", "./cmd/platform"];
-const concurrent = ["./internal/service", "-run", "^TestConcurrent(CompleteAndCancel|Completions)$"];
+const concurrentCases = ["CompleteAndCancel", "Completions"];
+const concurrentPattern = `TestConcurrent(${concurrentCases.join("|")})`;
+const concurrent = ["./internal/service", "-run", `^${concurrentPattern}$`];
+const concurrentIteration = new RegExp(`:(${concurrentPattern})/[0-9]+$`);
 const variants = [
     { name: "基准", patch: null, repeats: 20 },
     { name: "A 只删写锁", patch: "remove-lock", repeats: 20 },
@@ -30,20 +43,28 @@ const variants = [
 
 // Go 1.27 marks t.Error/Fatal separately from t.Log in -json mode. An
 // infrastructure failure can also call t.Fatal, even in a finished package.
-const environmentError = /listen (tcp|udp)|bind:|permission denied|operation not permitted|no space left|too many open files|read-only file system|resource temporarily unavailable|disk I\/O error|unable to open database|context deadline exceeded|timed out|timeout|超时/i;
+const environmentErrors = [
+    /listen (tcp|udp)|bind:|address already in use|connection refused|context deadline exceeded|timed out|timeout|超时/i,
+    /permission denied|operation not permitted|no space left|too many open files|read-only file system|resource temporarily unavailable/i,
+    /database or disk is full|disk I\/O error|unable to open database|database is locked|attempt to write a readonly database/i,
+];
+
+function testKey(pkg, test) {
+    return test ? `${pkg}:${test}` : pkg;
+}
 
 function evaluate(events, code, expected) {
     const status = new Map();
     const assertions = new Set();
     const races = new Set();
     for (const e of events) {
-        const key = e.Test ? `${e.Package}:${e.Test}` : e.Package;
+        const key = testKey(e.Package, e.Test);
         if (e.FailedBuild || e.Action === "build-fail") throw Error("编译失败");
         if (["start", "run", "pass", "skip", "fail"].includes(e.Action)) status.set(key, e.Action);
         if (e.Output?.includes("WARNING: DATA RACE")) races.add(e.Package);
         if (/^(panic:|fatal error:|signal:)/m.test(e.Output)) throw Error(e.Output.trim());
         if (e.OutputType?.startsWith("error")) {
-            if (environmentError.test(e.Output)) throw Error(e.Output.trim());
+            if (environmentErrors.some(pattern => pattern.test(e.Output))) throw Error(e.Output.trim());
             assertions.add(key);
         }
     }
@@ -62,17 +83,20 @@ function evaluate(events, code, expected) {
             throw Error(`${key} 未运行`);
         }
     }
-    const failed = [...status.keys()].filter(key => status.get(key) === "fail");
-    for (const key of failed) {
-        if (!assertions.has(key) && !races.has(key.split(":")[0]) &&
-            !failed.some(child => child.startsWith(key + "/") || child.startsWith(key + ":"))) {
+    const failures = events.filter(e => e.Action === "fail");
+    const failed = [];
+    for (const { Package: pkg, Test: test } of failures) {
+        const key = testKey(pkg, test);
+        if (!assertions.has(key) && !races.has(pkg) &&
+            !failures.some(e => e.Package === pkg && e.Test && (!test || e.Test.startsWith(test + "/")))) {
             throw Error(`${key} 失败但缺少断言或竞态报告`);
         }
+        if (test || races.has(pkg)) failed.push(key);
     }
     if (code !== Number(failed.length > 0) || (races.size && !failed.length)) {
         throw Error(`go test 退出码 ${code} 与测试结果不符`);
     }
-    return { status, failed: failed.filter(key => key.includes(":") || races.has(key)) };
+    return { status, failed };
 }
 
 async function run(cwd, label, args, expected) {
@@ -106,13 +130,13 @@ function concurrentBaseline(status) {
     }
     const pkg = [...status.keys()].find(key => key.endsWith("/internal/service"));
     for (let i = 1; i <= 20; i++) {
-        if (status.get(`${pkg}:TestRandomizedTaskInvariants/seed=${i}`) !== "pass") {
+        if (status.get(testKey(pkg, `TestRandomizedTaskInvariants/seed=${i}`)) !== "pass") {
             throw Error(`基准无效，缺少随机种子 ${i}`);
         }
     }
     const expected = new Map([[pkg, "pass"]]);
-    for (const test of ["TestConcurrentCompleteAndCancel", "TestConcurrentCompletions"]) {
-        const name = `${pkg}:${test}`;
+    for (const suffix of concurrentCases) {
+        const name = testKey(pkg, `TestConcurrent${suffix}`);
         expected.set(name, "pass");
         for (let i = 1; i <= 200; i++) expected.set(`${name}/${i}`, "pass");
     }
@@ -131,7 +155,7 @@ function summary(name, rounds) {
     if (rounds.length > 1) lines.push(`  并发检出 ${repeats.filter(r => r.failed.length).length}/${repeats.length} 有效轮`);
     lines.push("  无效轮次 " + (invalid.map(r => r.label).join("、") || "无"));
     // The 200 numeric subtests are repetitions of the same two tests.
-    const names = [...failures].map(key => key.replace(/(TestConcurrent\w+)\/\d+$/, "$1"));
+    const names = [...failures].map(key => key.replace(concurrentIteration, ":$1"));
     for (const key of new Set(names)) lines.push(`  失败 ${key}`);
     if (invalid.length) process.exitCode = 1;
     return lines.join("\n");
@@ -142,9 +166,9 @@ async function experiment(tmp) {
     let baseline, expectedConcurrent;
     for (const { name, patch, repeats } of variants) {
         const cwd = join(tmp, patch ?? "baseline");
-        git(root, "worktree", "add", "--quiet", "--detach", cwd, revision);
         try {
-            if (patch) git(cwd, "apply", "--index", `scripts/task-reliability/${patch}.patch`);
+            git(root, "worktree", "add", "--quiet", "--detach", cwd, revision);
+            if (patch) git(cwd, "apply", `scripts/task-reliability/${patch}.patch`);
             console.log(`开始 ${name}`);
             const first = await run(cwd, `${name} 完整`, full, baseline);
             if (!patch) {
@@ -163,7 +187,8 @@ async function experiment(tmp) {
             }
             if (patch) summaries.push(summary(name, rounds));
         } finally {
-            git(root, "worktree", "remove", "--force", cwd);
+            // A failing post-checkout hook leaves the worktree registered.
+            if (existsSync(join(cwd, ".git"))) git(root, "worktree", "remove", "--force", cwd);
         }
     }
     console.log("\n实验汇总\n" + summaries.join("\n"));
