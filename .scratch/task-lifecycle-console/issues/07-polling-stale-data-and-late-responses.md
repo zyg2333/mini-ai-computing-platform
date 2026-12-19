@@ -36,3 +36,5 @@
 - 来自 05：抽屉的开关由 `web/src/Console.tsx` 的 `detailTarget` 决定，与查询结果无关。轮询和查询失败都不会关闭抽屉。抽屉内已用 `QueryNotice` 显示详情的“未能更新”和“加载失败”，加入“最近一次成功更新的时间”时一并覆盖。
 - 来自 06：`web/src/features/tasks/useTasks.ts` 以 `["tasks", params]` 查询列表。轮询时保留当前 `status`、`sort`、`order`、`page` 和 `pageSize=20`。请求成功后若当前页为空且 `total > 0`，已有逻辑会跳到最后一页。轮询不要另行重置页码。
 - 来自 06：测试非默认视图时，可用 `web/src/testApp.tsx` 的 `queryTaskPage(new URL(request.url).searchParams, tasks)`，传入按预期顺序排列的全部任务。它按请求筛选和分页，保留全量状态计数。准备至少 21 项符合筛选条件的任务，切到第 2 页，核对两次轮询的请求参数和表格选择均不变。
+- 来自 06：`useTasks` 区分正在请求的视图和上次成功显示的视图。切换筛选、排序或页码失败时，保留旧行及对应的筛选、排序、页码和计数。轮询与“重新加载”都沿用当前查询键请求目标视图。可参考 `web/src/Tasks.test.tsx` 的翻页失败用例，验证第 2 页请求失败后仍显示调暗的第 1 页，下一次轮询成功后自动显示第 2 页。
+- 来自 06：列表标题的最近成功时间和 `QueryNotice` 的过时提示都取 `useTasks` 返回的 `tasks.dataUpdatedAt`，对应屏幕上这批数据。沿用 `tasks.isRefetchError` 同步调暗表格、筛选计数和概览数字。表格加载状态继续使用 `tasks.loading`，避免每次同一视图的后台轮询都出现加载遮罩。
