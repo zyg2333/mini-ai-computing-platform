@@ -86,15 +86,24 @@ make run
 | `make test` | 运行 Go 竞态测试和前端 Vitest 测试 |
 | `make check` | 检查代码、格式和类型，运行上述测试，重新生成前端类型并检查差异 |
 | `make smoke` | 构建并用临时数据库和临时端口验证首页、健康检查、系统信息及 SIGTERM 正常退出 |
+| `make e2e` | 用 Playwright 驱动 Chromium 在真实平台上验证 AC-01 至 AC-04 和申请 0 个 GPU 的错误提示 |
 | `make help` | 列出全部命令和说明 |
 
-[CI](.github/workflows/ci.yml) 在 PR 和推送到 `main` 时依次运行 `make deps`、`make check`、`make smoke`。本地提交前也请分别运行后两项。修改契约后用 `make gen` 更新并提交 `web/src/api/schema.d.ts`，不要手动编辑生成文件。
+[CI](.github/workflows/ci.yml) 在 PR 和推送到 `main` 时依次运行 `make deps`、`make check`、`make smoke` 和 `make e2e`。本地提交前也请按此顺序验证。修改契约后用 `make gen` 更新并提交 `web/src/api/schema.d.ts`，不要手动编辑生成文件。
+
+浏览器测试单独运行，日常 `make check` 无需安装浏览器或额外的系统库。首次运行或升级 Playwright 后，在 `make deps` 之后安装无头 Chromium。在 Linux 或 WSL 中，安装系统库可能需要 sudo 权限。
+
+```sh
+web/node_modules/.bin/playwright install --with-deps --only-shell chromium
+make e2e
+```
+
+`make e2e` 复用 `make smoke` 的平台二进制和 `web/dist/`，缺少二进制或首页时自动构建。修改前后端源码后先运行 `make smoke` 更新产物。测试用独立的临时数据库和本机临时端口启动默认配置，退出时停止平台并清理临时目录。[主路径](web/e2e/task-lifecycle.spec.ts) 依次提交 A、B、C，核对完成 A 后原先排队的 C 在 node-a 槽位 0 运行、全局空闲 3 个，再核对申请 0 个 GPU 时字段下方报错且任务表格不变。
 
 **重置会删除数据。** 平台首次启动时自动创建 `.local/data/platform.db` 并执行迁移。需要从空库开始时，先停止平台，确认不再需要本地数据，再运行 `make db-reset`。它会删除默认数据库及其 `-wal`、`-shm` 文件，下次启动时重建。
 
 ## 已知限制与后续工作
 
-- 冒烟测试验证首页时只核对 HTML，不执行页面脚本。浏览器端到端测试留给后续工单。
 - Kubernetes 技术门禁已于 2026-12-17 完成，选定路线 K，证据见 [门禁证据](docs/evidence/k8s-gate.md)。平台尚未接入集群执行。门禁原型 `cmd/k8s-gate` 和 `scripts/kind/` 仅用于实验，需要单独准备 kind 集群，默认运行和测试不依赖它们。
 - 静态资源的打包方式尚未确定，容器构建留到交付阶段。目前需要本地工具链构建，运行时要保留 `web/dist/`。
 
