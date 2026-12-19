@@ -12,31 +12,22 @@ const root = join(import.meta.dirname, "..");
 const env = { ...process.env, GOFLAGS: "-failfast=false", GOWORK: "off", GORACE: "" };
 delete env.TASK_RELIABILITY_EXTRA_SEEDS;
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
-// Hooks can export GIT_INDEX_FILE and GIT_WORK_TREE pointing back to the caller.
-for (const key of git(root, "rev-parse", "--local-env-vars").split("\n")) delete env[key];
-const revision = git(root, "rev-parse", "--verify", "HEAD");
 const go = promisify(execFile);
 const interrupt = new AbortController();
-for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) {
-    process.on(signal, () => interrupt.abort(new Error(`收到 ${signal}，实验中断`)));
-}
-// A closed output pipe must not terminate Node before worktree cleanup.
-for (const stream of [process.stdout, process.stderr]) {
-    stream.on("error", error => {
-        process.exitCode = 1;
-        interrupt.abort(error);
-    });
-}
 
 const full = ["./internal/...", "./cmd/platform"];
 const concurrentCases = ["CompleteAndCancel", "Completions"];
 const concurrentPattern = `TestConcurrent(${concurrentCases.join("|")})`;
 const concurrent = ["./internal/service", "-run", `^${concurrentPattern}$`];
 const concurrentIteration = new RegExp(`:(${concurrentPattern})/[0-9]+$`);
+const defaultSeedCount = 20;
+const iterationsPerCase = 200;
+const concurrentRounds = 20;
+const batchSize = Math.min(10, availableParallelism());
 const variants = [
-    { name: "基准", patch: null, repeats: 20 },
-    { name: "A 只删写锁", patch: "remove-lock", repeats: 20 },
-    { name: "B 删锁加先读后写", patch: "read-before-write", repeats: 20 },
+    { name: "基准", patch: null, repeats: concurrentRounds },
+    { name: "A 只删写锁", patch: "remove-lock", repeats: concurrentRounds },
+    { name: "B 删锁加先读后写", patch: "read-before-write", repeats: concurrentRounds },
     { name: "跳过重调度", patch: "skip-reschedule", repeats: 0 },
     { name: "重复释放", patch: "double-release", repeats: 0 },
 ];
@@ -46,14 +37,15 @@ const variants = [
 const environmentErrors = [
     /listen (tcp|udp)|bind:|address already in use|connection refused|context deadline exceeded|timed out|timeout|超时/i,
     /permission denied|operation not permitted|no space left|too many open files|read-only file system|resource temporarily unavailable/i,
-    /database or disk is full|disk I\/O error|unable to open database|database is locked|attempt to write a readonly database/i,
+    // SQLite lock contention can be the very symptom a concurrency test reports.
+    /database or disk is full|disk I\/O error|unable to open database|attempt to write a readonly database/i,
 ];
 
 function testKey(pkg, test) {
     return test ? `${pkg}:${test}` : pkg;
 }
 
-function evaluate(events, code, expected) {
+export function evaluate(events, code, expected) {
     const status = new Map();
     const assertions = new Set();
     const races = new Set();
@@ -114,22 +106,22 @@ async function run(cwd, label, args, expected) {
         const round = evaluate(events, result.code ?? 0, expected);
         const winners = events.find(e => e.Output?.includes("winners:"))?.Output.trim();
         console.log(`[${label}] ${round.failed.length ? "失败" : "通过"}`, winners ?? "");
-        return { ...round, label };
+        return { ...round, label, invalid: false };
     } catch (error) {
         console.error(`[${label}] 实验无效`, error.message);
-        return { label, invalid: error.message, status: null, failed: [] };
+        return { label, invalid: true, status: null, failed: [] };
     } finally {
         if (process.argv.includes("--verbose")) console.log(`--- ${label} ---\n${result.stdout}`);
         if (result.stderr) console.error(result.stderr);
     }
 }
 
-function concurrentBaseline(status) {
+function validateBaseline(status) {
     if (![...status.keys()].some(key => key.endsWith("/cmd/platform") && status.get(key) === "pass")) {
         throw Error("基准无效，缺少平台启动入口测试");
     }
     const pkg = [...status.keys()].find(key => key.endsWith("/internal/service"));
-    for (let i = 1; i <= 20; i++) {
+    for (let i = 1; i <= defaultSeedCount; i++) {
         if (status.get(testKey(pkg, `TestRandomizedTaskInvariants/seed=${i}`)) !== "pass") {
             throw Error(`基准无效，缺少随机种子 ${i}`);
         }
@@ -138,7 +130,7 @@ function concurrentBaseline(status) {
     for (const suffix of concurrentCases) {
         const name = testKey(pkg, `TestConcurrent${suffix}`);
         expected.set(name, "pass");
-        for (let i = 1; i <= 200; i++) expected.set(`${name}/${i}`, "pass");
+        for (let i = 1; i <= iterationsPerCase; i++) expected.set(`${name}/${i}`, "pass");
     }
     for (const key of expected.keys()) {
         if (status.get(key) !== "pass") throw Error(`基准无效，缺少 ${key}`);
@@ -146,22 +138,23 @@ function concurrentBaseline(status) {
     return expected;
 }
 
-function summary(name, rounds) {
+function summary(name, fullRound, additional) {
+    const rounds = [fullRound, ...additional];
     const invalid = rounds.filter(r => r.invalid);
     const failures = new Set(rounds.flatMap(r => r.failed));
-    const repeats = rounds.slice(1).filter(r => !r.invalid);
+    const repeats = additional.filter(r => !r.invalid);
     const verdict = failures.size ? "检出" : invalid.length ? "实验无效" : "未检出";
-    const lines = [`${name}  ${verdict}，完整测试${rounds[0].invalid ? "无效" : rounds[0].failed.length ? "检出" : "通过"}`];
-    if (rounds.length > 1) lines.push(`  并发检出 ${repeats.filter(r => r.failed.length).length}/${repeats.length} 有效轮`);
+    const lines = [`${name}  ${verdict}，完整测试${fullRound.invalid ? "无效" : fullRound.failed.length ? "检出" : "通过"}`];
+    if (repeats.length) lines.push(`  并发检出 ${repeats.filter(r => r.failed.length).length}/${repeats.length} 有效轮`);
+    else if (additional.length) lines.push("  并发测试无有效轮次");
     lines.push("  无效轮次 " + (invalid.map(r => r.label).join("、") || "无"));
     // The 200 numeric subtests are repetitions of the same two tests.
     const names = [...failures].map(key => key.replace(concurrentIteration, ":$1"));
     for (const key of new Set(names)) lines.push(`  失败 ${key}`);
-    if (invalid.length) process.exitCode = 1;
     return lines.join("\n");
 }
 
-async function experiment(tmp) {
+async function experiment(tmp, revision) {
     const summaries = [];
     let baseline, expectedConcurrent;
     for (const { name, patch, repeats } of variants) {
@@ -170,22 +163,22 @@ async function experiment(tmp) {
             git(root, "worktree", "add", "--quiet", "--detach", cwd, revision);
             if (patch) git(cwd, "apply", `scripts/task-reliability/${patch}.patch`);
             console.log(`开始 ${name}`);
-            const first = await run(cwd, `${name} 完整`, full, baseline);
+            const fullRound = await run(cwd, `${name} 完整`, full, baseline);
             if (!patch) {
-                if (first.invalid || first.failed.length) throw Error("基准完整测试失败，整次实验无效");
-                baseline = first.status;
-                expectedConcurrent = concurrentBaseline(baseline);
+                if (fullRound.invalid || fullRound.failed.length) throw Error("基准完整测试失败，整次实验无效");
+                baseline = fullRound.status;
+                expectedConcurrent = validateBaseline(baseline);
             }
-            const rounds = [first];
-            const batch = Math.min(10, availableParallelism());
-            while (rounds.length <= repeats) {
-                const count = Math.min(batch, repeats + 1 - rounds.length);
+            const additional = [];
+            while (additional.length < repeats) {
+                const count = Math.min(batchSize, repeats - additional.length);
                 const next = await Promise.all(Array.from({ length: count }, (_, i) =>
-                    run(cwd, `${name} 并发 ${rounds.length + i}`, concurrent, expectedConcurrent)));
+                    run(cwd, `${name} 并发 ${additional.length + 1 + i}`, concurrent, expectedConcurrent)));
                 if (!patch && next.some(r => r.invalid || r.failed.length)) throw Error("基准并发测试失败，整次实验无效");
-                rounds.push(...next);
+                additional.push(...next);
             }
-            if (patch) summaries.push(summary(name, rounds));
+            if (fullRound.invalid || additional.some(r => r.invalid)) process.exitCode = 1;
+            if (patch) summaries.push(summary(name, fullRound, additional));
         } finally {
             // A failing post-checkout hook leaves the worktree registered.
             if (existsSync(join(cwd, ".git"))) git(root, "worktree", "remove", "--force", cwd);
@@ -194,12 +187,28 @@ async function experiment(tmp) {
     console.log("\n实验汇总\n" + summaries.join("\n"));
 }
 
-const tmp = mkdtempSync(join(tmpdir(), "task-reliability-"));
-try {
-    await experiment(tmp);
-} catch (error) {
-    console.error(error.message);
-    process.exitCode = 1;
-} finally {
-    rmSync(tmp, { recursive: true, force: true });
+if (import.meta.main ?? (process.argv[1] === import.meta.filename)) {
+    // Hooks can export GIT_INDEX_FILE and GIT_WORK_TREE pointing back to the caller.
+    for (const key of git(root, "rev-parse", "--local-env-vars").split("\n")) delete env[key];
+    const revision = git(root, "rev-parse", "--verify", "HEAD");
+    for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) {
+        process.on(signal, () => interrupt.abort(new Error(`收到 ${signal}，实验中断`)));
+    }
+    // A closed output pipe must not terminate Node before worktree cleanup.
+    for (const stream of [process.stdout, process.stderr]) {
+        stream.on("error", error => {
+            process.exitCode = 1;
+            interrupt.abort(error);
+        });
+    }
+
+    const tmp = mkdtempSync(join(tmpdir(), "task-reliability-"));
+    try {
+        await experiment(tmp, revision);
+    } catch (error) {
+        console.error(error.message);
+        process.exitCode = 1;
+    } finally {
+        rmSync(tmp, { recursive: true, force: true });
+    }
 }
