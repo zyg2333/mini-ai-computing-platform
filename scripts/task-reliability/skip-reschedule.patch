@@ -1,0 +1,12 @@
+--- a/internal/service/completion.go
++++ b/internal/service/completion.go
+@@ -52,6 +52,9 @@
+ 			return err
+ 		}
+ 		result.Task.EndedAt = &at
++		if target == domain.Canceled {
++			return nil
++		}
+ 		return s.schedule(ctx, tx, at, nil)
+ 	})
+ 	if err != nil {

@@ -1,0 +1,76 @@
+--- a/internal/service/admission.go
++++ b/internal/service/admission.go
+@@ -22,8 +22,6 @@
+ 	if gpus < 1 {
+ 		return domain.Task{}, &InvalidRequestError{Field: "requestedGPUs", Reason: "申请 GPU 数至少为 1"}
+ 	}
+-	s.writeMu.Lock()
+-	defer s.writeMu.Unlock()
+ 	var task domain.Task
+ 	var rejection error
+ 	err = s.db.Write(ctx, func(tx *store.Tx) error {
+--- a/internal/service/completion.go
++++ b/internal/service/completion.go
+@@ -24,20 +24,23 @@
+ 	if !canonicalID(id) {
+ 		return TaskChange{}, &TaskNotFoundError{ID: id}
+ 	}
+-	s.writeMu.Lock()
+-	defer s.writeMu.Unlock()
++	var tasks []domain.Task
++	err := s.db.Read(ctx, func(tx *store.Tx) error {
++		var err error
++		tasks, err = tx.Tasks(ctx, &id)
++		return err
++	})
++	if err != nil {
++		return TaskChange{}, &InternalError{cause: err}
++	}
++	if len(tasks) == 0 {
++		return TaskChange{}, &TaskNotFoundError{ID: id}
++	}
++	current := tasks[0]
+ 	var result TaskChange
+ 	var rejection error
+-	err := s.db.Write(ctx, func(tx *store.Tx) error {
+-		tasks, err := tx.Tasks(ctx, &id)
+-		if err != nil {
+-			return err
+-		}
+-		if len(tasks) == 0 {
+-			rejection = &TaskNotFoundError{ID: id}
+-			return rejection
+-		}
+-		current := tasks[0]
++	err = s.db.Write(ctx, func(tx *store.Tx) error {
++		var err error
+ 		result.Task = current
+ 		result.Changed, err = result.Task.EndAs(target)
+ 		if err != nil {
+--- a/internal/service/service.go
++++ b/internal/service/service.go
+@@ -7,7 +7,6 @@
+ 	"fmt"
+ 	"log/slog"
+ 	"strconv"
+-	"sync"
+ 	"time"
+
+ 	"github.com/google/uuid"
+@@ -20,7 +19,6 @@
+
+ type Service struct {
+ 	db         *store.Store
+-	writeMu    sync.Mutex
+ 	policies   domain.SchedulingPolicies
+ 	startupLog *slog.Logger
+ 	now        func() time.Time
+@@ -77,8 +75,6 @@
+ }
+
+ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology domain.Topology, initialize bool) (bool, error) {
+-	s.writeMu.Lock()
+-	defer s.writeMu.Unlock()
+ 	var started bool
+ 	var changes []domain.NodeCapacityChange
+ 	err := s.db.Write(ctx, func(tx *store.Tx) error {
