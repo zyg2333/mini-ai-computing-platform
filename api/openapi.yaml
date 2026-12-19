@@ -63,7 +63,7 @@ paths:
             default: 20
         - name: sort
           in: query
-          description: 按提交序号、申请 GPU 数或响应中的等待秒数排序
+          description: 按提交序号、申请 GPU 数或响应中的等待时长（秒）排序
           schema:
             type: string
             enum: [submitted, requestedGpus, waitSeconds]

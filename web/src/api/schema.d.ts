@@ -461,7 +461,7 @@ export interface operations {
             query?: {
                 page?: number;
                 pageSize?: number;
-                /** @description 按提交序号、申请 GPU 数或响应中的等待秒数排序 */
+                /** @description 按提交序号、申请 GPU 数或响应中的等待时长（秒）排序 */
                 sort?: "submitted" | "requestedGpus" | "waitSeconds";
                 order?: "asc" | "desc";
                 /** @description 选择一种或多种状态，省略时返回全部状态的任务 */
