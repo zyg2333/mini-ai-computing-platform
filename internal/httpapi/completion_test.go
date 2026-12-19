@@ -145,9 +145,13 @@ func TestCompletionsLeaveFreeGPUsFragmentedAcrossNodes(t *testing.T) {
 	}
 }
 
-func TestCancelKeepsWaitSecondsAtAdmissionOrEnd(t *testing.T) {
-	for _, from := range []string{"QUEUED", "RUNNING"} {
-		t.Run(from, func(t *testing.T) {
+func TestTaskChangesKeepWaitSecondsAtAdmissionOrEnd(t *testing.T) {
+	for _, tc := range []struct{ from, operation, status string }{
+		{"QUEUED", "cancel", "CANCELED"},
+		{"RUNNING", "cancel", "CANCELED"},
+		{"RUNNING", "complete", "COMPLETED"},
+	} {
+		t.Run(tc.operation+" from "+tc.from, func(t *testing.T) {
 			now := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
 			p := testPlatformWith(t, nil, service.WithClock(func() time.Time {
 				at := now
@@ -159,20 +163,20 @@ func TestCancelKeepsWaitSecondsAtAdmissionOrEnd(t *testing.T) {
 			if c.Status != "QUEUED" || c.SubmittedAt != "2026-01-01T10:00:03Z" {
 				t.Fatalf("submitted C = %+v", c)
 			}
-			// C stops waiting at second 4 in either case. If admitted, it runs for one more second.
-			c.Status, c.QueueReason, c.WaitSeconds = "CANCELED", nil, 1
+			// C stops waiting at second 4. If admitted, it runs for one more second.
+			c.Status, c.QueueReason, c.WaitSeconds = tc.status, nil, 1
 			c.EndedAt = new("2026-01-01T10:00:04Z")
-			if from == "RUNNING" {
+			if tc.from == "RUNNING" {
 				changeTask(t, h, a.ID, "complete", true)
 				c.AdmittedAt, c.EndedAt = c.EndedAt, new("2026-01-01T10:00:05Z")
 			}
 			for _, changed := range []bool{true, false} {
-				if got := changeTask(t, h, c.ID, "cancel", changed); !reflect.DeepEqual(got, c) {
-					t.Fatalf("cancel C changed=%v: got %+v, want %+v", changed, got, c)
+				if got := changeTask(t, h, c.ID, tc.operation, changed); !reflect.DeepEqual(got, c) {
+					t.Fatalf("%s C changed=%v: got %+v, want %+v", tc.operation, changed, got, c)
 				}
 			}
 			if got := listTasks(t, h).Items; len(got) != 3 || !reflect.DeepEqual(got[0], c) {
-				t.Errorf("tasks after cancel = %+v, want C first with waitSeconds=1", got)
+				t.Errorf("tasks after %s = %+v, want C first with waitSeconds=1", tc.operation, got)
 			}
 		})
 	}
