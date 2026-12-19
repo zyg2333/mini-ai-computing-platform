@@ -251,6 +251,9 @@ components:
     TaskStatus:
       type: string
       enum: [QUEUED, RUNNING, COMPLETED, CANCELED]
+    TaskOperation:
+      type: string
+      enum: [complete, cancel]
     Task:
       type: object
       required: [id, name, requestedGpus, status, submittedAt, admittedAt, endedAt, placement, queueReason, waitSeconds]
@@ -405,8 +408,7 @@ components:
                 status:
                   $ref: "#/components/schemas/TaskStatus"
                 operation:
-                  type: string
-                  enum: [complete, cancel]
+                  $ref: "#/components/schemas/TaskOperation"
     ErrorCode:
       type: string
       enum: [NOT_FOUND, METHOD_NOT_ALLOWED, INTERNAL, INVALID_ARGUMENT, GPU_REQUEST_EXCEEDS_LIMIT, TASK_NOT_FOUND, STATE_CONFLICT]

@@ -168,6 +168,8 @@ export interface components {
         TaskId: string;
         /** @enum {string} */
         TaskStatus: "QUEUED" | "RUNNING" | "COMPLETED" | "CANCELED";
+        /** @enum {string} */
+        TaskOperation: "complete" | "cancel";
         Task: {
             id: components["schemas"]["TaskId"];
             name: string;
@@ -239,8 +241,7 @@ export interface components {
             details: {
                 taskId: components["schemas"]["TaskId"];
                 status: components["schemas"]["TaskStatus"];
-                /** @enum {string} */
-                operation: "complete" | "cancel";
+                operation: components["schemas"]["TaskOperation"];
             };
         };
         /** @enum {string} */

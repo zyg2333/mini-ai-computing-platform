@@ -7,8 +7,7 @@ export type TaskSubmission = Omit<SubmitTask, "requestedGpus"> & {
   requestedGpus: string;
 };
 type ErrorBody = components["schemas"]["Error"];
-export type TaskOperation =
-  components["schemas"]["StateConflict"]["details"]["operation"];
+export type TaskOperation = components["schemas"]["TaskOperation"];
 
 export class ApiError extends Error {
   readonly kind: "api" | "connection";
@@ -41,8 +40,10 @@ async function readResponse<T>(
   return data;
 }
 
+const requestTimeoutMs = 3000;
+
 function querySignal(signal: AbortSignal) {
-  return AbortSignal.any([signal, AbortSignal.timeout(3000)]);
+  return AbortSignal.any([signal, AbortSignal.timeout(requestTimeoutMs)]);
 }
 
 // JS 浮点数可能把小数舍入成整数，或把 int64 舍入到越界。
@@ -73,7 +74,7 @@ export function createApiClient(fetch?: ClientOptions["fetch"]) {
         client.POST("/api/tasks", {
           body: { ...fields, requestedGpus: Number(requestedGpus) },
           bodySerializer: (task) => serializeTask(task, requestedGpus),
-          signal: AbortSignal.timeout(3000),
+          signal: AbortSignal.timeout(requestTimeoutMs),
         }),
       );
     },
@@ -81,7 +82,7 @@ export function createApiClient(fetch?: ClientOptions["fetch"]) {
       return readResponse(
         client.POST(`/api/tasks/{id}/${operation}`, {
           params: { path: { id } },
-          signal: AbortSignal.timeout(3000),
+          signal: AbortSignal.timeout(requestTimeoutMs),
         }),
       );
     },
