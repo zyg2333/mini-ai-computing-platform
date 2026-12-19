@@ -72,14 +72,14 @@ func run(ctx context.Context, args []string) (err error) {
 		}
 	}
 
-	tasks := service.New(db, service.WithPolicies(cfg.Policies))
+	startupLog := newLogger(slog.LevelInfo).With("db", cfg.DBPath,
+		"queue-policy", cfg.Policies.Queue, "placement", cfg.Policies.Placement)
+	tasks := service.New(db, service.WithPolicies(cfg.Policies), service.WithStartupLogger(startupLog))
 	resumed, err := tasks.Resume(ctx, cfg.Mode, cfg.Topology)
 	if err != nil {
 		return taskStartupError(cfg.DBPath, err)
 	}
 
-	startupLog := newLogger(slog.LevelInfo).With("db", cfg.DBPath,
-		"queue-policy", cfg.Policies.Queue, "placement", cfg.Policies.Placement)
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		if resumed {

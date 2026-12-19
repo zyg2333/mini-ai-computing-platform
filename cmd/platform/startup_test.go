@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -118,7 +120,9 @@ func nodeOccupancy(t *testing.T, path string) []domain.NodeOccupancy {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	nodes, err := service.New(db).NodeOccupancy(t.Context())
+	svc := service.New(db)
+	servicetest.CheckInvariants(t, svc, domain.RunnableFirst)
+	nodes, err := svc.NodeOccupancy(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,27 +168,70 @@ func TestRunRejectsModeChangeBeforeCheckingImplementation(t *testing.T) {
 	requireUnchangedOccupancy(t, path, before)
 }
 
-func TestRunRejectsChangedTopologyAndPreservesOccupancy(t *testing.T) {
-	for _, nodes := range []string{
-		"node-a:4",
-		"node-a:4,node-b:2,node-c:1",
-		"node-a:4,node-c:2",
-		"node-a:2,node-b:2",
-		"node-a:2,node-b:4",
-	} {
-		t.Run(nodes, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "platform.db")
-			requireStartup(t, path)
-			before := nodeOccupancy(t, path)
-			err := run(t.Context(), []string{"--addr=invalid", "--db", path, "--nodes=" + nodes})
-			if err == nil || !strings.Contains(err.Error(), "拓扑变化的对账尚未实现") {
-				t.Fatalf("run returned %v, want rejection of topology change", err)
-			}
-			requireUnchangedOccupancy(t, path, before)
-			requireStartup(t, path)
-			requireUnchangedOccupancy(t, path, before)
-		})
+func TestRunAcceptsScaleUpAndRejectsScaleDown(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "platform.db")
+	requireStartup(t, path)
+	before := nodeOccupancy(t, path)
+	requireStartup(t, path, "--nodes=node-a:4,node-b:2,node-c:1")
+	expanded := nodeOccupancy(t, path)
+	want := append(before, domain.NodeOccupancy{Name: "node-c", Capacity: 1, Free: 1, Slots: []domain.Slot{{Number: 0}}})
+	if !reflect.DeepEqual(expanded, want) {
+		t.Fatalf("expanded occupancy = %+v, want %+v", expanded, want)
 	}
+	err := run(t.Context(), []string{"--addr=invalid", "--db", path, "--nodes=node-a:3,node-b:2,node-c:1"})
+	if err == nil || !strings.Contains(err.Error(), "拓扑变化的对账尚未实现") {
+		t.Fatalf("run returned %v, want rejection of scale-down", err)
+	}
+	requireUnchangedOccupancy(t, path, expanded)
+}
+
+func TestRunLogsScaleUpBeforeListenFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "platform.db")
+	requireStartup(t, path)
+	nodeOccupancy(t, path)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	restart := func(nodes string) string {
+		t.Helper()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		stderr := os.Stderr
+		os.Stderr = w
+		defer func() { os.Stderr = stderr }()
+		err = run(t.Context(), []string{"--addr", listener.Addr().String(), "--db", path, "--nodes", nodes, "--log-level=error"})
+		w.Close()
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("run returned %v, want address already in use", err)
+		}
+		output, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(output)
+	}
+
+	output := restart("node-c:1,node-a:6,node-b:2")
+	expanded := nodeOccupancy(t, path)
+	if len(expanded) != 3 || expanded[0].Capacity != 6 || expanded[2].Name != "node-c" {
+		t.Fatalf("scale-up did not commit before listen failure: %+v", expanded)
+	}
+	changes, _, found := strings.Cut(output, "startup scheduling committed before listen failure")
+	if !found || strings.Count(changes, "topology changed") != 2 ||
+		!strings.Contains(changes, "node=node-a from=4 to=6") || !strings.Contains(changes, "node=node-c from=none to=1") ||
+		strings.Count(changes, `level=INFO msg="topology changed"`) != 2 {
+		t.Errorf("expected both topology changes at info level before listen failure, got %s", output)
+	}
+	if output := restart("node-a:6,node-b:2,node-c:1"); strings.Contains(output, "topology changed") {
+		t.Errorf("unchanged topology logged a change: %s", output)
+	}
+	requireUnchangedOccupancy(t, path, expanded)
 }
 
 func TestRunAcceptsReorderedTopology(t *testing.T) {

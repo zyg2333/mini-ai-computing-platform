@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"maps"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 )
@@ -28,22 +27,38 @@ func (t *Tx) Initialize(ctx context.Context, mode domain.ExecutionMode, topology
 		return fmt.Errorf("save execution mode: %w", err)
 	}
 	for name, capacity := range topology {
-		if _, err := t.tx.ExecContext(ctx, "INSERT INTO nodes (name, capacity) VALUES (?, ?)", name, capacity); err != nil {
-			return fmt.Errorf("insert node %q: %w", name, err)
-		}
-		for number := range capacity {
-			if _, err := t.tx.ExecContext(ctx, "INSERT INTO slots (node_name, slot_number) VALUES (?, ?)", name, number); err != nil {
-				return fmt.Errorf("insert slot %s/%d: %w", name, number, err)
-			}
+		if err := t.ExpandNode(ctx, name, 0, capacity); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func (t *Tx) CheckTopology(ctx context.Context, topology domain.Topology) error {
+// ExpandNode creates the node when its previous capacity is zero.
+func (t *Tx) ExpandNode(ctx context.Context, name string, previous, capacity int) error {
+	if previous == 0 {
+		if err := requireOneRow(t.tx.ExecContext(ctx, "INSERT INTO nodes (name, capacity) VALUES (?, ?)", name, capacity)); err != nil {
+			return fmt.Errorf("insert node %q: %w", name, err)
+		}
+	} else {
+		result, err := t.tx.ExecContext(ctx, "UPDATE nodes SET capacity = ? WHERE name = ? AND capacity = ?", capacity, name, previous)
+		if err := requireOneRow(result, err); err != nil {
+			return fmt.Errorf("expand node %q: %w", name, err)
+		}
+	}
+	for number := previous; number < capacity; number++ {
+		result, err := t.tx.ExecContext(ctx, "INSERT INTO slots (node_name, slot_number) VALUES (?, ?)", name, number)
+		if err := requireOneRow(result, err); err != nil {
+			return fmt.Errorf("insert slot %s/%d: %w", name, number, err)
+		}
+	}
+	return nil
+}
+
+func (t *Tx) Topology(ctx context.Context) (domain.Topology, error) {
 	rows, err := t.tx.QueryContext(ctx, "SELECT name, capacity FROM nodes")
 	if err != nil {
-		return fmt.Errorf("read topology: %w", err)
+		return nil, fmt.Errorf("read topology: %w", err)
 	}
 	defer rows.Close()
 	stored := make(domain.Topology)
@@ -51,17 +66,11 @@ func (t *Tx) CheckTopology(ctx context.Context, topology domain.Topology) error 
 		var name string
 		var capacity int
 		if err := rows.Scan(&name, &capacity); err != nil {
-			return err
+			return nil, err
 		}
 		stored[name] = capacity
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if !maps.Equal(stored, topology) {
-		return errors.New("拓扑变化的对账尚未实现")
-	}
-	return nil
+	return stored, rows.Err()
 }
 
 func (t *Tx) MaxNodeCapacity(ctx context.Context) (int, error) {
