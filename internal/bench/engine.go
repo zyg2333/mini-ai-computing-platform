@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"slices"
 	"strconv"
@@ -126,6 +127,23 @@ func Run(topology domain.Topology, policies domain.SchedulingPolicies, workload 
 	return &Result{Tasks: results, Reservations: reservations, Metrics: metrics(workload, results, now)}, nil
 }
 
+func topologyCapacity(topology domain.Topology) (total, largest int, err error) {
+	if len(topology) == 0 {
+		return 0, 0, errors.New("empty topology")
+	}
+	for name, capacity := range topology {
+		if name == "" || capacity <= 0 {
+			return 0, 0, fmt.Errorf("invalid node %q with capacity %d", name, capacity)
+		}
+		if capacity > math.MaxInt-total {
+			return 0, 0, errors.New("total GPU capacity overflows int")
+		}
+		total += capacity
+		largest = max(largest, capacity)
+	}
+	return total, largest, nil
+}
+
 func validate(topology domain.Topology, policies domain.SchedulingPolicies, workload []Task) error {
 	switch policies.Queue {
 	case domain.StrictFIFO, domain.RunnableFirst:
@@ -139,15 +157,9 @@ func validate(topology domain.Topology, policies domain.SchedulingPolicies, work
 	if policies.Placement != domain.BestFit && policies.Placement != domain.FirstFit {
 		return fmt.Errorf("unsupported placement policy %q", policies.Placement)
 	}
-	if len(topology) == 0 {
-		return errors.New("empty topology")
-	}
-	var limit int
-	for name, capacity := range topology {
-		if name == "" || capacity <= 0 {
-			return fmt.Errorf("invalid node %q with capacity %d", name, capacity)
-		}
-		limit = max(limit, capacity)
+	_, limit, err := topologyCapacity(topology)
+	if err != nil {
+		return err
 	}
 	if len(workload) == 0 {
 		return errors.New("empty workload")

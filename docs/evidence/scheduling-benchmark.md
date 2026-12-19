@@ -52,12 +52,34 @@ go test -race -count=1 ./cmd/platform -run '^Test(HelpListsOnlineQueuePolicies|R
 
 24 次对照中，84 项任务的放行时刻精确到纳秒，节点和槽位逐项一致，84 次完成操作均返回 `Changed=true`。[启动参数测试](../../cmd/platform/main_test.go)确认 `--queue-policy=node-protection` 在打开数据库前被拒绝，错误提示和 `--help` 中的队列规则都只列出 `runnable-first` 和 `strict-fifo`。
 
+## 随机负载与在线核对
+
+[生成器](../../internal/bench/random.go)对每种拓扑分别使用种子 1–5，每批固定 200 项。调用 `bench.RandomWorkload(topology, seed)` 可重建一批任务，比较策略时让所有策略共用这批输入。
+
+最大节点容量记为 Cmax。每项有 30% 的概率为大任务，申请 Cmax 个 GPU。其余 70% 为小任务，申请量在 1 到 ⌊Cmax / 2⌋ 之间按整数均匀抽取。时长服从均值为 10 秒的指数分布。首项在 t=0 到达，后续到达间隔服从均值为 1/λ 秒的指数分布。按负载强度 ρ=0.8 计算 λ = 0.8 × GPU 总数 ÷（平均申请量 × 10），计算时保留完整精度。
+
+| 拓扑 | 小任务申请量 | 平均申请量 | λ（项/秒，近似值） |
+|---|---|---:|---:|
+| `node-a:4,node-b:2` | 1、2 | 2.25 | 0.2133 |
+| `node-a:8,node-b:8,node-c:4,node-d:2` | 1、2、3、4 | 4.15 | 0.4241 |
+
+每批用 Go 的 `math/rand/v2` 和 `rand.NewPCG(seed, 0)` 建一个独立随机流。逐项依次抽取到达间隔（首项跳过）、大小类别（`Float64() < 0.3` 为大任务）、小任务申请量（仅小任务调用 `1 + IntN(Cmax / 2)`）、时长。用 `float64` 累加到达间隔，每项生成后将绝对到达时刻和时长分别四舍五入到整数纳秒，时长至少 1 ns。
+
+在仓库根目录用 Go 1.27.5（linux/amd64）复现随机测试。
+
+```sh
+go test -race -count=1 ./internal/bench -run '^TestRandomWorkload' -v
+```
+
+[生成器测试](../../internal/bench/random_test.go)核对了 10 批负载的可复现性。黄金测试固定 4+2 拓扑、种子 1，逐项核对前 5 项，再按输入顺序对 200 行 `到达纳秒,申请GPU数,时长纳秒`（十进制，行尾 LF）计算 SHA-256。升级 Go 后若测试失败，先核查随机流和采样规则。修改生成规则时同步更新黄金值和报告，并在提交说明中写明原因。
+
+[随机交叉测试](../../internal/bench/online_test.go)取两种拓扑下种子 1 的前 30 项，分别运行与人工负载相同的 4 种在线组合。8 次对照共 240 项任务，放行时刻精确到纳秒，节点和槽位逐项一致，240 次完成均返回 `Changed=true`。
+
 ## 待完成
 
-当前已验证人工负载，尚不能据此判断策略在随机负载上的表现。按[规格](../../.scratch/scheduling-benchmark/spec.md)逐票更新下表，若提前停止，逐项补记原因、风险和下一步。
+已核对人工负载与随机负载的放行决定。比较策略表现还需运行五个种子的完整实验。按[规格](../../.scratch/scheduling-benchmark/spec.md)逐票更新下表，若提前停止，逐项补记原因、风险和下一步。
 
 | 工单 | 待补证据 |
 |---|---|
-| [04](../../.scratch/scheduling-benchmark/issues/04-random-workloads-and-cross-check.md) | 随机负载生成与黄金测试，两种拓扑下种子 1 的前 30 项任务交叉核对。 |
 | [05](../../.scratch/scheduling-benchmark/issues/05-report-and-make-target.md) | 提供 `make bench-sched` 和报告复现方式，验证汇总、一致性判定及输出确定性。 |
 | [06](../../.scratch/scheduling-benchmark/issues/06-results-and-evidence.md) | 保存原始报告和计时记录，补齐复现环境、精选结果、五个种子的判定、大任务等待、策略取舍和适用边界。 |
