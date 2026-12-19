@@ -169,10 +169,11 @@ func TestRunRejectsModeChangeBeforeCheckingImplementation(t *testing.T) {
 }
 
 func TestRunAcceptsScaleUpAndRejectsScaleDown(t *testing.T) {
+	const expandedNodes = "--nodes=node-a:4,node-b:2,node-c:1"
 	path := filepath.Join(t.TempDir(), "platform.db")
 	requireStartup(t, path)
 	before := checkInvariantsAndReadOccupancy(t, path)
-	requireStartup(t, path, "--nodes=node-a:4,node-b:2,node-c:1")
+	requireStartup(t, path, expandedNodes)
 	expanded := checkInvariantsAndReadOccupancy(t, path)
 	want := append(before, domain.NodeOccupancy{Name: "node-c", Capacity: 1, Free: 1, Slots: []domain.Slot{{Number: 0}}})
 	if !reflect.DeepEqual(expanded, want) {
@@ -182,6 +183,8 @@ func TestRunAcceptsScaleUpAndRejectsScaleDown(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "拓扑变化的对账尚未实现") {
 		t.Fatalf("run returned %v, want rejection of scale-down", err)
 	}
+	requireUnchangedOccupancy(t, path, expanded)
+	requireStartup(t, path, expandedNodes)
 	requireUnchangedOccupancy(t, path, expanded)
 }
 
