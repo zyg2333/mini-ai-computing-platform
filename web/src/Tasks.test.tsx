@@ -356,6 +356,40 @@ test("翻页失败后保持上一页的过时提示，直到下一轮查询成�
   expect(isDimmed(count)).toBe(false);
 });
 
+test("轮询失败后切换筛选，新筛选成功前旧行和计数仍标为过时", async () => {
+  const advance = startPollingClock();
+  const { pending, respond } = deferResponse();
+  let available = true;
+  renderApp({
+    tasks: async (request) => {
+      if (!available) throw new TypeError("Failed to fetch");
+      const params = new URL(request.url).searchParams;
+      if (params.has("status")) await pending;
+      return Response.json(queryTaskPage(params, [queued, running]));
+    },
+  });
+  await advance();
+  const table = within(screen.getByRole("region", { name: "任务" }));
+  available = false;
+  await advance(5000);
+  expect(table.getByText("未能更新，以下为 09:05:03 的数据")).toBeTruthy();
+
+  available = true;
+  fireEvent.click(table.getByText("排队 1"));
+  await advance();
+  expect(table.getByText("未能更新，以下为 09:05:03 的数据")).toBeTruthy();
+  expect(isDimmed(table.getByText("RUNNING"))).toBe(true);
+  expect(isDimmed(table.getByText("排队 1"))).toBe(true);
+  expect(isDimmed(overviewValue("运行"))).toBe(true);
+
+  respond();
+  await advance();
+  expect(table.queryByRole("alert")).toBeNull();
+  expect(table.queryByText("RUNNING")).toBeNull();
+  expect(isDimmed(table.getByText("QUEUED"))).toBe(false);
+  expect(isDimmed(overviewValue("运行"))).toBe(false);
+});
+
 test("切换筛选失败后保留原筛选，重选目标可恢复，排序失败也不改动已显示的条件", async () => {
   const requests: string[] = [];
   renderApp({

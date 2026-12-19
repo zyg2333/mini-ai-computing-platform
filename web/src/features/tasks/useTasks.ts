@@ -14,6 +14,7 @@ type DisplayedPage = {
   view: TaskListView;
   data: components["schemas"]["TaskList"];
   dataUpdatedAt: number;
+  stale: boolean;
 };
 
 export function useTasks(api: ApiClient) {
@@ -35,26 +36,31 @@ export function useTasks(api: ApiClient) {
   // 切换查询键时，旧行、筛选条件、排序和页码一起保留到新请求成功。
   // 即使请求失败，重新加载仍指向目标视图。
   const [shown, setShown] = useState<DisplayedPage>();
-  if (query.data && !query.isError && !query.isFetching) {
+  if (query.isError) {
+    // 切换查询键会清空新请求的错误，但屏幕上的旧数据仍然过时。
+    if (shown && !shown.stale) setShown({ ...shown, stale: true });
+  } else if (query.data && !query.isFetching) {
     const { data, dataUpdatedAt } = query;
     const last = Math.ceil(data.total / data.pageSize);
     if (data.items.length === 0 && last > 0 && view.page > last) {
       requestView({ ...view, page: last });
     } else if (
       shown?.view !== view ||
+      shown.stale ||
       shown.data !== data ||
       shown.dataUpdatedAt !== dataUpdatedAt
     ) {
-      setShown({ view, data, dataUpdatedAt });
+      setShown({ view, data, dataUpdatedAt, stale: false });
     }
   }
+  const isError = query.isError || !!shown?.stale;
   const tasks = {
     data: shown?.data,
     dataUpdatedAt: shown?.dataUpdatedAt ?? 0,
-    isError: query.isError,
-    isRefetchError: query.isError && !!shown,
+    isError,
+    isRefetchError: isError && !!shown,
     isFetching: query.isFetching,
-    loading: !query.isError && query.isFetching && shown?.view !== view,
+    loading: !isError && query.isFetching && shown?.view !== view,
     refetch: query.refetch,
   };
   function setView(changes: Partial<TaskListView>) {
