@@ -28,6 +28,30 @@ import (
 // Graceful shutdown waits for connections the client keeps open.
 var startupClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 
+// Run the real entry point in a child process so startup tests can check
+// both the exit status and stderr, including the choice of log format.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "run-platform" {
+		os.Args = os.Args[1:]
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func requireStartupFailure(t *testing.T, path, arg string) string {
+	t.Helper()
+	// Listening first would fail on the invalid address and hide the intended error.
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "run-platform", "--db", path, "--addr=invalid", arg)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
+		t.Fatalf("startup returned %v, want exit 1, stderr: %s", err, stderr.String())
+	}
+	return stderr.String()
+}
+
 // Wait for the server to be ready before asking run to shut down. The served
 // system information must report the startup flags.
 func requireStartup(t *testing.T, path string, flags ...string) {
@@ -115,7 +139,7 @@ func TestRunServesConfiguredModeAndSchedulingPolicies(t *testing.T) {
 }
 
 // Observe the saved state before another startup can initialize it.
-func checkInvariantsAndReadOccupancy(t *testing.T, path string) []domain.NodeOccupancy {
+func checkInvariantsAndReadSnapshot(t *testing.T, path string) servicetest.Snapshot {
 	t.Helper()
 	db, err := store.Open(t.Context(), path, store.Migrations())
 	if err != nil {
@@ -124,17 +148,13 @@ func checkInvariantsAndReadOccupancy(t *testing.T, path string) []domain.NodeOcc
 	defer db.Close()
 	svc := service.New(db)
 	servicetest.CheckInvariants(t, svc, domain.RunnableFirst)
-	nodes, err := svc.NodeOccupancy(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return nodes
+	return servicetest.ReadSnapshot(t, svc)
 }
 
-func requireUnchangedOccupancy(t *testing.T, path string, before []domain.NodeOccupancy) {
+func requireUnchangedStartupState(t *testing.T, path string, before servicetest.Snapshot) {
 	t.Helper()
-	if got := checkInvariantsAndReadOccupancy(t, path); !reflect.DeepEqual(got, before) {
-		t.Fatalf("occupancy changed from %+v to %+v", before, got)
+	if got := checkInvariantsAndReadSnapshot(t, path); !reflect.DeepEqual(got, before) {
+		t.Fatalf("state changed: before %+v, after %+v", before, got)
 	}
 }
 
@@ -144,13 +164,13 @@ func TestRunRejectsUnimplementedModeWithoutInitializingDatabase(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "k8s") || !strings.Contains(err.Error(), "尚未实现") {
 		t.Fatalf("run returned %v, want unimplemented k8s mode", err)
 	}
-	if got := checkInvariantsAndReadOccupancy(t, path); len(got) != 0 {
+	if got := checkInvariantsAndReadSnapshot(t, path).Nodes; len(got) != 0 {
 		t.Fatalf("rejected startup saved nodes: %+v", got)
 	}
 
 	name := strings.Repeat("x", 63)
 	requireStartup(t, path, "--mode=sim", "--nodes="+name+":64")
-	got := checkInvariantsAndReadOccupancy(t, path)
+	got := checkInvariantsAndReadSnapshot(t, path).Nodes
 	if len(got) != 1 || got[0].Name != name || got[0].Capacity != 64 || got[0].Free != 64 || len(got[0].Slots) != 64 {
 		t.Fatalf("unexpected occupancy after retry with sim: %+v", got)
 	}
@@ -159,53 +179,37 @@ func TestRunRejectsUnimplementedModeWithoutInitializingDatabase(t *testing.T) {
 func TestRunRejectsModeChangeBeforeCheckingImplementation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
 	requireStartup(t, path, "--mode=sim")
-	before := checkInvariantsAndReadOccupancy(t, path)
-	err := run(t.Context(), []string{"--addr=invalid", "--db", path, "--mode=k8s"})
-	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "另一个 --db") ||
-		!strings.Contains(err.Error(), "sim") || !strings.Contains(err.Error(), "k8s") || strings.Contains(err.Error(), "尚未实现") {
-		t.Fatalf("run returned %v, want mode mismatch for %q with a suggestion to change --db", err, path)
+	before := checkInvariantsAndReadSnapshot(t, path)
+	output := requireStartupFailure(t, path, "--mode=k8s")
+	if !strings.Contains(output, `level=ERROR msg="platform failed" error=`) || !strings.Contains(output, path) ||
+		!strings.Contains(output, "另一个 --db") || !strings.Contains(output, "sim") ||
+		!strings.Contains(output, "k8s") || strings.Contains(output, "尚未实现") {
+		t.Fatalf("expected logged mode mismatch for %q with a suggestion to change --db, stderr: %s", path, output)
 	}
-	requireUnchangedOccupancy(t, path, before)
+	requireUnchangedStartupState(t, path, before)
 	requireStartup(t, path, "--mode=sim")
-	requireUnchangedOccupancy(t, path, before)
+	requireUnchangedStartupState(t, path, before)
 }
 
 func TestRunAcceptsScaleUp(t *testing.T) {
 	const expandedNodes = "--nodes=node-a:4,node-b:2,node-c:1"
 	path := filepath.Join(t.TempDir(), "platform.db")
 	requireStartup(t, path)
-	before := checkInvariantsAndReadOccupancy(t, path)
+	before := checkInvariantsAndReadSnapshot(t, path)
 	requireStartup(t, path, expandedNodes)
-	expanded := checkInvariantsAndReadOccupancy(t, path)
-	want := append(before, domain.NodeOccupancy{Name: "node-c", Capacity: 1, Free: 1, Slots: []domain.Slot{{Number: 0}}})
-	if !reflect.DeepEqual(expanded, want) {
-		t.Fatalf("expanded occupancy = %+v, want %+v", expanded, want)
+	expanded := checkInvariantsAndReadSnapshot(t, path)
+	want := append(before.Nodes, domain.NodeOccupancy{Name: "node-c", Capacity: 1, Free: 1, Slots: []domain.Slot{{Number: 0}}})
+	if !reflect.DeepEqual(expanded.Nodes, want) {
+		t.Fatalf("expanded occupancy = %+v, want %+v", expanded.Nodes, want)
 	}
 	requireStartup(t, path, expandedNodes)
-	requireUnchangedOccupancy(t, path, expanded)
+	requireUnchangedStartupState(t, path, expanded)
 }
 
 func TestRunRejectsScaleDownWithReport(t *testing.T) {
-	// Exercise main's real stderr and exit status. Listening first would fail
-	// on the invalid address and hide the topology conflict.
-	const dbEnv = "PLATFORM_TEST_SCALE_DOWN_DB"
-	if path := os.Getenv(dbEnv); path != "" {
-		os.Args = []string{"platform", "--db", path, "--nodes=node-a:1", "--addr=invalid"}
-		main()
-		return
-	}
-
 	path := filepath.Join(t.TempDir(), "platform.db")
 	before := seedStartupTasks(t, path, nil, startupRequest{"P", 1}, startupRequest{"Q", 2}, startupRequest{"X", 4})
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestRunRejectsScaleDownWithReport$")
-	cmd.Env = append(os.Environ(), dbEnv+"="+path)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
-		t.Fatalf("startup returned %v, want exit 1, stderr: %s", err, stderr.String())
-	}
-	output := stderr.String()
+	output := requireStartupFailure(t, path, "--nodes=node-a:1")
 	header, tasks, found := strings.Cut(output, "受影响任务\n")
 	if !found || !strings.Contains(header, path) || !strings.Contains(header, "node-a 4 → 1") ||
 		!strings.Contains(header, "node-b 2 → 无") || strings.Contains(output, "topology changed") {
@@ -227,28 +231,15 @@ func TestRunRejectsScaleDownWithReport(t *testing.T) {
 			t.Errorf("missing unique line for %s %s, stderr:\n%s", id, details, output)
 		}
 	}
-	checkUnchanged := func() {
-		t.Helper()
-		db, err := store.Open(t.Context(), path, store.Migrations())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer db.Close()
-		svc := service.New(db)
-		servicetest.CheckInvariants(t, svc, domain.RunnableFirst)
-		if got := servicetest.ReadSnapshot(t, svc); !reflect.DeepEqual(got, before) {
-			t.Fatalf("state changed: before %+v, after %+v", before, got)
-		}
-	}
-	checkUnchanged()
+	requireUnchangedStartupState(t, path, before)
 	requireStartup(t, path)
-	checkUnchanged()
+	requireUnchangedStartupState(t, path, before)
 }
 
 func TestRunLogsScaleUpAndScaleDownBeforeListenFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
 	requireStartup(t, path)
-	checkInvariantsAndReadOccupancy(t, path)
+	checkInvariantsAndReadSnapshot(t, path)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -278,9 +269,9 @@ func TestRunLogsScaleUpAndScaleDownBeforeListenFailure(t *testing.T) {
 	}
 
 	output := restart("node-c:1,node-a:6,node-b:2")
-	expanded := checkInvariantsAndReadOccupancy(t, path)
-	if len(expanded) != 3 || expanded[0].Capacity != 6 || expanded[2].Name != "node-c" {
-		t.Fatalf("scale-up did not commit before listen failure: %+v", expanded)
+	expanded := checkInvariantsAndReadSnapshot(t, path)
+	if len(expanded.Nodes) != 3 || expanded.Nodes[0].Capacity != 6 || expanded.Nodes[2].Name != "node-c" {
+		t.Fatalf("scale-up did not commit before listen failure: %+v", expanded.Nodes)
 	}
 	changes, _, found := strings.Cut(output, "startup scheduling committed before listen failure")
 	if !found || strings.Count(changes, "topology changed") != 2 ||
@@ -291,21 +282,21 @@ func TestRunLogsScaleUpAndScaleDownBeforeListenFailure(t *testing.T) {
 	if output := restart("node-a:6,node-b:2,node-c:1"); strings.Contains(output, "topology changed") {
 		t.Errorf("unchanged topology logged a change: %s", output)
 	}
-	requireUnchangedOccupancy(t, path, expanded)
+	requireUnchangedStartupState(t, path, expanded)
 
 	output = restart("node-a:4,node-b:2")
 	if !strings.Contains(output, "node=node-a from=6 to=4") || !strings.Contains(output, "node=node-c from=1 to=none") {
 		t.Errorf("missing capacity reduction or node removal in startup log: %s", output)
 	}
-	checkInvariantsAndReadOccupancy(t, path)
+	checkInvariantsAndReadSnapshot(t, path)
 }
 
 func TestRunAcceptsReorderedTopology(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
 	requireStartup(t, path)
-	before := checkInvariantsAndReadOccupancy(t, path)
+	before := checkInvariantsAndReadSnapshot(t, path)
 	requireStartup(t, path, "--nodes=node-b:2,node-a:4")
-	requireUnchangedOccupancy(t, path, before)
+	requireUnchangedStartupState(t, path, before)
 }
 
 type startupRequest struct {
