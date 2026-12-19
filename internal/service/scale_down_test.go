@@ -132,7 +132,7 @@ func TestScaleDownRejectedWithoutChanges(t *testing.T) {
 			p := startPlatform(t, path, nil, servicetest.WithTaskIDs())
 			servicetest.CheckInvariants(t, p.svc, domain.RunnableFirst)
 			violations := tc.seed(t, p.svc)
-			before := snapshot(t, p.svc)
+			before := servicetest.ReadSnapshot(t, p.svc)
 			p.checkAndClose()
 
 			err := requireRejectedRestart(t, path, before, domain.RunnableFirst, "--nodes="+tc.nodes)
@@ -148,13 +148,13 @@ func TestScaleDownAppliesChanges(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		nodes string
-		seed  func(*testing.T, *service.Service) platformState
+		seed  func(*testing.T, *service.Service) servicetest.Snapshot
 		limit int
 	}{
 		{
 			name:  "delete idle node and recompute queue reason without changing history",
 			nodes: "node-a:4",
-			seed: func(t *testing.T, svc *service.Service) platformState {
+			seed: func(t *testing.T, svc *service.Service) servicetest.Snapshot {
 				t1 := submitAndCheck(t, svc, "T1", 2)
 				t2 := submitAndCheck(t, svc, "T2", 2)
 				t3 := submitAndCheck(t, svc, "T3", 2)
@@ -163,15 +163,15 @@ func TestScaleDownAppliesChanges(t *testing.T) {
 				x := submitAndCheck(t, svc, "X", 4)
 				requireQueued(t, x, domain.QueueReason{Kind: domain.Fragmented, TotalFree: 4, MaxNodeFree: 2})
 				requirePlacement(t, t3, "node-a", 2, 3)
-				want := snapshot(t, svc)
+				want := servicetest.ReadSnapshot(t, svc)
 				slots := domain.EventDetails{NodeName: "node-b", SlotNumbers: []int{0, 1}}
-				for _, event := range want.history[t1.ID][1:] {
+				for _, event := range want.History[t1.ID][1:] {
 					if !reflect.DeepEqual(event.Details, slots) {
 						t.Fatalf("T1 %s details = %+v, want %+v", event.Kind, event.Details, slots)
 					}
 				}
-				want.nodes = want.nodes[:1]
-				want.tasks[3].QueueReason = &domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 2}
+				want.Nodes = want.Nodes[:1]
+				want.Tasks[3].QueueReason = &domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 2}
 				return want
 			},
 			limit: 4,
@@ -179,11 +179,11 @@ func TestScaleDownAppliesChanges(t *testing.T) {
 		{
 			name:  "shrink, expand and add nodes together",
 			nodes: "node-a:2,node-b:3,node-c:1",
-			seed: func(t *testing.T, svc *service.Service) platformState {
+			seed: func(t *testing.T, svc *service.Service) servicetest.Snapshot {
 				p := submitAndCheck(t, svc, "P", 1)
 				q := submitAndCheck(t, svc, "Q", 2)
-				want := snapshot(t, svc)
-				want.nodes = []domain.NodeOccupancy{
+				want := servicetest.ReadSnapshot(t, svc)
+				want.Nodes = []domain.NodeOccupancy{
 					{Name: "node-a", Capacity: 2, Slots: []domain.Slot{
 						{Number: 0, TaskID: q.ID}, {Number: 1, TaskID: q.ID},
 					}},
@@ -199,11 +199,11 @@ func TestScaleDownAppliesChanges(t *testing.T) {
 		{
 			name:  "rename idle node",
 			nodes: "node-a:4,node-z:2",
-			seed: func(t *testing.T, svc *service.Service) platformState {
+			seed: func(t *testing.T, svc *service.Service) servicetest.Snapshot {
 				a := submitAndCheck(t, svc, "A", 4)
 				requirePlacement(t, a, "node-a", 0, 1, 2, 3)
-				want := snapshot(t, svc)
-				want.nodes[1].Name = "node-z"
+				want := servicetest.ReadSnapshot(t, svc)
+				want.Nodes[1].Name = "node-z"
 				return want
 			},
 			limit: 4,
@@ -218,10 +218,10 @@ func TestScaleDownAppliesChanges(t *testing.T) {
 
 			restarted := startPlatform(t, path, []string{"--nodes=" + tc.nodes}, servicetest.WithTaskIDs(10))
 			servicetest.CheckInvariants(t, restarted.svc, domain.RunnableFirst)
-			if got := snapshot(t, restarted.svc); !reflect.DeepEqual(got, want) {
-				t.Fatalf("after restart = %+v, want %+v", got, want)
+			before := servicetest.ReadSnapshot(t, restarted.svc)
+			if !reflect.DeepEqual(before, want) {
+				t.Fatalf("after restart = %+v, want %+v", before, want)
 			}
-			before := snapshot(t, restarted.svc)
 			_, err := restarted.svc.Submit(t.Context(), "too large", tc.limit+1)
 			if exceeded, ok := errors.AsType[*service.LimitExceededError](err); !ok || exceeded.Limit != tc.limit {
 				t.Fatalf("oversized request returned %v, want limit %d", err, tc.limit)

@@ -19,7 +19,7 @@ import (
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
-func seedFullCluster(t *testing.T, path string) platformState {
+func seedFullCluster(t *testing.T, path string) servicetest.Snapshot {
 	t.Helper()
 	p := startPlatform(t, path, nil, servicetest.WithTaskIDs())
 	servicetest.CheckInvariants(t, p.svc, domain.RunnableFirst)
@@ -32,7 +32,7 @@ func seedFullCluster(t *testing.T, path string) platformState {
 	c := submit(t, p.svc, "C", 1)
 	servicetest.CheckInvariants(t, p.svc, domain.RunnableFirst)
 	requireQueued(t, c, domain.QueueReason{Kind: domain.InsufficientTotal})
-	before := snapshot(t, p.svc)
+	before := servicetest.ReadSnapshot(t, p.svc)
 	p.checkAndClose()
 	return before
 }
@@ -51,14 +51,14 @@ func TestScaleUpExtendsSlotsAndRaisesLimit(t *testing.T) {
 		}},
 		{Name: "node-b", Capacity: 2, Free: 2, Slots: []domain.Slot{{Number: 0}, {Number: 1}}},
 	}
-	if got := snapshot(t, p.svc).nodes; !reflect.DeepEqual(got, want) {
+	if got := servicetest.ReadSnapshot(t, p.svc).Nodes; !reflect.DeepEqual(got, want) {
 		t.Fatalf("occupancy after restart = %+v, want %+v", got, want)
 	}
 	task := submit(t, p.svc, "fits", 6)
 	servicetest.CheckInvariants(t, p.svc, domain.RunnableFirst)
 	requirePlacement(t, task, "node-a", 0, 1, 2, 3, 4, 5)
 
-	before := snapshot(t, p.svc)
+	before := servicetest.ReadSnapshot(t, p.svc)
 	_, err := p.svc.Submit(t.Context(), "too large", 7)
 	if exceeded, ok := errors.AsType[*service.LimitExceededError](err); !ok || exceeded.Limit != 6 {
 		t.Fatalf("request for 7 GPUs returned %v, want limit 6", err)
@@ -75,30 +75,30 @@ func TestScaleUpAdmitsQueuedTaskOnNewNode(t *testing.T) {
 		service.WithClock(func() time.Time { return at }))
 	servicetest.CheckInvariants(t, p.svc, domain.RunnableFirst)
 
-	after := snapshot(t, p.svc)
-	c := before.tasks[2]
+	after := servicetest.ReadSnapshot(t, p.svc)
+	c := before.Tasks[2]
 	c.Status, c.QueueReason, c.AdmittedAt = domain.Running, nil, &at
 	c.Placement = &domain.Placement{NodeName: "node-c", SlotNumbers: []int{0}}
-	wantTasks := []domain.Task{before.tasks[0], before.tasks[1], c}
-	if !reflect.DeepEqual(after.tasks, wantTasks) {
-		t.Errorf("tasks after restart = %+v, want %+v", after.tasks, wantTasks)
+	wantTasks := []domain.Task{before.Tasks[0], before.Tasks[1], c}
+	if !reflect.DeepEqual(after.Tasks, wantTasks) {
+		t.Errorf("tasks after restart = %+v, want %+v", after.Tasks, wantTasks)
 	}
-	wantNodes := append(before.nodes, domain.NodeOccupancy{
+	wantNodes := append(before.Nodes, domain.NodeOccupancy{
 		Name: "node-c", Capacity: 1, Free: 0, Slots: []domain.Slot{{Number: 0, TaskID: c.ID}},
 	})
-	if !reflect.DeepEqual(after.nodes, wantNodes) {
-		t.Errorf("occupancy after restart = %+v, want %+v", after.nodes, wantNodes)
+	if !reflect.DeepEqual(after.Nodes, wantNodes) {
+		t.Errorf("occupancy after restart = %+v, want %+v", after.Nodes, wantNodes)
 	}
-	wantHistory := before.history
+	wantHistory := before.History
 	wantHistory[c.ID] = append(wantHistory[c.ID], domain.TaskEvent{
 		Kind: domain.Admitted, OccurredAt: at, Details: domain.EventDetails{NodeName: "node-c", SlotNumbers: []int{0}},
 	})
-	if !reflect.DeepEqual(after.history, wantHistory) {
-		t.Errorf("history after restart = %+v, want %+v", after.history, wantHistory)
+	if !reflect.DeepEqual(after.History, wantHistory) {
+		t.Errorf("history after restart = %+v, want %+v", after.History, wantHistory)
 	}
 }
 
-func requireRejectedRestart(t *testing.T, path string, before platformState, originalQueue domain.QueuePolicy, args ...string) error {
+func requireRejectedRestart(t *testing.T, path string, before servicetest.Snapshot, originalQueue domain.QueuePolicy, args ...string) error {
 	t.Helper()
 	cfg, err := config.Parse(args)
 	if err != nil {
@@ -138,12 +138,12 @@ func TestScaleUpRollsBackAndCanRetry(t *testing.T) {
 			WHEN NEW.kind = 'ADMITTED' AND NEW.task_id = (SELECT id FROM tasks WHERE name = 'C')`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			restart := func(path string) platformState {
+			restart := func(path string) servicetest.Snapshot {
 				t.Helper()
 				p := startPlatform(t, path, []string{"--nodes=" + tc.nodes},
 					service.WithClock(func() time.Time { return fixedTime.Add(time.Hour) }))
 				servicetest.CheckInvariants(t, p.svc, domain.RunnableFirst)
-				after := snapshot(t, p.svc)
+				after := servicetest.ReadSnapshot(t, p.svc)
 				p.checkAndClose()
 				return after
 			}

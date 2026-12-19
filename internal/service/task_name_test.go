@@ -76,7 +76,7 @@ func TestRejectInvalidTaskName(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := startTasks(t, "", servicetest.WithTaskIDs())
 			submit(t, svc, "A", 2)
-			before := snapshot(t, svc)
+			before := servicetest.ReadSnapshot(t, svc)
 			_, err := svc.Submit(t.Context(), tc.input, 1)
 			requireUnchanged(t, svc, before)
 			invalid, ok := errors.AsType[*service.InvalidRequestError](err)

@@ -57,30 +57,30 @@ func taskByID(t *testing.T, tasks []domain.Task, id string) domain.Task {
 	return domain.Task{}
 }
 
-func completeAAndCheckAdmissionOfC(t *testing.T, svc *service.Service, a, b, c domain.Task, endedAt time.Time) platformState {
+func completeAAndCheckAdmissionOfC(t *testing.T, svc *service.Service, a, b, c domain.Task, endedAt time.Time) servicetest.Snapshot {
 	t.Helper()
 	bHistory := events(t, svc, b.ID)
 	completeTask(t, svc, a, endedAt)
 	requirePlacement(t, getTask(t, svc, c.ID), "node-a", 0)
-	after := snapshot(t, svc)
-	if got := taskByID(t, after.tasks, b.ID); !reflect.DeepEqual(got, b) || !reflect.DeepEqual(after.history[b.ID], bHistory) {
-		t.Errorf("B changed: %+v, events %+v", got, after.history[b.ID])
+	after := servicetest.ReadSnapshot(t, svc)
+	if got := taskByID(t, after.Tasks, b.ID); !reflect.DeepEqual(got, b) || !reflect.DeepEqual(after.History[b.ID], bHistory) {
+		t.Errorf("B changed: %+v, events %+v", got, after.History[b.ID])
 	}
-	requireTotalFree(t, after.nodes, 3)
+	requireTotalFree(t, after.Nodes, 3)
 	slots := domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0, 1, 2, 3}}
 	wantA := []domain.TaskEvent{
 		{Kind: domain.Submitted, OccurredAt: a.SubmittedAt, Details: domain.EventDetails{Name: "A", RequestedGPUs: 4}},
 		{Kind: domain.Admitted, OccurredAt: a.SubmittedAt, Details: slots},
 		{Kind: domain.TaskCompleted, OccurredAt: endedAt, Details: slots},
 	}
-	if got := after.history[a.ID]; !reflect.DeepEqual(got, wantA) {
+	if got := after.History[a.ID]; !reflect.DeepEqual(got, wantA) {
 		t.Errorf("A events = %+v, want %+v", got, wantA)
 	}
 	wantC := []domain.TaskEvent{
 		{Kind: domain.Submitted, OccurredAt: c.SubmittedAt, Details: domain.EventDetails{Name: "C", RequestedGPUs: 1}},
 		{Kind: domain.Admitted, OccurredAt: endedAt, Details: domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0}}},
 	}
-	if got := after.history[c.ID]; !reflect.DeepEqual(got, wantC) {
+	if got := after.History[c.ID]; !reflect.DeepEqual(got, wantC) {
 		t.Errorf("C events = %+v, want %+v", got, wantC)
 	}
 	return after
@@ -210,7 +210,7 @@ func TestCompleteRollsBackWhenAdmissionEventFails(t *testing.T) {
 	requirePlacement(t, a, "node-a", 0, 1, 2, 3)
 	requirePlacement(t, b, "node-b", 0, 1)
 	requireQueued(t, c, domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 0})
-	before := snapshot(t, svc)
+	before := servicetest.ReadSnapshot(t, svc)
 
 	// ABORT fails only the INSERT, leaving the service responsible for rollback.
 	db, err := sql.Open("sqlite", path)
@@ -305,7 +305,7 @@ func TestCompleteQueuedTaskReportsConflict(t *testing.T) {
 	submit(t, svc, "B", 2)
 	c := submit(t, svc, "C", 1)
 	requireQueued(t, c, domain.QueueReason{Kind: domain.InsufficientTotal})
-	before := snapshot(t, svc)
+	before := servicetest.ReadSnapshot(t, svc)
 
 	_, err := svc.Complete(t.Context(), c.ID)
 	want := service.StateConflictError{ID: c.ID, Status: domain.Queued, Operation: service.OperationComplete}
@@ -331,7 +331,7 @@ func testEndRequiresExactTaskID(t *testing.T, end func(*service.Service, context
 	}
 	submit(t, svc, "B", 2)
 	submit(t, svc, "C", 1)
-	before := snapshot(t, svc)
+	before := servicetest.ReadSnapshot(t, svc)
 
 	for _, key := range []string{
 		"00000000-0000-4000-8000-000000000004",

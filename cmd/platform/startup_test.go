@@ -245,7 +245,7 @@ func TestRunRejectsScaleDownWithReport(t *testing.T) {
 	checkUnchanged()
 }
 
-func TestRunLogsScaleUpBeforeListenFailure(t *testing.T) {
+func TestRunLogsScaleUpAndScaleDownBeforeListenFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
 	requireStartup(t, path)
 	checkInvariantsAndReadOccupancy(t, path)
