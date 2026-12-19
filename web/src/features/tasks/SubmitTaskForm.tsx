@@ -1,29 +1,9 @@
 import { useMutation } from "@tanstack/react-query";
 import { Alert, Button, Form, Input } from "antd";
 import { useRef } from "react";
-import {
-  ApiError,
-  type ApiClient,
-  type TaskSubmission,
-} from "../../api/client";
+import type { ApiClient, TaskSubmission } from "../../api/client";
 import { taskLocation } from "./display";
-
-function rejectedSubmission(error: Error | null) {
-  if (!(error instanceof ApiError)) return;
-  if (error.code === "GPU_REQUEST_EXCEEDS_LIMIT") {
-    return {
-      field: "requestedGpus",
-      message: `${error.message}，单节点最多 ${error.details?.limit} 个`,
-    };
-  }
-  if (error.code === "INVALID_ARGUMENT") {
-    const field = error.details?.field;
-    return {
-      field: field === "name" || field === "requestedGpus" ? field : null,
-      message: error.message,
-    };
-  }
-}
+import { rejectedSubmission } from "./feedback";
 
 export function SubmitTaskForm({
   api,

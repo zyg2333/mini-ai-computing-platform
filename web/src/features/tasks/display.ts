@@ -2,6 +2,10 @@ import type { components } from "../../api/schema";
 
 export type Task = components["schemas"]["Task"];
 
+export function taskLabel(task: Task) {
+  return `${task.name} · ${task.id.slice(0, 8)}`;
+}
+
 export function taskLocation({ placement, queueReason }: Task) {
   if (placement) {
     const { nodeName, slots } = placement;

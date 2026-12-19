@@ -7,6 +7,8 @@ export type TaskSubmission = Omit<SubmitTask, "requestedGpus"> & {
   requestedGpus: string;
 };
 type ErrorBody = components["schemas"]["Error"];
+export type TaskOperation =
+  components["schemas"]["StateConflict"]["details"]["operation"];
 
 export class ApiError extends Error {
   readonly kind: "api" | "connection";
@@ -71,6 +73,14 @@ export function createApiClient(fetch?: ClientOptions["fetch"]) {
         client.POST("/api/tasks", {
           body: { ...fields, requestedGpus: Number(requestedGpus) },
           bodySerializer: (task) => serializeTask(task, requestedGpus),
+          signal: AbortSignal.timeout(3000),
+        }),
+      );
+    },
+    changeTask({ id, operation }: { id: string; operation: TaskOperation }) {
+      return readResponse(
+        client.POST(`/api/tasks/{id}/${operation}`, {
+          params: { path: { id } },
           signal: AbortSignal.timeout(3000),
         }),
       );

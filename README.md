@@ -1,6 +1,6 @@
 # Mini AI Computing Platform
 
-轻量级 GPU 任务管理与调度平台。目前支持配置模拟节点拓扑，启动时核对执行模式和拓扑。可以通过 `/healthz` 确认数据库是否可用，在首页控制台查看后端连接状态、版本、执行模式和调度策略，提交任务并查看放行位置或排队原因。本地运行和测试无需 GPU 或 Kubernetes 集群。
+轻量级 GPU 任务管理与调度平台。目前支持配置模拟节点拓扑，启动时核对执行模式和拓扑。可以通过 `/healthz` 确认数据库是否可用，在首页控制台查看后端连接状态、版本、执行模式和调度策略，提交、完成或取消任务，查看放行位置或排队原因。本地运行和测试无需 GPU 或 Kubernetes 集群。
 
 Go 单进程提供 HTTP 接口，用 SQLite 在本地持久化数据，省去单独部署数据库的步骤。React 控制台使用 Ant Design 组件，通过 TanStack Query 查询系统信息和任务列表。前端 TypeScript 类型从 [OpenAPI 契约](api/openapi.yaml) 生成，Go 测试用同一份契约校验实际响应。
 
@@ -32,9 +32,13 @@ make run
 | [/api/system](http://localhost:8080/api/system) | 返回含 `version`、`schemaVersion`、`mode`、`queuePolicy` 和 `placement` 的 JSON |
 | [GET /api/tasks](http://localhost:8080/api/tasks) | 返回最近提交的 20 项任务、总数和各状态计数 |
 | `POST /api/tasks` | 提交 `{"name":"train-v1","requestedGpus":4}`，接受后返回 HTTP 201 和任务视图 |
+| `POST /api/tasks/{id}/complete` | 完成运行中的任务，返回 `{changed, task}` |
+| `POST /api/tasks/{id}/cancel` | 取消排队中或运行中的任务，返回 `{changed, task}` |
 | [GET /api/cluster](http://localhost:8080/api/cluster) | 返回各节点的容量、空闲量和槽位归属，以及总容量、全局空闲和单节点最多空闲 |
 
 提交时，平台先去掉任务名称首尾的空白，再校验长度和允许的字符。在空库和默认拓扑下，依次提交 A（4 个 GPU）、B（2 个）、C（1 个）。A 和 B 分别在 node-a 和 node-b 运行，C 排队并显示“总量不足，全局空闲 0 个”。任务表格第一行是 C，概览显示运行 2、排队 1、全局空闲 0。节点占用中 node-a 的 4 个槽位都显示 A，刚拿到槽位时会描边高亮 3 秒。如果提示提交结果未知，请先查看列表，重复提交会创建新任务。
+
+点击 A 行的“完成”，C 会自动在 node-a 槽位 0 运行，全局空闲变为 3。点击 C 行的“取消”并确认后，全局空闲变为 4，B 仍在运行。完成或取消的结果未知时，可点“重试”重发同一操作。任务已处于目标状态时会提示“无变化”，接口返回 HTTP 200 和 `changed=false`。
 
 按 **Ctrl+C** 停止服务。只需构建时运行 `make build`，产物为 `.local/bin/platform` 和 `web/dist/`。
 
@@ -83,7 +87,7 @@ make run
 
 ## 已知限制与后续工作
 
-- 控制台会在首次加载、提交成功或提交结果未知时查询任务列表和节点占用。暂时只显示最新 20 项，尚未提供轮询、翻页、完成和取消。
+- 控制台在首次加载、提交成功、提交结果未知以及每次完成或取消请求结束后查询任务列表和节点占用。任务列表暂时只显示最新 20 项，尚未提供轮询和翻页。
 - 冒烟测试验证首页时只核对 HTML，不执行页面脚本。浏览器端到端测试留给后续工单。
 - Kubernetes 技术门禁已于 2026-12-17 完成，选定路线 K，证据见 [门禁证据](docs/evidence/k8s-gate.md)。平台尚未接入集群执行。门禁原型 `cmd/k8s-gate` 和 `scripts/kind/` 仅用于实验，需要单独准备 kind 集群，默认运行和测试不依赖它们。
 - 静态资源的打包方式尚未确定，容器构建留到交付阶段。目前需要本地工具链构建，运行时要保留 `web/dist/`。

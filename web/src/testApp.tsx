@@ -108,6 +108,7 @@ export function renderApp({
   const api = createApiClient(async (request) => {
     const path = new URL(request.url).pathname;
     if (path !== "/api/system") requests.push(`${request.method} ${path}`);
+    if (tasks && path.startsWith("/api/tasks/")) return tasks(request);
     switch (path) {
       case "/api/system":
         return system ? system(request) : Response.json(systemInfo());

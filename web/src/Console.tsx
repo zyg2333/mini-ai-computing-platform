@@ -12,6 +12,10 @@ import { useTasks } from "./features/tasks/useTasks";
 export function Console({ api }: { api: ApiClient }) {
   const { tasks, refreshTasks } = useTasks(api);
   const { cluster, refreshCluster } = useCluster(api);
+  function refreshAfterWrite() {
+    void refreshTasks();
+    void refreshCluster();
+  }
   const counts = tasks.data?.statusCounts;
   const resources = cluster.data;
   const overview = [
@@ -48,16 +52,10 @@ export function Console({ api }: { api: ApiClient }) {
         </section>
         <NodeOccupancy query={cluster} />
         <Panel title="提交任务">
-          <SubmitTaskForm
-            api={api}
-            refresh={() => {
-              void refreshTasks();
-              void refreshCluster();
-            }}
-          />
+          <SubmitTaskForm api={api} refresh={refreshAfterWrite} />
         </Panel>
         <Panel title="任务">
-          <TaskTable query={tasks} />
+          <TaskTable query={tasks} api={api} refresh={refreshAfterWrite} />
         </Panel>
       </main>
     </>
