@@ -10,6 +10,7 @@ const root = join(import.meta.dirname, "..");
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 const revision = git(root, "rev-parse", "--verify", "HEAD");
 const go = promisify(execFile);
+/** @type {NodeJS.ProcessEnv} */
 const env = { ...process.env, GOFLAGS: "", GOWORK: "off", GORACE: "" };
 delete env.TASK_RELIABILITY_EXTRA_SEEDS;
 const interrupt = new AbortController();
@@ -20,11 +21,11 @@ for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) {
 const full = ["./internal/...", "./cmd/platform"];
 const concurrent = ["./internal/service", "-run", "^TestConcurrent(CompleteAndCancel|Completions)$"];
 const variants = [
-    ["基准", null, 20],
-    ["A 只删写锁", "remove-lock", 20],
-    ["B 删锁加先读后写", "read-before-write", 20],
-    ["跳过重调度", "skip-reschedule", 0],
-    ["重复释放", "double-release", 0],
+    { name: "基准", patch: null, repeats: 20 },
+    { name: "A 只删写锁", patch: "remove-lock", repeats: 20 },
+    { name: "B 删锁加先读后写", patch: "read-before-write", repeats: 20 },
+    { name: "跳过重调度", patch: "skip-reschedule", repeats: 0 },
+    { name: "重复释放", patch: "double-release", repeats: 0 },
 ];
 
 // Go 1.27 marks t.Error/Fatal separately from t.Log in -json mode. An
@@ -81,16 +82,18 @@ async function run(cwd, label, args, expected) {
     const result = await go("go", ["test", "-race", "-count=1", "-json", ...args],
         { cwd, env, signal, maxBuffer: 64 * 1024 * 1024 }).catch(error => error);
     signal.throwIfAborted();
-    let events;
     try {
-        events = result.stdout.trimEnd().split("\n").map(line => JSON.parse(line));
+        if (result.signal || (result.code !== undefined && result.code !== 1)) {
+            throw Error(`go test 异常退出 (${result.signal ?? result.code})`);
+        }
+        const events = result.stdout.trimEnd().split("\n").map(line => JSON.parse(line));
         const round = evaluate(events, result.code ?? 0, expected);
         const winners = events.find(e => e.Output?.includes("winners:"))?.Output.trim();
         console.log(`[${label}] ${round.failed.length ? "失败" : "通过"}`, winners ?? "");
         return { ...round, label };
     } catch (error) {
         console.error(`[${label}] 实验无效`, error.message);
-        return { label, invalid: error.message, failed: [] };
+        return { label, invalid: error.message, status: null, failed: [] };
     } finally {
         if (process.argv.includes("--verbose")) console.log(`--- ${label} ---\n${result.stdout}`);
         if (result.stderr) console.error(result.stderr);
@@ -137,7 +140,7 @@ function summary(name, rounds) {
 async function experiment(tmp) {
     const summaries = [];
     let baseline, expectedConcurrent;
-    for (const [name, patch, repeats] of variants) {
+    for (const { name, patch, repeats } of variants) {
         const cwd = join(tmp, patch ?? "baseline");
         git(root, "worktree", "add", "--quiet", "--detach", cwd, revision);
         try {
