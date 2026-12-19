@@ -3,7 +3,8 @@ import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
 import { freeCluster, occupy, renderApp, taskPage } from "./testApp";
 
-type Task = components["schemas"]["Task"];
+// 列表和写操作返回的任务视图不带事件，只有详情接口返回事件。
+type Task = components["schemas"]["Task"] & { events?: never };
 type TaskDetail = components["schemas"]["TaskDetail"];
 type TaskEvent = components["schemas"]["TaskEvent"];
 
@@ -42,19 +43,51 @@ function submitted(task: Task): TaskEvent {
   };
 }
 
+function admitted(task: Task): TaskEvent {
+  return {
+    kind: "ADMITTED",
+    occurredAt: task.admittedAt!,
+    details: task.placement!,
+  };
+}
+
 function detail(task: Task, ...events: TaskEvent[]): TaskDetail {
   return { ...task, events: [submitted(task), ...events] };
 }
 
-const completedA = detail(
-  { ...a, status: "COMPLETED", placement: null, endedAt: at(5) },
-  { kind: "ADMITTED", occurredAt: at(0), details: a.placement! },
-  { kind: "COMPLETED", occurredAt: at(5), details: { released: a.placement } },
-);
-const canceledC = detail(
-  { ...c, status: "CANCELED", queueReason: null, endedAt: at(4) },
-  { kind: "CANCELED", occurredAt: at(4), details: { released: null } },
-);
+/** 运行中的任务结束后的视图：保留放行时间，不再有放置。 */
+function ended(task: Task, status: "COMPLETED" | "CANCELED"): Task {
+  return { ...task, status, placement: null, endedAt: at(5) };
+}
+
+const completedA = ended(a, "COMPLETED");
+const completedADetail = detail(completedA, admitted(a), {
+  kind: "COMPLETED",
+  occurredAt: at(5),
+  details: { released: a.placement },
+});
+const canceledC: Task = {
+  ...c,
+  status: "CANCELED",
+  queueReason: null,
+  endedAt: at(4),
+};
+const canceledCDetail = detail(canceledC, {
+  kind: "CANCELED",
+  occurredAt: at(4),
+  details: { released: null },
+});
+
+type TaskChange = components["schemas"]["TaskChange"];
+
+/** 按请求的操作返回对应任务的结束视图，`changed` 相同。 */
+function changes(results: { complete?: Task; cancel?: Task }, changed = true) {
+  return (request: Request) => {
+    const operation = request.url.endsWith("/complete") ? "complete" : "cancel";
+    const task = results[operation]!;
+    return Response.json({ changed, task } satisfies TaskChange);
+  };
+}
 
 /** 按路径返回列表和详情；写操作交给 `write`。 */
 function server(
@@ -98,7 +131,7 @@ test("点击任务行打开详情，显示可复制的完整 ID、字段和事�
   renderApp({
     tasks: server(
       () => [canceledC, completedA],
-      () => [canceledC, completedA],
+      () => [canceledCDetail, completedADetail],
     ),
   });
   fireEvent.click(await screen.findByText("A · a0123456"));
@@ -134,20 +167,9 @@ const b: Task = {
   admittedAt: at(1),
   placement: { nodeName: "node-b", slots: [0, 1] },
 };
-const runningA = detail(a, {
-  kind: "ADMITTED",
-  occurredAt: at(0),
-  details: a.placement!,
-});
-const runningB = detail(b, {
-  kind: "ADMITTED",
-  occurredAt: at(1),
-  details: b.placement!,
-});
-
-function changed(task: Task): components["schemas"]["TaskChange"] {
-  return { changed: true, task };
-}
+const runningA = detail(a, admitted(a));
+const runningB = detail(b, admitted(b));
+const canceledA = ended(a, "CANCELED");
 
 test.each([
   ["完成", null],
@@ -158,7 +180,7 @@ test.each([
     tasks: server(
       () => [a],
       () => [runningA],
-      () => Response.json(changed(completedA)),
+      changes({ complete: completedA, cancel: canceledA }),
     ),
   });
   await screen.findByText("A · a0123456");
@@ -175,11 +197,11 @@ test("打开一项任务的详情时，在另一行取消任务，请求发给�
   let canceled = false;
   const { requests } = renderApp({
     tasks: server(
-      () => [b, canceled ? { ...a, status: "CANCELED" } : a],
+      () => [b, canceled ? canceledA : a],
       () => [runningA, runningB],
-      () => {
+      (request) => {
         canceled = true;
-        return Response.json(changed({ ...a, status: "CANCELED" }));
+        return changes({ cancel: canceledA })(request);
       },
     ),
   });
@@ -211,18 +233,11 @@ test("打开排队任务 C 的详情后在表格中完成 A，抽屉仍显示 C�
       () => (done ? [runningC, b, completedA] : [c, b, a]),
       () =>
         done
-          ? [
-              detail(runningC, {
-                kind: "ADMITTED",
-                occurredAt: at(5),
-                details: runningC.placement!,
-              }),
-              completedA,
-            ]
+          ? [detail(runningC, admitted(runningC)), completedADetail]
           : [detail(c), runningA],
-      () => {
+      (request) => {
         done = true;
-        return Response.json(changed(completedA));
+        return changes({ complete: completedA })(request);
       },
     ),
   });
@@ -250,13 +265,13 @@ test("打开排队任务 C 的详情后在表格中完成 A，抽屉仍显示 C�
   ]);
 });
 
+// 页面仍显示 A 在运行，但别处已经取消了它。
 const conflict: components["schemas"]["StateConflict"] = {
   code: "STATE_CONFLICT",
-  message: "任务当前为 COMPLETED，无法取消",
-  details: { taskId: a.id, status: "COMPLETED", operation: "cancel" },
+  message: "任务当前为 CANCELED，无法标记为完成",
+  details: { taskId: a.id, status: "CANCELED", operation: "complete" },
 };
 
-const unchanged = { changed: false, task: completedA };
 const notFound = () =>
   Response.json(
     { code: "TASK_NOT_FOUND", message: "找不到这项任务" },
@@ -264,10 +279,10 @@ const notFound = () =>
   );
 
 test.each([
-  ["完成", "changed=false", () => Response.json(unchanged)],
+  ["完成", "changed=false", changes({ complete: completedA }, false)],
   ["完成", "409", () => Response.json(conflict, { status: 409 })],
   ["完成", "404", notFound],
-  ["取消", "changed=false", () => Response.json(unchanged)],
+  ["取消", "changed=false", changes({ cancel: canceledA }, false)],
 ] as const)(
   "详情打开时%s得到 %s，重新请求列表、节点占用和详情",
   async (action, _, write) => {
@@ -321,6 +336,8 @@ function slots(node: string) {
   });
   return within(card).getAllByRole("listitem");
 }
+
+const canceledB = ended(b, "CANCELED");
 
 const occupied = occupy(
   occupy(freeCluster(["node-a", 4], ["node-b", 2]), "node-a", [0, 1, 2, 3], a),
@@ -393,7 +410,8 @@ test("两项操作同时进行时打开详情，先结束的操作也刷新打�
       (request) =>
         new Promise((resolve) => {
           const path = new URL(request.url).pathname;
-          settle.set(path, () => resolve(Response.json(changed(completedA))));
+          const respond = changes({ complete: completedA, cancel: canceledB });
+          settle.set(path, () => resolve(respond(request)));
         }),
     ),
   });
