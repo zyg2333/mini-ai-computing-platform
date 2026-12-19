@@ -123,8 +123,8 @@ test("状态按钮显示全量计数，单选后只请求该状态，选择全�
   expect(filter("已完成 1")).toBeTruthy();
   expect(filter("已取消 0")).toBeTruthy();
   fireEvent.click(filter("排队 1"));
-  await table.findByText("X · b0123456");
-  expect(table.queryByText("RUNNING")).toBeNull();
+  await waitFor(() => expect(table.queryByText("RUNNING")).toBeNull());
+  expect(table.getByText("X · b0123456")).toBeTruthy();
   expect(filter("排队 1").getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(filter("运行 1"));
   await table.findByText("train-v1 · d4e5f6a7");
@@ -133,7 +133,7 @@ test("状态按钮显示全量计数，单选后只请求该状态，选择全�
   await waitFor(() =>
     expect(filters).toEqual([[], ["QUEUED"], ["RUNNING"], []]),
   );
-  expect(table.getByText("COMPLETED")).toBeTruthy();
+  await table.findByText("COMPLETED");
 });
 
 test("点击列标题按提交顺序、GPU 或等待时长排序，再次点击切换方向", async () => {
@@ -157,10 +157,12 @@ test("点击列标题按提交顺序、GPU 或等待时长排序，再次点击�
   ]) {
     fireEvent.click(header(title));
     await waitFor(() => expect(sorts.at(-1)).toEqual([sort, order]));
-    await table.findByText("RUNNING");
-    expect(header(title).getAttribute("aria-sort")).toBe(
-      order === "asc" ? "ascending" : "descending",
+    await waitFor(() =>
+      expect(header(title).getAttribute("aria-sort")).toBe(
+        order === "asc" ? "ascending" : "descending",
+      ),
     );
+    expect(table.getByText("RUNNING")).toBeTruthy();
   }
 });
 
@@ -171,6 +173,107 @@ function numberedTasks(task: Task, count: number) {
     id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,
   }));
 }
+
+test("翻页期间和失败后保留上一页及计数，重新加载请求目标页", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 0, 1, 9, 5, 3));
+  const tasks = numberedTasks(queued, 25).reverse();
+  const pages: string[] = [];
+  let respond!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    respond = resolve;
+  });
+  renderApp({
+    tasks: async (request) => {
+      const params = new URL(request.url).searchParams;
+      pages.push(params.get("page") ?? "1");
+      if (pages.length === 2) return pending;
+      return Response.json(queryTaskPage(params, tasks));
+    },
+  });
+  const table = within(screen.getByRole("region", { name: "任务" }));
+  const overview = within(screen.getByRole("region", { name: "概览" }));
+  const count = overview.getByText("排队").nextElementSibling!;
+  const second = await table.findByLabelText("页 2");
+  vi.setSystemTime(new Date(2026, 0, 1, 9, 6, 0));
+  fireEvent.click(second);
+  await waitFor(() => expect(pages).toEqual(["1", "2"]));
+  function expectFirstPage() {
+    expect(count.textContent).toBe("25");
+    expect(table.getByText("T25 · 00000000")).toBeTruthy();
+    expect(table.getByText("排队 25")).toBeTruthy();
+    expect(table.getByLabelText("页 2")).toBeTruthy();
+    expect(table.getByLabelText("页 1").getAttribute("aria-current")).toBe(
+      "page",
+    );
+  }
+  expectFirstPage();
+  respond(
+    Response.json(
+      { code: "INTERNAL", message: "Internal Server Error" },
+      { status: 500 },
+    ),
+  );
+  await table.findByText("未能更新，以下为 09:05:03 的数据");
+  expectFirstPage();
+  expect(Number(getComputedStyle(count).opacity || "1")).toBeLessThan(1);
+  fireEvent.click(table.getByText("重新加载"));
+  await table.findByText("T5 · 00000000");
+  expect(table.queryByRole("alert")).toBeNull();
+  expect(table.getByLabelText("页 2").getAttribute("aria-current")).toBe(
+    "page",
+  );
+  expect(Number(getComputedStyle(count).opacity || "1")).toBe(1);
+  expect(pages).toEqual(["1", "2", "2"]);
+});
+
+test("切换筛选失败后保留原筛选，重选目标可恢复，排序失败也不改动已显示的条件", async () => {
+  const requests: string[] = [];
+  renderApp({
+    tasks: async (request) => {
+      const params = new URL(request.url).searchParams;
+      requests.push(`${params.get("status") ?? "ALL"} ${params.get("sort")}`);
+      if (requests.length === 2 || requests.length === 4) {
+        throw new TypeError("Failed to fetch");
+      }
+      return Response.json(queryTaskPage(params, [queued, running]));
+    },
+  });
+  const table = within(screen.getByRole("region", { name: "任务" }));
+  await table.findByText("RUNNING");
+  const filter = (name: string) => table.getByRole("button", { name });
+  fireEvent.click(filter("排队 1"));
+  await table.findByText(/未能更新/);
+  expect(filter("全部 2").getAttribute("aria-pressed")).toBe("true");
+  expect(table.getByText("RUNNING")).toBeTruthy();
+  fireEvent.click(filter("排队 1"));
+  await waitFor(() => expect(requests).toHaveLength(3));
+  await waitFor(() => expect(table.queryByText("RUNNING")).toBeNull());
+  expect(filter("排队 1").getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(table.getByRole("columnheader", { name: "GPU" }));
+  await table.findByText(/未能更新/);
+  expect(table.getByText("QUEUED")).toBeTruthy();
+  expect(
+    table
+      .getByRole("columnheader", { name: "提交时间" })
+      .getAttribute("aria-sort"),
+  ).toBe("descending");
+  fireEvent.click(table.getByText("重新加载"));
+  await waitFor(() =>
+    expect(
+      table
+        .getByRole("columnheader", { name: "GPU" })
+        .getAttribute("aria-sort"),
+    ).toBe("descending"),
+  );
+  expect(requests).toEqual([
+    "ALL submitted",
+    "QUEUED submitted",
+    "QUEUED submitted",
+    "QUEUED requestedGpus",
+    "QUEUED requestedGpus",
+  ]);
+});
 
 test("排队任务从 41 项降到 21 项，第 3 页为空时自动请求第 2 页", async () => {
   const tasks = numberedTasks(queued, 41);

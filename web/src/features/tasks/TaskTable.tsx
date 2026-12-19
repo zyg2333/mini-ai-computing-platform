@@ -1,4 +1,4 @@
-import { useMutation, type UseQueryResult } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import {
   Button,
   notification,
@@ -20,7 +20,7 @@ import {
   waitDuration,
 } from "./display";
 import { changeFeedback, type TaskAction } from "./feedback";
-import type { TaskListView } from "./useTasks";
+import type { TaskListView, useTasks } from "./useTasks";
 
 function columns(view: TaskListView): TableColumnsType<Task> {
   function sortable(key: TaskListView["sort"]) {
@@ -183,9 +183,9 @@ export function TaskTable({
   onOpenTask,
   onHover,
 }: {
-  query: UseQueryResult<TaskList>;
+  query: ReturnType<typeof useTasks>["tasks"];
   view: TaskListView;
-  onViewChange: (view: TaskListView) => void;
+  onViewChange: (changes: Partial<TaskListView>) => void;
   api: ApiClient;
   refresh: () => void;
   /** 详情抽屉中打开的任务。 */
@@ -250,9 +250,9 @@ export function TaskTable({
         counts={query.data?.statusCounts}
         stale={query.isRefetchError}
         selected={view.status}
-        onSelect={(status) => onViewChange({ ...view, status, page: 1 })}
+        onSelect={(status) => onViewChange({ status, page: 1 })}
       />
-      {!query.isLoadingError && (
+      {(!query.isError || query.data) && (
         <Table<Task>
           className={query.isRefetchError ? "stale-data" : undefined}
           rowKey="id"
@@ -266,17 +266,16 @@ export function TaskTable({
           })}
           tableLayout="fixed"
           dataSource={query.data?.items}
-          loading={query.isPending}
+          loading={query.loading}
           columns={[...columns(view), actions]}
           sortDirections={["descend", "ascend", "descend"]}
           onChange={(pagination, _, sorter, { action }) => {
             if (action === "paginate") {
-              onViewChange({ ...view, page: pagination.current ?? 1 });
+              onViewChange({ page: pagination.current ?? 1 });
               return;
             }
             if (Array.isArray(sorter) || !sorter.order) return;
             onViewChange({
-              ...view,
               page: 1,
               sort: sorter.columnKey as TaskListView["sort"],
               order: sorter.order === "ascend" ? "asc" : "desc",
