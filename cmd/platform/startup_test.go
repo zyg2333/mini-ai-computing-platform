@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -23,6 +27,30 @@ import (
 
 // Graceful shutdown waits for connections the client keeps open.
 var startupClient = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+
+// Run the real entry point in a child process so startup tests can check
+// both the exit status and stderr, including the choice of log format.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "run-platform" {
+		os.Args = os.Args[1:]
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func requireStartupFailure(t *testing.T, path, arg string) string {
+	t.Helper()
+	// Listening first would fail on the invalid address and hide the intended error.
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "run-platform", "--db", path, "--addr=invalid", arg)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 1 {
+		t.Fatalf("startup returned %v, want exit 1, stderr: %s", err, stderr.String())
+	}
+	return stderr.String()
+}
 
 // Wait for the server to be ready before asking run to shut down. The served
 // system information must report the startup flags.
@@ -111,24 +139,22 @@ func TestRunServesConfiguredModeAndSchedulingPolicies(t *testing.T) {
 }
 
 // Observe the saved state before another startup can initialize it.
-func nodeOccupancy(t *testing.T, path string) []domain.NodeOccupancy {
+func checkInvariantsAndReadSnapshot(t *testing.T, path string) servicetest.Snapshot {
 	t.Helper()
 	db, err := store.Open(t.Context(), path, store.Migrations())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	nodes, err := service.New(db).NodeOccupancy(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return nodes
+	svc := service.New(db)
+	servicetest.CheckInvariants(t, svc, domain.RunnableFirst)
+	return servicetest.ReadSnapshot(t, svc)
 }
 
-func requireUnchangedOccupancy(t *testing.T, path string, before []domain.NodeOccupancy) {
+func requireUnchangedStartupState(t *testing.T, path string, before servicetest.Snapshot) {
 	t.Helper()
-	if got := nodeOccupancy(t, path); !reflect.DeepEqual(got, before) {
-		t.Fatalf("occupancy changed from %+v to %+v", before, got)
+	if got := checkInvariantsAndReadSnapshot(t, path); !reflect.DeepEqual(got, before) {
+		t.Fatalf("state changed: before %+v, after %+v", before, got)
 	}
 }
 
@@ -138,13 +164,13 @@ func TestRunRejectsUnimplementedModeWithoutInitializingDatabase(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "k8s") || !strings.Contains(err.Error(), "尚未实现") {
 		t.Fatalf("run returned %v, want unimplemented k8s mode", err)
 	}
-	if got := nodeOccupancy(t, path); len(got) != 0 {
+	if got := checkInvariantsAndReadSnapshot(t, path).Nodes; len(got) != 0 {
 		t.Fatalf("rejected startup saved nodes: %+v", got)
 	}
 
 	name := strings.Repeat("x", 63)
 	requireStartup(t, path, "--mode=sim", "--nodes="+name+":64")
-	got := nodeOccupancy(t, path)
+	got := checkInvariantsAndReadSnapshot(t, path).Nodes
 	if len(got) != 1 || got[0].Name != name || got[0].Capacity != 64 || got[0].Free != 64 || len(got[0].Slots) != 64 {
 		t.Fatalf("unexpected occupancy after retry with sim: %+v", got)
 	}
@@ -153,51 +179,134 @@ func TestRunRejectsUnimplementedModeWithoutInitializingDatabase(t *testing.T) {
 func TestRunRejectsModeChangeBeforeCheckingImplementation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
 	requireStartup(t, path, "--mode=sim")
-	before := nodeOccupancy(t, path)
-	err := run(t.Context(), []string{"--addr=invalid", "--db", path, "--mode=k8s"})
-	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "另一个 --db") ||
-		!strings.Contains(err.Error(), "sim") || !strings.Contains(err.Error(), "k8s") || strings.Contains(err.Error(), "尚未实现") {
-		t.Fatalf("run returned %v, want mode mismatch for %q with a suggestion to change --db", err, path)
+	before := checkInvariantsAndReadSnapshot(t, path)
+	output := requireStartupFailure(t, path, "--mode=k8s")
+	if !strings.Contains(output, `level=ERROR msg="platform failed" error=`) || !strings.Contains(output, path) ||
+		!strings.Contains(output, "另一个 --db") || !strings.Contains(output, "sim") ||
+		!strings.Contains(output, "k8s") || strings.Contains(output, "尚未实现") {
+		t.Fatalf("expected logged mode mismatch for %q with a suggestion to change --db, stderr: %s", path, output)
 	}
-	requireUnchangedOccupancy(t, path, before)
+	requireUnchangedStartupState(t, path, before)
 	requireStartup(t, path, "--mode=sim")
-	requireUnchangedOccupancy(t, path, before)
+	requireUnchangedStartupState(t, path, before)
 }
 
-func TestRunRejectsChangedTopologyAndPreservesOccupancy(t *testing.T) {
-	for _, nodes := range []string{
-		"node-a:4",
-		"node-a:4,node-b:2,node-c:1",
-		"node-a:4,node-c:2",
-		"node-a:2,node-b:2",
-		"node-a:2,node-b:4",
-	} {
-		t.Run(nodes, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "platform.db")
-			requireStartup(t, path)
-			before := nodeOccupancy(t, path)
-			err := run(t.Context(), []string{"--addr=invalid", "--db", path, "--nodes=" + nodes})
-			if err == nil || !strings.Contains(err.Error(), "拓扑变化的对账尚未实现") {
-				t.Fatalf("run returned %v, want rejection of topology change", err)
-			}
-			requireUnchangedOccupancy(t, path, before)
-			requireStartup(t, path)
-			requireUnchangedOccupancy(t, path, before)
-		})
+func TestRunAcceptsScaleUp(t *testing.T) {
+	const expandedNodes = "--nodes=node-a:4,node-b:2,node-c:1"
+	path := filepath.Join(t.TempDir(), "platform.db")
+	requireStartup(t, path)
+	before := checkInvariantsAndReadSnapshot(t, path)
+	requireStartup(t, path, expandedNodes)
+	expanded := checkInvariantsAndReadSnapshot(t, path)
+	want := append(before.Nodes, domain.NodeOccupancy{Name: "node-c", Capacity: 1, Free: 1, Slots: []domain.Slot{{Number: 0}}})
+	if !reflect.DeepEqual(expanded.Nodes, want) {
+		t.Fatalf("expanded occupancy = %+v, want %+v", expanded.Nodes, want)
 	}
+	requireStartup(t, path, expandedNodes)
+	requireUnchangedStartupState(t, path, expanded)
+}
+
+func TestRunRejectsScaleDownWithReport(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "platform.db")
+	before := seedStartupTasks(t, path, nil, startupRequest{"P", 1}, startupRequest{"Q", 2}, startupRequest{"X", 4})
+	output := requireStartupFailure(t, path, "--nodes=node-a:1")
+	header, tasks, found := strings.Cut(output, "受影响任务\n")
+	if !found || !strings.Contains(header, path) || !strings.Contains(header, "node-a 4 → 1") ||
+		!strings.Contains(header, "node-b 2 → 无") || strings.Contains(output, "topology changed") {
+		t.Errorf("expected database path and both changes before affected tasks, stderr:\n%s", output)
+	}
+	lines := strings.Split(strings.TrimSpace(tasks), "\n")
+	if len(lines) != 3 {
+		t.Errorf("expected three task lines, stderr:\n%s", output)
+	}
+	for i, details := range []string{
+		`"P" RUNNING 占用 node-b 槽位 [0]，占用被删除的槽位 node-b/0`,
+		`"Q" RUNNING 占用 node-a 槽位 [0 1]，占用被删除的槽位 node-a/1`,
+		`"X" QUEUED 申请 4 个 GPU，超过新的单任务上限 1`,
+	} {
+		id := before.Tasks[i].ID
+		if strings.Count(output, id) != 1 || !slices.ContainsFunc(lines, func(line string) bool {
+			return strings.TrimSpace(line) == id+" "+details
+		}) {
+			t.Errorf("missing unique line for %s %s, stderr:\n%s", id, details, output)
+		}
+	}
+	requireUnchangedStartupState(t, path, before)
+	requireStartup(t, path)
+	requireUnchangedStartupState(t, path, before)
+}
+
+func TestRunLogsScaleUpAndScaleDownBeforeListenFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "platform.db")
+	requireStartup(t, path)
+	checkInvariantsAndReadSnapshot(t, path)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+
+	restart := func(nodes string) string {
+		t.Helper()
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		stderr := os.Stderr
+		os.Stderr = w
+		defer func() { os.Stderr = stderr }()
+		err = run(t.Context(), []string{"--addr", listener.Addr().String(), "--db", path, "--nodes", nodes, "--log-level=error"})
+		w.Close()
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("run returned %v, want address already in use", err)
+		}
+		output, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(output)
+	}
+
+	output := restart("node-c:1,node-a:6,node-b:2")
+	expanded := checkInvariantsAndReadSnapshot(t, path)
+	if len(expanded.Nodes) != 3 || expanded.Nodes[0].Capacity != 6 || expanded.Nodes[2].Name != "node-c" {
+		t.Fatalf("scale-up did not commit before listen failure: %+v", expanded.Nodes)
+	}
+	changes, _, found := strings.Cut(output, "startup scheduling committed before listen failure")
+	if !found || strings.Count(changes, "topology changed") != 2 ||
+		!strings.Contains(changes, "node=node-a from=4 to=6") || !strings.Contains(changes, "node=node-c from=none to=1") ||
+		strings.Count(changes, `level=INFO msg="topology changed"`) != 2 {
+		t.Errorf("expected both topology changes at info level before listen failure, got %s", output)
+	}
+	if output := restart("node-a:6,node-b:2,node-c:1"); strings.Contains(output, "topology changed") {
+		t.Errorf("unchanged topology logged a change: %s", output)
+	}
+	requireUnchangedStartupState(t, path, expanded)
+
+	output = restart("node-a:4,node-b:2")
+	if !strings.Contains(output, "node=node-a from=6 to=4") || !strings.Contains(output, "node=node-c from=1 to=none") {
+		t.Errorf("missing capacity reduction or node removal in startup log: %s", output)
+	}
+	checkInvariantsAndReadSnapshot(t, path)
 }
 
 func TestRunAcceptsReorderedTopology(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
 	requireStartup(t, path)
-	before := nodeOccupancy(t, path)
+	before := checkInvariantsAndReadSnapshot(t, path)
 	requireStartup(t, path, "--nodes=node-b:2,node-a:4")
-	requireUnchangedOccupancy(t, path, before)
+	requireUnchangedStartupState(t, path, before)
 }
 
-func seedBlockedTask(t *testing.T, path string) string {
+type startupRequest struct {
+	name string
+	gpus int
+}
+
+func seedStartupTasks(t *testing.T, path string, flags []string, requests ...startupRequest) servicetest.Snapshot {
 	t.Helper()
-	cfg, err := config.Parse([]string{"--queue-policy=strict-fifo", "--placement=first-fit"})
+	cfg, err := config.Parse(flags)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,20 +320,25 @@ func seedBlockedTask(t *testing.T, path string) string {
 	if err := svc.Start(t.Context(), cfg.Mode, cfg.Topology); err != nil {
 		t.Fatal(err)
 	}
-	submit := func(name string, gpus int) domain.Task {
-		t.Helper()
-		task, err := svc.Submit(t.Context(), name, gpus)
-		if err != nil {
+	servicetest.CheckInvariants(t, svc, cfg.Policies.Queue)
+	for _, request := range requests {
+		if _, err := svc.Submit(t.Context(), request.name, request.gpus); err != nil {
 			t.Fatal(err)
 		}
-		return task
+		servicetest.CheckInvariants(t, svc, cfg.Policies.Queue)
 	}
-	p, r, e := submit("P", 1), submit("R", 4), submit("E", 2)
+	return servicetest.ReadSnapshot(t, svc)
+}
+
+func seedBlockedTask(t *testing.T, path string) string {
+	t.Helper()
+	before := seedStartupTasks(t, path, []string{"--queue-policy=strict-fifo", "--placement=first-fit"},
+		startupRequest{"P", 1}, startupRequest{"R", 4}, startupRequest{"E", 2})
+	p, r, e := before.Tasks[0], before.Tasks[1], before.Tasks[2]
 	if !reflect.DeepEqual(p.Placement, &domain.Placement{NodeName: "node-a", SlotNumbers: []int{0}}) ||
 		r.Status != domain.Queued || e.Status != domain.Queued {
 		t.Fatalf("expected P on node-a/0 and R, E queued, got %+v %+v %+v", p, r, e)
 	}
-	servicetest.CheckInvariants(t, svc, domain.StrictFIFO)
 	return e.ID
 }
 

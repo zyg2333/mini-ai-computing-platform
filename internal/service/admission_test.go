@@ -40,10 +40,22 @@ func startTasks(t *testing.T, nodes string, options ...service.Option) *service.
 type testPlatform struct {
 	svc           *service.Service
 	db            *store.Store
+	path          string
 	checkAndClose func()
 }
 
 func startPlatform(t *testing.T, path string, args []string, options ...service.Option) testPlatform {
+	t.Helper()
+	return openPlatform(t, path, args, false, options...)
+}
+
+func (p testPlatform) restart(t *testing.T, args []string, options ...service.Option) testPlatform {
+	t.Helper()
+	p.checkAndClose()
+	return openPlatform(t, p.path, args, true, options...)
+}
+
+func openPlatform(t *testing.T, path string, args []string, resume bool, options ...service.Option) testPlatform {
 	t.Helper()
 	cfg, err := config.Parse(args)
 	if err != nil {
@@ -60,20 +72,32 @@ func startPlatform(t *testing.T, path string, args []string, options ...service.
 	options = append([]service.Option{defaultClock}, options...)
 	options = append(options, service.WithPolicies(cfg.Policies))
 	svc := service.New(db, options...)
-	if err := svc.Start(t.Context(), cfg.Mode, cfg.Topology); err != nil {
+	if resume {
+		var resumed bool
+		resumed, err = svc.Resume(t.Context(), cfg.Mode, cfg.Topology)
+		if err == nil && !resumed {
+			err = errors.New("Resume did not recognize the existing database")
+		}
+	} else {
+		err = svc.Start(t.Context(), cfg.Mode, cfg.Topology)
+	}
+	if err != nil {
 		db.Close()
 		t.Fatal(err)
 	}
-	checkAndClose := sync.OnceFunc(func() {
+	// CheckInvariants can call t.Fatal. OnceFunc would turn Goexit into a panic.
+	var once sync.Once
+	finish := func() {
 		defer func() {
 			if err := db.Close(); err != nil {
 				t.Error(err)
 			}
 		}()
 		servicetest.CheckInvariants(t, svc, cfg.Policies.Queue)
-	})
+	}
+	checkAndClose := func() { once.Do(finish) }
 	t.Cleanup(checkAndClose)
-	return testPlatform{svc: svc, db: db, checkAndClose: checkAndClose}
+	return testPlatform{svc: svc, db: db, path: path, checkAndClose: checkAndClose}
 }
 
 func submit(t *testing.T, svc *service.Service, name string, gpus int) domain.Task {
@@ -252,7 +276,7 @@ func TestRunnableFirst(t *testing.T) {
 		t.Errorf("D history = %+v, want only submission", got)
 	}
 
-	before := snapshot(t, svc)
+	before := servicetest.ReadSnapshot(t, svc)
 	platform.checkAndClose()
 	strict := startPlatform(t, path, []string{"--queue-policy=strict-fifo"})
 	requireUnchanged(t, strict.svc, before)
@@ -285,42 +309,54 @@ func TestStrictFIFOReportsFragmentationBehindHead(t *testing.T) {
 	requireQueued(t, getTask(t, svc, task.ID), want)
 }
 
-func startWithBlockedTask(t *testing.T) (testPlatform, domain.Task) {
+func startWithBlockedTask(t *testing.T, path string) (testPlatform, domain.Task) {
 	t.Helper()
-	strict := startPlatform(t, "", []string{"--queue-policy=strict-fifo"}, servicetest.WithTaskIDs())
+	strict := startPlatform(t, path, []string{"--queue-policy=strict-fifo"}, servicetest.WithTaskIDs())
+	servicetest.CheckInvariants(t, strict.svc, domain.StrictFIFO)
 	requirePlacement(t, submit(t, strict.svc, "P", 3), "node-a", 0, 1, 2)
+	servicetest.CheckInvariants(t, strict.svc, domain.StrictFIFO)
 	requireQueued(t, submit(t, strict.svc, "R", 3), domain.QueueReason{Kind: domain.Fragmented, TotalFree: 3, MaxNodeFree: 2})
+	servicetest.CheckInvariants(t, strict.svc, domain.StrictFIFO)
 	e := submit(t, strict.svc, "E", 1)
+	servicetest.CheckInvariants(t, strict.svc, domain.StrictFIFO)
 	requireQueued(t, e, domain.QueueReason{Kind: domain.BlockedByHead})
 	return strict, e
 }
 
 func TestRejectedResumePreservesBlockedQueue(t *testing.T) {
-	for _, tc := range []struct{ arg, want string }{
-		{"--mode=k8s", service.ErrModeMismatch.Error()},
-		{"--nodes=node-a:4", "拓扑变化的对账尚未实现"},
-	} {
-		t.Run(tc.arg, func(t *testing.T) {
-			strict, _ := startWithBlockedTask(t)
-			before := snapshot(t, strict.svc)
-			cfg, err := config.Parse([]string{tc.arg, "--queue-policy=runnable-first"})
-			if err != nil {
-				t.Fatal(err)
-			}
+	for _, arg := range []string{"--mode=k8s", "--nodes=node-a:2,node-b:3"} {
+		t.Run(arg, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "platform.db")
+			strict, _ := startWithBlockedTask(t, path)
+			before := servicetest.ReadSnapshot(t, strict.svc)
+			strict.checkAndClose()
+
 			// E could run under the new policy if startup committed a round.
-			svc := service.New(strict.db, service.WithPolicies(cfg.Policies))
-			resumed, err := svc.Resume(t.Context(), cfg.Mode, cfg.Topology)
-			if resumed || err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("Resume = %v, %v, want rejection containing %q", resumed, err, tc.want)
+			err := requireRejectedRestart(t, path, before, domain.StrictFIFO, arg, "--queue-policy=runnable-first")
+			if arg == "--mode=k8s" {
+				if !errors.Is(err, service.ErrModeMismatch) {
+					t.Fatalf("Resume returned %v, want mode mismatch", err)
+				}
+			} else {
+				requireTopologyConflict(t, err, []domain.NodeCapacityChange{
+					{Name: "node-a", Before: 4, After: 2}, {Name: "node-b", Before: 2, After: 3},
+				}, []service.TopologyViolation{{
+					TaskID: before.Tasks[0].ID, TaskName: "P", Status: domain.Running,
+					Placement: domain.Placement{NodeName: "node-a", SlotNumbers: []int{0, 1, 2}},
+					Reason:    service.OccupiesRemovedSlots, RemovedSlots: []int{2},
+				}})
 			}
-			requireUnchanged(t, strict.svc, before)
+
+			restored := startPlatform(t, path, []string{"--queue-policy=strict-fifo"})
+			servicetest.CheckInvariants(t, restored.svc, domain.StrictFIFO)
+			requireUnchanged(t, restored.svc, before)
 		})
 	}
 }
 
 func TestQueriesRejectHeadBlockingUnderRunnableFirst(t *testing.T) {
-	strict, e := startWithBlockedTask(t)
-	before := snapshot(t, strict.svc)
+	strict, e := startWithBlockedTask(t, "")
+	before := servicetest.ReadSnapshot(t, strict.svc)
 
 	// A reader configured for runnable-first has not yet run startup scheduling.
 	reader := service.New(strict.db)
@@ -351,7 +387,7 @@ func TestRestartWithRunnableFirstAdmitsInSubmissionOrder(t *testing.T) {
 	}
 	requireQueued(t, e, domain.QueueReason{Kind: domain.BlockedByHead})
 	requireQueued(t, f, domain.QueueReason{Kind: domain.BlockedByHead})
-	before := snapshot(t, strict.svc)
+	before := servicetest.ReadSnapshot(t, strict.svc)
 	strict.checkAndClose()
 
 	restartTime := fixedTime.Add(time.Hour)
@@ -368,16 +404,16 @@ func TestRestartWithRunnableFirstAdmitsInSubmissionOrder(t *testing.T) {
 	if got := getTask(t, svc, p.ID); !reflect.DeepEqual(got, p) {
 		t.Errorf("running task changed on restart: %+v", got)
 	}
-	after := snapshot(t, svc)
-	wantHistory := before.history
+	after := servicetest.ReadSnapshot(t, svc)
+	wantHistory := before.History
 	wantHistory[e.ID] = append(wantHistory[e.ID], domain.TaskEvent{
 		Kind: domain.Admitted, OccurredAt: restartTime, Details: domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{3}},
 	})
 	wantHistory[f.ID] = append(wantHistory[f.ID], domain.TaskEvent{
 		Kind: domain.Admitted, OccurredAt: restartTime, Details: domain.EventDetails{NodeName: "node-b", SlotNumbers: []int{0}},
 	})
-	if !reflect.DeepEqual(after.history, wantHistory) {
-		t.Errorf("history after restart = %+v, want %+v", after.history, wantHistory)
+	if !reflect.DeepEqual(after.History, wantHistory) {
+		t.Errorf("history after restart = %+v, want %+v", after.History, wantHistory)
 	}
 	restarted.checkAndClose()
 
@@ -423,33 +459,28 @@ func TestSubmitAdmitsMultipleTasksBeforeExplainingQueue(t *testing.T) {
 	requireQueued(t, g, domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 1})
 }
 
-type platformState struct {
-	tasks   []domain.Task
-	nodes   []domain.NodeOccupancy
-	history map[string][]domain.TaskEvent
-}
-
-func snapshot(t *testing.T, svc *service.Service) platformState {
+func requireUnchanged(t *testing.T, svc *service.Service, before servicetest.Snapshot) {
 	t.Helper()
-	nodes, err := svc.NodeOccupancy(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	state := platformState{
-		tasks: listTasks(t, svc), nodes: nodes,
-		history: make(map[string][]domain.TaskEvent),
-	}
-	for _, task := range state.tasks {
-		state.history[task.ID] = events(t, svc, task.ID)
-	}
-	return state
-}
-
-func requireUnchanged(t *testing.T, svc *service.Service, before platformState) {
-	t.Helper()
-	if after := snapshot(t, svc); !reflect.DeepEqual(before, after) {
+	if after := servicetest.ReadSnapshot(t, svc); !reflect.DeepEqual(before, after) {
 		t.Errorf("state changed: before %+v, after %+v", before, after)
 	}
+}
+
+func requireRejectedGPURequest(t *testing.T, svc *service.Service, name string, gpus, limit int) {
+	t.Helper()
+	before := servicetest.ReadSnapshot(t, svc)
+	_, err := svc.Submit(t.Context(), name, gpus)
+	if gpus < 1 {
+		if invalid, ok := errors.AsType[*service.InvalidRequestError](err); !ok ||
+			invalid.Field != "requestedGPUs" || invalid.Reason == "" {
+			t.Errorf("got %v, want invalid requestedGPUs with reason", err)
+		}
+	} else if exceeded, ok := errors.AsType[*service.LimitExceededError](err); !ok || exceeded.Limit != limit {
+		t.Errorf("got %v, want exceeded limit %d", err, limit)
+	} else if _, internal := errors.AsType[*service.InternalError](err); internal || err.Error() != exceeded.Error() {
+		t.Errorf("expected public limit error, got %T: %v", err, err)
+	}
+	requireUnchanged(t, svc, before)
 }
 
 func TestRequestedGPUs(t *testing.T) {
@@ -465,19 +496,7 @@ func TestRequestedGPUs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := startTasks(t, tc.nodes, servicetest.WithTaskIDs())
 			submit(t, svc, "A", 2)
-			before := snapshot(t, svc)
-			_, err := svc.Submit(t.Context(), "invalid", tc.gpus)
-			if tc.gpus < 1 {
-				if invalid, ok := errors.AsType[*service.InvalidRequestError](err); !ok ||
-					invalid.Field != "requestedGPUs" || invalid.Reason == "" {
-					t.Errorf("got %v, want invalid requestedGPUs with reason", err)
-				}
-			} else if exceeded, ok := errors.AsType[*service.LimitExceededError](err); !ok || exceeded.Limit != tc.limit {
-				t.Errorf("got %v, want exceeded limit %d", err, tc.limit)
-			} else if _, internal := errors.AsType[*service.InternalError](err); internal || err.Error() != exceeded.Error() {
-				t.Errorf("expected public limit error, got %T: %v", err, err)
-			}
-			requireUnchanged(t, svc, before)
+			requireRejectedGPURequest(t, svc, "invalid", tc.gpus, tc.limit)
 		})
 	}
 	t.Run("at limit when full", func(t *testing.T) {
@@ -513,7 +532,7 @@ func TestIDGenerationFailure(t *testing.T) {
 			svc := startTasks(t, "", service.WithIDGenerator(func() (string, error) {
 				return tc.id, tc.err
 			}))
-			before := snapshot(t, svc)
+			before := servicetest.ReadSnapshot(t, svc)
 			task, err := svc.Submit(t.Context(), "A", 1)
 			if _, ok := errors.AsType[*service.InternalError](err); !ok ||
 				strings.Contains(err.Error(), cause.Error()) || task.ID != "" {
@@ -534,7 +553,7 @@ func TestLookupRequiresExactTaskID(t *testing.T) {
 	if task.ID != id || !reflect.DeepEqual(getTask(t, svc, id), task) {
 		t.Fatalf("expected submitted task at %s", id)
 	}
-	before := snapshot(t, svc)
+	before := servicetest.ReadSnapshot(t, svc)
 	for _, key := range []string{
 		strings.ToUpper(id), strings.ReplaceAll(id, "-", ""), "",
 		"00000000-0000-4000-8000-000000000001",

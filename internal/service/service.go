@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -17,17 +19,22 @@ import (
 var ErrModeMismatch = errors.New("执行模式与数据库记录不一致")
 
 type Service struct {
-	db       *store.Store
-	writeMu  sync.Mutex
-	policies domain.SchedulingPolicies
-	now      func() time.Time
-	newID    func() (string, error)
+	db         *store.Store
+	writeMu    sync.Mutex
+	policies   domain.SchedulingPolicies
+	startupLog *slog.Logger
+	now        func() time.Time
+	newID      func() (string, error)
 }
 
 type Option func(*Service)
 
 func WithPolicies(policies domain.SchedulingPolicies) Option {
 	return func(s *Service) { s.policies = policies }
+}
+
+func WithStartupLogger(logger *slog.Logger) Option {
+	return func(s *Service) { s.startupLog = logger }
 }
 
 func WithClock(now func() time.Time) Option {
@@ -39,7 +46,7 @@ func WithIDGenerator(newID func() (string, error)) Option {
 }
 
 func New(db *store.Store, options ...Option) *Service {
-	s := &Service{db: db, now: time.Now, newID: randomID}
+	s := &Service{db: db, now: time.Now, newID: randomID, startupLog: slog.Default()}
 	for _, opt := range options {
 		opt(s)
 	}
@@ -73,6 +80,7 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	var started bool
+	var changes []domain.NodeCapacityChange
 	err := s.db.Write(ctx, func(tx *store.Tx) error {
 		stored, err := tx.ExecutionMode(ctx)
 		if err != nil {
@@ -88,16 +96,31 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 			return nil
 		}
 		if stored == "" {
-			if err := tx.Initialize(ctx, mode, topology); err != nil {
-				return err
-			}
-		} else if err := tx.CheckTopology(ctx, topology); err != nil {
+			err = tx.Initialize(ctx, mode, topology)
+		} else {
+			changes, err = reconcileTopology(ctx, tx, topology)
+		}
+		if err != nil {
 			return err
 		}
 		started = true
 		return s.schedule(ctx, tx, s.now().UTC(), nil)
 	})
-	return started && err == nil, err
+	if err != nil {
+		return false, err
+	}
+	for _, change := range changes {
+		s.startupLog.InfoContext(ctx, "topology changed", "node", change.Name,
+			"from", loggedCapacity(change.Before), "to", loggedCapacity(change.After))
+	}
+	return started, nil
+}
+
+func loggedCapacity(capacity int) string {
+	if capacity == 0 {
+		return "none"
+	}
+	return strconv.Itoa(capacity)
 }
 
 func (s *Service) NodeOccupancy(ctx context.Context) ([]domain.NodeOccupancy, error) {

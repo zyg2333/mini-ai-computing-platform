@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -25,8 +27,41 @@ var version = "dev"
 func main() {
 	ctx := context.Background()
 	if err := run(ctx, os.Args[1:]); err != nil {
-		newLogger(slog.LevelInfo).ErrorContext(ctx, "platform failed", "error", err)
+		if conflict, ok := errors.AsType[*service.TopologyConflictError](err); ok {
+			fmt.Fprintln(os.Stderr, err)
+			printTopologyConflict(conflict)
+		} else {
+			newLogger(slog.LevelInfo).ErrorContext(ctx, "platform failed", "error", err)
+		}
 		os.Exit(1)
+	}
+}
+
+func printTopologyConflict(conflict *service.TopologyConflictError) {
+	capacity := func(n int) string {
+		if n == 0 {
+			return "无"
+		}
+		return strconv.Itoa(n)
+	}
+	fmt.Fprintln(os.Stderr, "节点容量（数据库记录 → 本次指定）")
+	for _, c := range conflict.Changes {
+		fmt.Fprintf(os.Stderr, "  %s %s → %s\n", c.Name, capacity(c.Before), capacity(c.After))
+	}
+	fmt.Fprintln(os.Stderr, "受影响任务")
+	for _, v := range conflict.Violations {
+		switch v.Reason {
+		case service.OccupiesRemovedSlots:
+			removed := make([]string, len(v.RemovedSlots))
+			for i, number := range v.RemovedSlots {
+				removed[i] = fmt.Sprintf("%s/%d", v.Placement.NodeName, number)
+			}
+			fmt.Fprintf(os.Stderr, "  %s %q %s 占用 %s 槽位 %v，%s %s\n",
+				v.TaskID, v.TaskName, v.Status, v.Placement.NodeName, v.Placement.SlotNumbers, v.Reason, strings.Join(removed, "、"))
+		case service.ExceedsNewLimit:
+			fmt.Fprintf(os.Stderr, "  %s %q %s 申请 %d 个 GPU，%s %d\n",
+				v.TaskID, v.TaskName, v.Status, v.RequestedGPUs, v.Reason, v.Limit)
+		}
 	}
 }
 
@@ -72,14 +107,14 @@ func run(ctx context.Context, args []string) (err error) {
 		}
 	}
 
-	tasks := service.New(db, service.WithPolicies(cfg.Policies))
+	startupLog := newLogger(slog.LevelInfo).With("db", cfg.DBPath,
+		"queue-policy", cfg.Policies.Queue, "placement", cfg.Policies.Placement)
+	tasks := service.New(db, service.WithPolicies(cfg.Policies), service.WithStartupLogger(startupLog))
 	resumed, err := tasks.Resume(ctx, cfg.Mode, cfg.Topology)
 	if err != nil {
 		return taskStartupError(cfg.DBPath, err)
 	}
 
-	startupLog := newLogger(slog.LevelInfo).With("db", cfg.DBPath,
-		"queue-policy", cfg.Policies.Queue, "placement", cfg.Policies.Placement)
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		if resumed {

@@ -2,7 +2,6 @@ package service_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -46,6 +45,13 @@ func requireTaskChanged(t *testing.T, svc *service.Service, want domain.Task, re
 	}
 }
 
+func requireUnchangedTaskResult(t *testing.T, want domain.Task, result service.TaskChange, err error) {
+	t.Helper()
+	if err != nil || result.Changed || !reflect.DeepEqual(result.Task, want) {
+		t.Errorf("repeat request = %+v, %v, want unchanged task %+v", result, err, want)
+	}
+}
+
 func taskByID(t *testing.T, tasks []domain.Task, id string) domain.Task {
 	t.Helper()
 	for _, task := range tasks {
@@ -57,30 +63,30 @@ func taskByID(t *testing.T, tasks []domain.Task, id string) domain.Task {
 	return domain.Task{}
 }
 
-func completeAAndCheckAdmissionOfC(t *testing.T, svc *service.Service, a, b, c domain.Task, endedAt time.Time) platformState {
+func completeAAndCheckAdmissionOfC(t *testing.T, svc *service.Service, a, b, c domain.Task, endedAt time.Time) servicetest.Snapshot {
 	t.Helper()
 	bHistory := events(t, svc, b.ID)
 	completeTask(t, svc, a, endedAt)
 	requirePlacement(t, getTask(t, svc, c.ID), "node-a", 0)
-	after := snapshot(t, svc)
-	if got := taskByID(t, after.tasks, b.ID); !reflect.DeepEqual(got, b) || !reflect.DeepEqual(after.history[b.ID], bHistory) {
-		t.Errorf("B changed: %+v, events %+v", got, after.history[b.ID])
+	after := servicetest.ReadSnapshot(t, svc)
+	if got := taskByID(t, after.Tasks, b.ID); !reflect.DeepEqual(got, b) || !reflect.DeepEqual(after.History[b.ID], bHistory) {
+		t.Errorf("B changed: %+v, events %+v", got, after.History[b.ID])
 	}
-	requireTotalFree(t, after.nodes, 3)
+	requireTotalFree(t, after.Nodes, 3)
 	slots := domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0, 1, 2, 3}}
 	wantA := []domain.TaskEvent{
 		{Kind: domain.Submitted, OccurredAt: a.SubmittedAt, Details: domain.EventDetails{Name: "A", RequestedGPUs: 4}},
 		{Kind: domain.Admitted, OccurredAt: a.SubmittedAt, Details: slots},
 		{Kind: domain.TaskCompleted, OccurredAt: endedAt, Details: slots},
 	}
-	if got := after.history[a.ID]; !reflect.DeepEqual(got, wantA) {
+	if got := after.History[a.ID]; !reflect.DeepEqual(got, wantA) {
 		t.Errorf("A events = %+v, want %+v", got, wantA)
 	}
 	wantC := []domain.TaskEvent{
 		{Kind: domain.Submitted, OccurredAt: c.SubmittedAt, Details: domain.EventDetails{Name: "C", RequestedGPUs: 1}},
 		{Kind: domain.Admitted, OccurredAt: endedAt, Details: domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0}}},
 	}
-	if got := after.history[c.ID]; !reflect.DeepEqual(got, wantC) {
+	if got := after.History[c.ID]; !reflect.DeepEqual(got, wantC) {
 		t.Errorf("C events = %+v, want %+v", got, wantC)
 	}
 	return after
@@ -98,12 +104,7 @@ func TestCompleteReleasesSlotsAndAdmitsWaitingTask(t *testing.T) {
 
 	after := completeAAndCheckAdmissionOfC(t, svc, a, b, c, fixedTime.Add(4*time.Second))
 	repeated, err := svc.Complete(t.Context(), a.ID)
-	if err != nil || repeated.Changed {
-		t.Fatalf("repeat completion = %+v, %v, want unchanged", repeated, err)
-	}
-	if got := getTask(t, svc, a.ID); !reflect.DeepEqual(repeated.Task, got) {
-		t.Errorf("repeat completion returned %+v, stored %+v", repeated.Task, got)
-	}
+	requireUnchangedTaskResult(t, getTask(t, svc, a.ID), repeated, err)
 	requireUnchanged(t, svc, after)
 }
 
@@ -210,41 +211,22 @@ func TestCompleteRollsBackWhenAdmissionEventFails(t *testing.T) {
 	requirePlacement(t, a, "node-a", 0, 1, 2, 3)
 	requirePlacement(t, b, "node-b", 0, 1)
 	requireQueued(t, c, domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 0})
-	before := snapshot(t, svc)
+	before := servicetest.ReadSnapshot(t, svc)
 
-	// ABORT fails only the INSERT, leaving the service responsible for rollback.
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	const failure = "injected C admission failure"
-	trigger := fmt.Sprintf(`
-		CREATE TRIGGER fail_c_admission BEFORE INSERT ON task_events
-		WHEN NEW.task_id = '%s' AND NEW.kind = '%s'
-		BEGIN
-			SELECT RAISE(ABORT, '%s');
-		END`, c.ID, domain.Admitted, failure)
-	if _, err := db.ExecContext(t.Context(), trigger); err != nil {
-		t.Fatal(err)
-	}
-
-	result, err := svc.Complete(t.Context(), a.ID)
-	internal, ok := errors.AsType[*service.InternalError](err)
-	if !ok || result.Changed {
-		t.Fatalf("complete A = %+v, %v, want internal error without change", result, err)
-	}
-	if cause := errors.Unwrap(internal); cause == nil || !strings.Contains(cause.Error(), failure) {
-		t.Fatalf("completion failed for an unexpected reason: %v", cause)
-	}
+	trigger := fmt.Sprintf("INSERT ON task_events WHEN NEW.task_id = '%s' AND NEW.kind = '%s'", c.ID, domain.Admitted)
+	injectWriteFailure(t, path, trigger, func() error {
+		result, err := svc.Complete(t.Context(), a.ID)
+		internal, ok := errors.AsType[*service.InternalError](err)
+		if !ok || result.Changed {
+			t.Fatalf("complete A = %+v, %v, want internal error without change", result, err)
+		}
+		return errors.Unwrap(internal)
+	})
 	requireUnchanged(t, svc, before)
 	requirePlacement(t, getTask(t, svc, a.ID), "node-a", 0, 1, 2, 3)
 	requireQueued(t, getTask(t, svc, c.ID), domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 0})
 	servicetest.CheckInvariants(t, svc, domain.RunnableFirst)
 
-	if _, err := db.ExecContext(t.Context(), "DROP TRIGGER fail_c_admission"); err != nil {
-		t.Fatal(err)
-	}
 	// Startup, three submissions and the failed completion precede the retry.
 	completeAAndCheckAdmissionOfC(t, svc, a, b, c, fixedTime.Add(5*time.Second))
 }
@@ -305,7 +287,7 @@ func TestCompleteQueuedTaskReportsConflict(t *testing.T) {
 	submit(t, svc, "B", 2)
 	c := submit(t, svc, "C", 1)
 	requireQueued(t, c, domain.QueueReason{Kind: domain.InsufficientTotal})
-	before := snapshot(t, svc)
+	before := servicetest.ReadSnapshot(t, svc)
 
 	_, err := svc.Complete(t.Context(), c.ID)
 	want := service.StateConflictError{ID: c.ID, Status: domain.Queued, Operation: service.OperationComplete}
@@ -331,7 +313,7 @@ func testEndRequiresExactTaskID(t *testing.T, end func(*service.Service, context
 	}
 	submit(t, svc, "B", 2)
 	submit(t, svc, "C", 1)
-	before := snapshot(t, svc)
+	before := servicetest.ReadSnapshot(t, svc)
 
 	for _, key := range []string{
 		"00000000-0000-4000-8000-000000000004",

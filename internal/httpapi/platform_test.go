@@ -43,6 +43,11 @@ func newTestPlatform(t *testing.T, flags ...string) *testPlatform {
 	return testPlatformWith(t, flags)
 }
 
+func (p *testPlatform) checkInvariants(t *testing.T) {
+	t.Helper()
+	servicetest.CheckInvariants(t, p.tasks, p.cfg.Policies.Queue)
+}
+
 // Advance one second per read. Tests can also move the clock backwards.
 func withTickingClock(now *time.Time) service.Option {
 	return service.WithClock(func() time.Time {

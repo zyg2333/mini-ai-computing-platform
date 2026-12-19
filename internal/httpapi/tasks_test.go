@@ -282,20 +282,25 @@ func TestRejectedSubmissionsIdentifyInvalidFieldsAndLeaveStateUnchanged(t *testi
 	}
 }
 
+func assertOverLimit(t *testing.T, h http.Handler, body string, wantLimit int) {
+	t.Helper()
+	var got struct {
+		Code    string
+		Details struct{ Limit int }
+	}
+	postTask(t, h, body, 400, &got)
+	if got.Code != "GPU_REQUEST_EXCEEDS_LIMIT" || got.Details.Limit != wantLimit {
+		t.Errorf("POST /api/tasks %s returned %+v, want GPU_REQUEST_EXCEEDS_LIMIT with limit %d", body, got, wantLimit)
+	}
+}
+
 func TestSubmissionAboveLimitReportsCapacityAndLeavesStateUnchanged(t *testing.T) {
 	for _, gpus := range []string{"5", "2147483648", "9223372036854775807"} {
 		t.Run(gpus, func(t *testing.T) {
 			h := newTestPlatform(t).handler(httpapi.Options{})
 			submitTask(t, h, "existing", 1)
 			before := observe(t, h)
-			var got struct {
-				Code    string
-				Details struct{ Limit int }
-			}
-			postTask(t, h, `{"name":"X","requestedGpus":`+gpus+`}`, 400, &got)
-			if got.Code != "GPU_REQUEST_EXCEEDS_LIMIT" || got.Details.Limit != 4 {
-				t.Errorf("over limit response = %+v", got)
-			}
+			assertOverLimit(t, h, `{"name":"X","requestedGpus":`+gpus+`}`, 4)
 			assertUnchanged(t, h, before)
 		})
 	}

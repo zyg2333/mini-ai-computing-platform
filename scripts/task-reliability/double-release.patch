@@ -1,0 +1,50 @@
+--- a/internal/service/completion.go
++++ b/internal/service/completion.go
+@@ -44,9 +44,7 @@
+ 			rejection = &StateConflictError{ID: id, Status: current.Status, Operation: operation}
+ 			return rejection
+ 		}
+-		if !result.Changed {
+-			return nil
+-		}
++		result.Changed = true
+ 		at := s.now().UTC()
+ 		if err := tx.EndTask(ctx, current, target, at); err != nil {
+ 			return err
+--- a/internal/store/tasks.go
++++ b/internal/store/tasks.go
+@@ -191,13 +191,33 @@
+ 	default:
+ 		return fmt.Errorf("unknown terminal status %q", target)
+ 	}
++	var details domain.EventDetails
++	if current.Status == target {
++		events, err := t.TaskEvents(ctx, current.ID)
++		if err != nil {
++			return err
++		}
++		for _, event := range events {
++			if event.Kind != domain.Admitted {
++				continue
++			}
++			details = event.Details
++			for _, slot := range details.SlotNumbers {
++				_, err := t.tx.ExecContext(ctx, `
++					UPDATE slots SET task_id = NULL WHERE node_name = ? AND slot_number = ?`,
++					details.NodeName, slot)
++				if err != nil {
++					return err
++				}
++			}
++		}
++	}
+ 	result, err := t.tx.ExecContext(ctx, `
+ 		UPDATE tasks SET status = ?, ended_at = ? WHERE id = ? AND status = ?`,
+ 		target, at.Format(time.RFC3339Nano), current.ID, current.Status)
+ 	if err := requireOneRow(result, err); err != nil {
+ 		return fmt.Errorf("end task %s: %w", current.ID, err)
+ 	}
+-	var details domain.EventDetails
+ 	if current.Status == domain.Running {
+ 		released, err := t.releaseSlots(ctx, current.ID, current.RequestedGPUs)
+ 		if err != nil {

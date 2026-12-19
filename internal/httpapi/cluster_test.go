@@ -77,12 +77,44 @@ func TestClusterAndLimitFollowConfiguredTopology(t *testing.T) {
 	if got := getCluster(t, h); !reflect.DeepEqual(got, want) {
 		t.Errorf("cluster = %+v, want %+v", got, want)
 	}
-	var rejected struct {
-		Code    string
-		Details struct{ Limit int }
+	assertOverLimit(t, h, `{"name":"X","requestedGpus":3}`, 2)
+}
+
+func TestNonDefaultTopologyTaskLifecycle(t *testing.T) {
+	p := newTestPlatform(t, "--nodes=gpu-1:8,gpu-2:3,gpu-3:1")
+	h := p.handler(httpapi.Options{})
+	before := observe(t, h)
+	assertOverLimit(t, h, `{"name":"J9","requestedGpus":9}`, 8)
+	assertUnchanged(t, h, before)
+
+	submitRunning := func(name string, gpus int, want placement) taskView {
+		t.Helper()
+		task := submitTask(t, h, name, gpus)
+		p.checkInvariants(t)
+		if task.Status != "RUNNING" || !reflect.DeepEqual(task.Placement, &want) {
+			t.Fatalf("%s = %s %+v, want RUNNING %+v", name, task.Status, task.Placement, want)
+		}
+		return task
 	}
-	postTask(t, h, `{"name":"X","requestedGpus":3}`, 400, &rejected)
-	if rejected.Code != "GPU_REQUEST_EXCEEDS_LIMIT" || rejected.Details.Limit != 2 {
-		t.Errorf("over limit response = %+v", rejected)
+	submitRunning("J8", 8, placement{"gpu-1", []int{0, 1, 2, 3, 4, 5, 6, 7}})
+	j3 := submitRunning("J3", 3, placement{"gpu-2", []int{0, 1, 2}})
+	submitRunning("J1", 1, placement{"gpu-3", []int{0}})
+	k := submitTask(t, h, "K", 2)
+	p.checkInvariants(t)
+	if k.Status != "QUEUED" || !reflect.DeepEqual(k.QueueReason, &queueReason{"INSUFFICIENT_TOTAL", new(0), nil}) {
+		t.Fatalf("K = %s %+v, want QUEUED with insufficient total and 0 free", k.Status, k.QueueReason)
+	}
+	if got := getCluster(t, h); len(got.Nodes) != 3 || got.TotalCapacity != 12 || got.TotalFree != 0 {
+		t.Fatalf("cluster = %+v, want 3 nodes, 12 total and 0 free", got)
+	}
+
+	completed := changeTask(t, h, j3.ID, "complete", true)
+	p.checkInvariants(t)
+	if completed.Status != "COMPLETED" {
+		t.Fatalf("J3 status = %s, want COMPLETED", completed.Status)
+	}
+	got := getTaskDetail(t, h, k.ID)
+	if got.Status != "RUNNING" || got.QueueReason != nil || !reflect.DeepEqual(got.Placement, &placement{"gpu-2", []int{0, 1}}) {
+		t.Errorf("K after completing J3 = %s placement=%+v queueReason=%+v, want RUNNING on gpu-2 slots 0–1 with no queue reason", got.Status, got.Placement, got.QueueReason)
 	}
 }

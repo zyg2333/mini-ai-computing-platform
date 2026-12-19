@@ -34,7 +34,7 @@ mini-ai-computing-platform/
 │   ├── config/                        命令行参数解析与校验，包括拓扑、策略与执行模式
 │   ├── domain/                        任务、节点、槽位与合法状态转换
 │   ├── scheduler/                     纯调度器：队列规则、放置规则、排队原因。节点保护仅供基准
-│   ├── service/                       写锁、事务编排、重调度与恢复
+│   ├── service/                       写锁、事务编排、重调度、重启恢复与拓扑对账
 │   ├── store/                         SQLite 连接、迁移与持久化
 │   ├── httpapi/                       路由、中间件、静态资源与契约测试
 │   ├── bench/                         虚拟时钟、事件重放与指标。testdata 放固定种子和人工算例
@@ -47,7 +47,7 @@ mini-ai-computing-platform/
 │   ├── src/pages/、src/router.tsx     [选] 出现独立 URL 需求时建立
 │   ├── e2e/                           AC-01 至 AC-04 主路径及 AC-06 中申请 0 个 GPU 的字段错误
 │   └── dist/                          [产] 前端构建产物
-├── scripts/                           冒烟、E2E 启动与中断测试、演示与架构检查脚本。kind/ 下为集群实验脚本
+├── scripts/                           冒烟、E2E 启动与中断测试、植入缺陷实验、演示与架构检查脚本。kind/ 下为集群实验脚本
 ├── deploy/kind/                       kind 集群声明与实验清单
 ├── docs/
 │   ├── requirements.md、architecture.md、project-structure.md

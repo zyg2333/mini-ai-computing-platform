@@ -33,8 +33,8 @@ func TestCancelAfterCompletionReleasesSlotsOnlyOnce(t *testing.T) {
 
 	at := fixedTime.Add(5 * time.Second)
 	cancelTask(t, svc, c, at)
-	after := snapshot(t, svc)
-	requireTotalFree(t, after.nodes, 4)
+	after := servicetest.ReadSnapshot(t, svc)
+	requireTotalFree(t, after.Nodes, 4)
 	if got := getTask(t, svc, b.ID); !reflect.DeepEqual(got, b) {
 		t.Errorf("B changed: %+v, want %+v", got, b)
 	}
@@ -44,17 +44,12 @@ func TestCancelAfterCompletionReleasesSlotsOnlyOnce(t *testing.T) {
 		{Kind: domain.Admitted, OccurredAt: fixedTime.Add(4 * time.Second), Details: slots},
 		{Kind: domain.TaskCanceled, OccurredAt: at, Details: slots},
 	}
-	if got := after.history[c.ID]; !reflect.DeepEqual(got, want) {
+	if got := after.History[c.ID]; !reflect.DeepEqual(got, want) {
 		t.Errorf("C events = %+v, want %+v", got, want)
 	}
 
 	repeated, err := svc.Cancel(t.Context(), c.ID)
-	if err != nil || repeated.Changed {
-		t.Fatalf("repeat cancellation = %+v, %v, want unchanged", repeated, err)
-	}
-	if got := getTask(t, svc, c.ID); !reflect.DeepEqual(repeated.Task, got) {
-		t.Errorf("repeat cancellation returned %+v, stored %+v", repeated.Task, got)
-	}
+	requireUnchangedTaskResult(t, getTask(t, svc, c.ID), repeated, err)
 	requireUnchanged(t, svc, after)
 }
 
@@ -72,13 +67,13 @@ func TestCancelRunningTaskAdmitsWaitingTaskAtTheSameTime(t *testing.T) {
 	c = getTask(t, svc, c.ID)
 	requirePlacement(t, c, "node-a", 0)
 	requireAdmittedAt(t, c, at)
-	after := snapshot(t, svc)
-	requireTotalFree(t, after.nodes, 3)
+	after := servicetest.ReadSnapshot(t, svc)
+	requireTotalFree(t, after.Nodes, 3)
 	want := domain.TaskEvent{
 		Kind: domain.TaskCanceled, OccurredAt: at,
 		Details: domain.EventDetails{NodeName: "node-a", SlotNumbers: []int{0, 1, 2, 3}},
 	}
-	if got := after.history[a.ID]; len(got) != 3 || !reflect.DeepEqual(got[2], want) {
+	if got := after.History[a.ID]; len(got) != 3 || !reflect.DeepEqual(got[2], want) {
 		t.Errorf("A events = %+v, want final event %+v", got, want)
 	}
 }
@@ -98,13 +93,13 @@ func TestCancelQueueHead(t *testing.T) {
 			} else {
 				requirePlacement(t, e, "node-b", 1)
 			}
-			wantHistory := snapshot(t, svc).history
+			wantHistory := servicetest.ReadSnapshot(t, svc).History
 
 			at := fixedTime.Add(5 * time.Second)
 			cancelTask(t, svc, d, at)
 			requirePlacement(t, getTask(t, svc, e.ID), "node-b", 1)
-			after := snapshot(t, svc)
-			requireTotalFree(t, after.nodes, 0)
+			after := servicetest.ReadSnapshot(t, svc)
+			requireTotalFree(t, after.Nodes, 0)
 			wantHistory[d.ID] = []domain.TaskEvent{
 				{Kind: domain.Submitted, OccurredAt: d.SubmittedAt, Details: domain.EventDetails{Name: "D", RequestedGPUs: 2}},
 				{Kind: domain.TaskCanceled, OccurredAt: at},
@@ -114,8 +109,8 @@ func TestCancelQueueHead(t *testing.T) {
 					Kind: domain.Admitted, OccurredAt: at, Details: domain.EventDetails{NodeName: "node-b", SlotNumbers: []int{1}},
 				})
 			}
-			if !reflect.DeepEqual(after.history, wantHistory) {
-				t.Errorf("events after canceling D = %+v, want %+v", after.history, wantHistory)
+			if !reflect.DeepEqual(after.History, wantHistory) {
+				t.Errorf("events after canceling D = %+v, want %+v", after.History, wantHistory)
 			}
 		})
 	}
@@ -130,7 +125,7 @@ func TestCancelAndCompleteRejectConflictingTerminalStates(t *testing.T) {
 		t.Fatalf("complete A = %+v, %v, want changed", result, err)
 	}
 
-	before := snapshot(t, svc)
+	before := servicetest.ReadSnapshot(t, svc)
 	_, err := svc.Cancel(t.Context(), a.ID)
 	want := service.StateConflictError{ID: a.ID, Status: domain.Completed, Operation: service.OperationCancel}
 	requireStateConflict(t, err, want, "取消")
@@ -139,7 +134,7 @@ func TestCancelAndCompleteRejectConflictingTerminalStates(t *testing.T) {
 	c = getTask(t, svc, c.ID)
 	requirePlacement(t, c, "node-a", 0)
 	cancelTask(t, svc, c, fixedTime)
-	before = snapshot(t, svc)
+	before = servicetest.ReadSnapshot(t, svc)
 	_, err = svc.Complete(t.Context(), c.ID)
 	want = service.StateConflictError{ID: c.ID, Status: domain.Canceled, Operation: service.OperationComplete}
 	requireStateConflict(t, err, want, "完成")
