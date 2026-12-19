@@ -35,7 +35,7 @@
 
 ## 3. 模拟模式的一致性
 
-**SQLite。** `store` 通过 `database/sql` 使用纯 Go 驱动 `modernc.org/sqlite`。连接池最多打开一个连接，`*sql.DB` 和底层连接都留在 `store` 内。使用 WAL，开启外键约束，`synchronous=FULL`。写事务使用 `BEGIN IMMEDIATE`，在开始时取得写锁。需要多条语句的读取也放在同一个事务内，保证快照一致。事务内只通过该事务对象读写，回到连接池执行语句会等待当前事务占用的唯一连接。
+**SQLite。** `store` 通过 `database/sql` 使用纯 Go 驱动 `modernc.org/sqlite`。连接池最多打开一个连接，`*sql.DB` 和底层连接都留在 `store` 内。使用 WAL，开启外键约束，`synchronous=FULL`。写事务使用 `BEGIN IMMEDIATE`，在开始时取得写锁。需要多条语句的读取也放在同一个事务内，保证快照一致。事务内只通过该事务对象读写，回到连接池执行语句会等待当前事务占用的唯一连接。单连接和 `BEGIN IMMEDIATE` 已经把写事务串行化，植入实验中只删除进程内写锁未被检出，见[任务可靠性证据](evidence/task-reliability.md)。写锁仍然保留。增加连接或改变事务模式时，须重新验证并发结束只有一个终态生效。
 
 **迁移。** 迁移只能前进，数据库版本高于程序已知的最高编号时拒绝启动。迁移文件合并到 `main` 后只能新增，不能修改。命名与执行方式见 `internal/store/migrations/README.md`。
 
@@ -83,7 +83,7 @@
 
 ## 5. 运行与交付
 
-**日志。** 使用 `slog.TextHandler` 输出到 stderr，统一调用 `InfoContext`、`ErrorContext` 等带上下文的方法。请求日志按状态码分级：成功为 `debug`，4xx 为 `info`，5xx 或处理中记录了错误为 `error`。
+**日志。** 使用 `slog.TextHandler` 输出到 stderr，统一调用 `InfoContext`、`ErrorContext` 等带上下文的方法。请求日志按状态码分级：成功为 `debug`，4xx 为 `info`，5xx 或处理中记录了错误为 `error`。拓扑拒启报告不经过 `slog`，先输出一行含数据库路径的错误，再以多行纯文本列出逐节点差异和受影响任务，避免换行被转义。
 
 | 环境 | 边界与验证 |
 |---|---|

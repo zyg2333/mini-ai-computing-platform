@@ -1,6 +1,6 @@
 # Mini AI Computing Platform
 
-轻量级 GPU 任务管理与调度平台。目前支持配置模拟节点拓扑，启动时核对执行模式和拓扑。可以通过 `/healthz` 确认数据库是否可用，在首页控制台查看后端连接状态、版本、执行模式和调度策略，提交、完成或取消任务，查看放行位置或排队原因。本地运行和测试无需 GPU 或 Kubernetes 集群。
+轻量级 GPU 任务管理与调度平台。目前支持配置模拟节点拓扑，重启时可以扩容，也可以在不影响现有任务时缩容。可以通过 `/healthz` 确认数据库是否可用，在首页控制台查看后端连接状态、版本、执行模式和调度策略，提交、完成或取消任务，查看放行位置或排队原因。本地运行和测试无需 GPU 或 Kubernetes 集群。
 
 Go 单进程提供 HTTP 接口，用 SQLite 在本地持久化数据，省去单独部署数据库的步骤。React 控制台使用 Ant Design 组件，通过 TanStack Query 查询系统信息、任务列表、任务详情和节点占用。前端 TypeScript 类型从 [OpenAPI 契约](api/openapi.yaml) 生成，Go 测试用同一份契约校验实际响应。
 
@@ -91,7 +91,7 @@ make run
 |---|---|
 | `make test` | 运行 Go 竞态测试、前端 Vitest 测试、植入实验判定测试和 E2E 启动脚本的中断测试，无需浏览器 |
 | `make check` | 检查代码、格式和类型，运行上述测试，重新生成前端类型并检查差异 |
-| `node scripts/task-reliability.mjs` | 在临时工作树中复跑 REQ-019 的四种植入缺陷，见[任务可靠性验证证据](docs/evidence/task-reliability.md) |
+| `node scripts/task-reliability.mjs` | 在临时工作树中复跑 REQ-019 的四种植入缺陷，约需 9 分钟，需要 Git 和支持竞态检查的 CGO 环境，见[任务可靠性验证证据](docs/evidence/task-reliability.md) |
 | `make smoke` | 构建并用临时数据库和临时端口验证首页、健康检查、系统信息及 SIGTERM 正常退出 |
 | `make e2e` | 用 Playwright 驱动 Chromium 在真实平台上验证 AC-01 至 AC-04 和申请 0 个 GPU 的错误提示 |
 | `make help` | 列出全部命令和说明 |
@@ -113,6 +113,7 @@ make e2e
 
 - Kubernetes 技术门禁已于 2026-12-17 完成，选定路线 K，证据见 [门禁证据](docs/evidence/k8s-gate.md)。平台尚未接入集群执行。门禁原型 `cmd/k8s-gate` 和 `scripts/kind/` 仅用于实验，需要单独准备 kind 集群，默认运行和测试不依赖它们。
 - 静态资源的打包方式尚未确定，容器构建留到交付阶段。目前需要本地工具链构建，运行时要保留 `web/dist/`。
+- 可靠性验证未覆盖进程强杀、断电和并发提交，也未覆盖 HTTP 层和页面层的并发。轮询与写入并发时的读延迟留到基线发布阶段测量。详见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)。
 - 调度策略的离线基准、Kubernetes 设计说明与 YAML 示例尚未完成。
 
 更多背景见[需求与验收标准](docs/requirements.md)、[系统架构](docs/architecture.md)和[目录规划](docs/project-structure.md)。
