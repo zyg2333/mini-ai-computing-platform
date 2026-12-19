@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -21,12 +22,25 @@ func TestRandomWorkloadRejectsInvalidTopology(t *testing.T) {
 	}
 }
 
+func checkedRandomTopologies(t *testing.T) []domain.Topology {
+	t.Helper()
+	topologies := bench.RandomTopologies()
+	want := []domain.Topology{
+		{"node-a": 4, "node-b": 2},
+		{"node-a": 8, "node-b": 8, "node-c": 4, "node-d": 2},
+	}
+	if !reflect.DeepEqual(topologies, want) {
+		t.Fatalf("random topologies = %v, want %v", topologies, want)
+	}
+	return topologies
+}
+
 func TestRandomWorkloadSeeds(t *testing.T) {
 	seeds := bench.RandomSeeds()
 	if !slices.Equal(seeds, []uint64{1, 2, 3, 4, 5}) {
 		t.Fatalf("random seeds = %v, want 1 through 5", seeds)
 	}
-	for _, topology := range bench.RandomTopologies() {
+	for _, topology := range checkedRandomTopologies(t) {
 		var previous []bench.Task
 		for _, seed := range seeds {
 			tasks, err := bench.RandomWorkload(topology, seed)

@@ -34,15 +34,7 @@ func TestHandCasesMatchOnline(t *testing.T) {
 }
 
 func TestRandomWorkloadsMatchOnline(t *testing.T) {
-	topologies := bench.RandomTopologies()
-	want := []domain.Topology{
-		{"node-a": 4, "node-b": 2},
-		{"node-a": 8, "node-b": 8, "node-c": 4, "node-d": 2},
-	}
-	if !reflect.DeepEqual(topologies, want) {
-		t.Fatalf("random topologies = %v, want %v", topologies, want)
-	}
-	for _, topology := range topologies {
+	for _, topology := range checkedRandomTopologies(t) {
 		t.Run(fmt.Sprintf("%v/seed-1", topology), func(t *testing.T) {
 			tasks, err := bench.RandomWorkload(topology, 1)
 			if err != nil {
