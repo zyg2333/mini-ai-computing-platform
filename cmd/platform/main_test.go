@@ -24,6 +24,7 @@ func TestRunRejectsInvalidArgumentsBeforeStartup(t *testing.T) {
 		{"--mode=", "sim"},
 		{"--queue-policy=unknown", "strict-fifo"},
 		{"--queue-policy=", "runnable-first"},
+		{"--queue-policy=node-protection", "runnable-first 或 strict-fifo"},
 		{"--placement=unknown", "first-fit"},
 		{"--placement=", "best-fit"},
 	} {
