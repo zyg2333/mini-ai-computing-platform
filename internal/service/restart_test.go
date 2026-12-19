@@ -138,14 +138,26 @@ func randomSubmit(t *testing.T, rng *rand.Rand, svc *service.Service, step, limi
 func randomEndTask(t *testing.T, rng *rand.Rand, svc *service.Service, step int, now time.Time) {
 	t.Helper()
 	before := servicetest.ReadSnapshot(t, svc)
-	task := domain.Task{ID: "00000000-0000-4000-8000-000000000000", Name: "missing"}
-	if len(before.Tasks) > 0 && rng.IntN(5) != 0 {
+	missing := len(before.Tasks) == 0 || rng.IntN(5) == 0
+	var task domain.Task
+	if !missing {
 		task = before.Tasks[rng.IntN(len(before.Tasks))]
 	}
 	end, op, target, label := svc.Complete, service.OperationComplete, domain.Completed, "完成"
 	if rng.IntN(2) == 0 {
 		end, op, target, label = svc.Cancel, service.OperationCancel, domain.Canceled, "取消"
 	}
+	if missing {
+		const id = "00000000-0000-4000-8000-000000000000"
+		t.Logf("%02d %s missing id=%s", step, op, id)
+		_, err := end(t.Context(), id)
+		if notFound, ok := errors.AsType[*service.TaskNotFoundError](err); !ok || notFound.ID != id {
+			t.Errorf("got %#v, want task not found for %s", err, id)
+		}
+		requireUnchanged(t, svc, before)
+		return
+	}
+
 	t.Logf("%02d %s %s id=%s status=%s", step, op, task.Name, task.ID, task.Status)
 	result, err := end(t.Context(), task.ID)
 	switch {
@@ -155,10 +167,6 @@ func randomEndTask(t *testing.T, rng *rand.Rand, svc *service.Service, step int,
 		want.Placement, want.QueueReason = nil, nil
 		requireTaskChanged(t, svc, want, result, err)
 		return
-	case task.Status == "":
-		if missing, ok := errors.AsType[*service.TaskNotFoundError](err); !ok || missing.ID != task.ID {
-			t.Errorf("got %v, want task not found", err)
-		}
 	case task.Status == target:
 		if err != nil || result.Changed || !reflect.DeepEqual(result.Task, task) {
 			t.Errorf("repeat request = %+v, %v, want unchanged task %+v", result, err, task)
