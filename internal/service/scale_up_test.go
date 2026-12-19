@@ -98,7 +98,7 @@ func TestScaleUpAdmitsQueuedTaskOnNewNode(t *testing.T) {
 	}
 }
 
-func resumeAndRead(t *testing.T, path string, originalQueue domain.QueuePolicy, args ...string) (servicetest.Snapshot, error) {
+func resumeAndCheck(t *testing.T, path string, queueOnFailure domain.QueuePolicy, args ...string) (servicetest.Snapshot, error) {
 	t.Helper()
 	cfg, err := config.Parse(args)
 	if err != nil {
@@ -126,7 +126,7 @@ func resumeAndRead(t *testing.T, path string, originalQueue domain.QueuePolicy, 
 			t.Errorf("rolled-back changes were logged: %s", logs.String())
 		}
 		// A rejected policy change must leave the original queue valid.
-		queue = originalQueue
+		queue = queueOnFailure
 		svc = service.New(db, service.WithPolicies(domain.SchedulingPolicies{Queue: queue}))
 	}
 	servicetest.CheckInvariants(t, svc, queue)
@@ -135,7 +135,7 @@ func resumeAndRead(t *testing.T, path string, originalQueue domain.QueuePolicy, 
 
 func requireRejectedRestart(t *testing.T, path string, before servicetest.Snapshot, originalQueue domain.QueuePolicy, args ...string) error {
 	t.Helper()
-	after, err := resumeAndRead(t, path, originalQueue, args...)
+	after, err := resumeAndCheck(t, path, originalQueue, args...)
 	if err == nil {
 		t.Fatalf("Resume with %v succeeded, want startup failure", args)
 	}
@@ -162,7 +162,7 @@ func testScaleUpRollback(t *testing.T, nodes string, faults []writeFault) {
 	arg := "--nodes=" + nodes
 	restart := func(t *testing.T, path string) servicetest.Snapshot {
 		t.Helper()
-		after, err := resumeAndRead(t, path, domain.RunnableFirst, arg)
+		after, err := resumeAndCheck(t, path, domain.RunnableFirst, arg)
 		if err != nil {
 			t.Fatal(err)
 		}

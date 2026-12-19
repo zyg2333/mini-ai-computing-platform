@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -153,30 +154,30 @@ func TestEndTaskRollsBackAndCanRetry(t *testing.T) {
 	releaseA := writeFault{"release slots", `UPDATE OF task_id ON slots
 		WHEN OLD.task_id = (SELECT id FROM tasks WHERE name = 'A') AND NEW.task_id IS NULL`}
 	for _, tc := range []struct {
-		name        string
-		start       func(*testing.T, string) (testPlatform, servicetest.Snapshot)
-		policy      domain.QueuePolicy
-		targetIndex int
-		end         func(*service.Service, context.Context, string) (service.TaskChange, error)
-		faults      []writeFault
+		name       string
+		start      func(*testing.T, string) (testPlatform, servicetest.Snapshot)
+		policy     domain.QueuePolicy
+		targetName string
+		end        func(*service.Service, context.Context, string) (service.TaskChange, error)
+		faults     []writeFault
 	}{
 		{
 			name: "complete running", start: startFullCluster, policy: domain.RunnableFirst,
-			targetIndex: 0, end: (*service.Service).Complete,
+			targetName: "A", end: (*service.Service).Complete,
 			faults: append([]writeFault{
 				statusFault("A", domain.Completed), releaseA, eventFault("A", domain.TaskCompleted),
 			}, admissionFaults("C")...),
 		},
 		{
 			name: "cancel running", start: startFullCluster, policy: domain.RunnableFirst,
-			targetIndex: 0, end: (*service.Service).Cancel,
+			targetName: "A", end: (*service.Service).Cancel,
 			faults: append([]writeFault{
 				statusFault("A", domain.Canceled), releaseA, eventFault("A", domain.TaskCanceled),
 			}, admissionFaults("C")...),
 		},
 		{
 			name: "cancel queue head", start: startBlockedQueue, policy: domain.StrictFIFO,
-			targetIndex: 2, end: (*service.Service).Cancel,
+			targetName: "D", end: (*service.Service).Cancel,
 			faults: append([]writeFault{
 				statusFault("D", domain.Canceled), eventFault("D", domain.TaskCanceled),
 			}, admissionFaults("E")...),
@@ -184,7 +185,13 @@ func TestEndTaskRollsBackAndCanRetry(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			baseline, initial := tc.start(t, "")
-			id := initial.Tasks[tc.targetIndex].ID
+			target := slices.IndexFunc(initial.Tasks, func(task domain.Task) bool {
+				return task.Name == tc.targetName
+			})
+			if target < 0 {
+				t.Fatalf("missing target task %q in initial snapshot", tc.targetName)
+			}
+			id := initial.Tasks[target].ID
 			want, err := tc.end(baseline.svc, t.Context(), id)
 			if err != nil || !want.Changed {
 				t.Fatalf("clean operation = %+v, %v, want changed", want, err)

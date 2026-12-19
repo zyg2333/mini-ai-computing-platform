@@ -2,7 +2,6 @@ package service_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -212,39 +211,20 @@ func TestCompleteRollsBackWhenAdmissionEventFails(t *testing.T) {
 	requireQueued(t, c, domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 0})
 	before := servicetest.ReadSnapshot(t, svc)
 
-	// ABORT fails only the INSERT, leaving the service responsible for rollback.
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	const failure = "injected C admission failure"
-	trigger := fmt.Sprintf(`
-		CREATE TRIGGER fail_c_admission BEFORE INSERT ON task_events
-		WHEN NEW.task_id = '%s' AND NEW.kind = '%s'
-		BEGIN
-			SELECT RAISE(ABORT, '%s');
-		END`, c.ID, domain.Admitted, failure)
-	if _, err := db.ExecContext(t.Context(), trigger); err != nil {
-		t.Fatal(err)
-	}
-
-	result, err := svc.Complete(t.Context(), a.ID)
-	internal, ok := errors.AsType[*service.InternalError](err)
-	if !ok || result.Changed {
-		t.Fatalf("complete A = %+v, %v, want internal error without change", result, err)
-	}
-	if cause := errors.Unwrap(internal); cause == nil || !strings.Contains(cause.Error(), failure) {
-		t.Fatalf("completion failed for an unexpected reason: %v", cause)
-	}
+	trigger := fmt.Sprintf("INSERT ON task_events WHEN NEW.task_id = '%s' AND NEW.kind = '%s'", c.ID, domain.Admitted)
+	injectWriteFailure(t, path, trigger, func() error {
+		result, err := svc.Complete(t.Context(), a.ID)
+		internal, ok := errors.AsType[*service.InternalError](err)
+		if !ok || result.Changed {
+			t.Fatalf("complete A = %+v, %v, want internal error without change", result, err)
+		}
+		return errors.Unwrap(internal)
+	})
 	requireUnchanged(t, svc, before)
 	requirePlacement(t, getTask(t, svc, a.ID), "node-a", 0, 1, 2, 3)
 	requireQueued(t, getTask(t, svc, c.ID), domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: 0})
 	servicetest.CheckInvariants(t, svc, domain.RunnableFirst)
 
-	if _, err := db.ExecContext(t.Context(), "DROP TRIGGER fail_c_admission"); err != nil {
-		t.Fatal(err)
-	}
 	// Startup, three submissions and the failed completion precede the retry.
 	completeAAndCheckAdmissionOfC(t, svc, a, b, c, fixedTime.Add(5*time.Second))
 }
