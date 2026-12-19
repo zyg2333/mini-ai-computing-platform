@@ -443,6 +443,69 @@ test("完成 A 后才返回的旧轮询不能覆盖列表、槽位归属和 C �
   expectReleased();
 });
 
+test("列表和从槽位打开的详情首次加载失败后，下一次轮询自动恢复", async () => {
+  const advance = startPollingClock();
+  let available = false;
+  const tasks = server(
+    () => [b, a],
+    () => [runningA],
+  );
+  renderApp({
+    cluster: async () => Response.json(occupied),
+    tasks: async (request) => {
+      if (!available) throw new TypeError("Failed to fetch");
+      return tasks(request);
+    },
+  });
+  await advance();
+  const list = within(screen.getByRole("region", { name: "任务" }));
+  expect(list.getByText("加载失败")).toBeTruthy();
+  expect(overviewValue("运行").textContent).toBe("—");
+  fireEvent.click(screen.getByRole("button", { name: "槽位 0：A · a0123456" }));
+  await advance();
+  expect(within(screen.getByRole("dialog")).getByText("加载失败")).toBeTruthy();
+
+  available = true;
+  await advance(5000);
+  expect(screen.queryByText("加载失败")).toBeNull();
+  expect(list.getByText("A · a0123456")).toBeTruthy();
+  expect(overviewValue("运行").textContent).toBe("2");
+  const drawer = within(screen.getByRole("dialog", { name: "A" }));
+  expect(drawer.getByText(a.id)).toBeTruthy();
+  expect(drawer.getByText("更新于 09:05:08")).toBeTruthy();
+});
+
+test("重新打开首次加载失败的详情时，等待新响应期间不显示上次错误", async () => {
+  const advance = startPollingClock();
+  const { pending, respond } = deferResponse<Response>();
+  let attempts = 0;
+  renderApp({
+    tasks: async (request) => {
+      if (new URL(request.url).pathname === "/api/tasks")
+        return Response.json(taskPage(a));
+      if (++attempts === 1) throw new TypeError("Failed to fetch");
+      return pending;
+    },
+  });
+  await advance();
+  fireEvent.click(screen.getByText("A · a0123456"));
+  await advance();
+  const drawer = () => within(screen.getByRole("dialog", { name: "任务详情" }));
+  expect(drawer().getByText("加载失败")).toBeTruthy();
+  fireEvent.click(drawer().getByRole("button", { name: "关闭" }));
+  await advance(1000);
+
+  fireEvent.click(screen.getByText("A · a0123456"));
+  await advance(1000);
+  expect(attempts).toBe(2);
+  expect(drawer().queryByRole("alert")).toBeNull();
+  respond(Response.json(runningA));
+  await advance();
+  expect(
+    within(screen.getByRole("dialog", { name: "A" })).getByText(a.id),
+  ).toBeTruthy();
+});
+
 test("详情首次失败可单独重载，轮询遇到 INTERNAL 保留并调暗旧详情，成功后恢复", async () => {
   const advance = startPollingClock();
   let available = false;

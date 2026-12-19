@@ -390,6 +390,48 @@ test("轮询失败后切换筛选，新筛选成功前旧行和计数仍标为�
   expect(isDimmed(overviewValue("运行"))).toBe(false);
 });
 
+test.each(["首次加载", "轮询"])(
+  "筛选页%s失败，重新进入时等待新响应再更新过时标记",
+  async (failure) => {
+    const advance = startPollingClock();
+    const { pending, respond } = deferResponse();
+    const failAt = failure === "首次加载" ? 1 : 2;
+    let attempts = 0;
+    renderApp({
+      tasks: async (request) => {
+        const params = new URL(request.url).searchParams;
+        if (params.has("status")) {
+          if (++attempts === failAt) throw new TypeError("Failed to fetch");
+          if (attempts > failAt) await pending;
+        }
+        return Response.json(queryTaskPage(params, [queued, running]));
+      },
+    });
+    await advance();
+    const table = within(screen.getByRole("region", { name: "任务" }));
+    fireEvent.click(table.getByText("排队 1"));
+    await advance();
+    if (failure === "轮询") await advance(5000);
+    expect(table.getByText(/未能更新/)).toBeTruthy();
+    fireEvent.click(table.getByText("全部 2"));
+    await advance();
+    const updated = table.getByText(/更新于/).textContent;
+
+    fireEvent.click(table.getByText("排队 1"));
+    await advance(1000);
+    expect(attempts).toBe(failAt + 1);
+    expect(table.queryByRole("alert")).toBeNull();
+    expect(table.getByText(/更新于/).textContent).toBe(updated);
+    expect(isDimmed(table.getByText("排队 1"))).toBe(false);
+    expect(isDimmed(overviewValue("运行"))).toBe(false);
+    expect(table.getByText("RUNNING")).toBeTruthy();
+    respond();
+    await advance();
+    expect(table.queryByText("RUNNING")).toBeNull();
+    expect(table.getByText("QUEUED")).toBeTruthy();
+  },
+);
+
 test("切换筛选失败后保留原筛选，重选目标可恢复，排序失败也不改动已显示的条件", async () => {
   const requests: string[] = [];
   renderApp({

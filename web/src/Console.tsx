@@ -16,7 +16,7 @@ import { useTasks } from "./features/tasks/useTasks";
 export function Console({ api }: { api: ApiClient }) {
   const { tasks, refreshTasks, view, setView } = useTasks(api);
   const { cluster, refreshCluster } = useCluster(api);
-  // 关闭后保留 ID，抽屉退出时仍显示原任务。
+  // 有详情时保留 ID 供退出动画显示。首次加载失败后关闭则结束本次查询。
   const [detailTarget, setDetailTarget] = useState<{
     id: string;
     open: boolean;
@@ -96,7 +96,11 @@ export function Console({ api }: { api: ApiClient }) {
       <TaskDetailDrawer
         query={detail}
         open={openId !== null}
-        onClose={() => setDetailTarget((t) => t && { ...t, open: false })}
+        onClose={() =>
+          setDetailTarget((t) =>
+            t && detail.data ? { ...t, open: false } : undefined,
+          )
+        }
       />
     </div>
   );

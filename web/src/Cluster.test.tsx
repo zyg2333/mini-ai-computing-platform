@@ -11,6 +11,7 @@ import {
   deferResponse,
   emptyList,
   freeCluster,
+  isDimmed,
   nodeCard,
   occupy,
   overviewValue,
@@ -165,6 +166,40 @@ test("轮询发现槽位归属变化时，只给变化的槽位描边 3 秒", as
   await advance(100);
   expect(outlines()).toEqual([false, false]);
 });
+
+test.each(["连接失败", "INTERNAL"])(
+  "节点占用轮询遇到%s时保留并调暗旧数据，下一轮成功后恢复",
+  async (failure) => {
+    const advance = startPollingClock();
+    let available = true;
+    renderApp({
+      cluster: async () => {
+        if (available) return Response.json(freeCluster(["node-a", 4]));
+        if (failure === "连接失败") throw new TypeError("Failed to fetch");
+        return Response.json(
+          { code: "INTERNAL", message: "Internal Server Error" },
+          { status: 500 },
+        );
+      },
+    });
+    await advance();
+    const panel = within(screen.getByRole("region", { name: "节点占用" }));
+    available = false;
+    await advance(5000);
+    expect(panel.getByText("未能更新，以下为 09:05:03 的数据")).toBeTruthy();
+    expect(panel.getByRole("button", { name: "重新加载" })).toBeTruthy();
+    expect(isDimmed(nodeCard("node-a"))).toBe(true);
+    expect(overviewValue("全局空闲").textContent).toBe("4");
+    expect(isDimmed(overviewValue("全局空闲"))).toBe(true);
+
+    available = true;
+    await advance(5000);
+    expect(panel.queryByRole("alert")).toBeNull();
+    expect(panel.getByText("更新于 09:05:13")).toBeTruthy();
+    expect(isDimmed(nodeCard("node-a"))).toBe(false);
+    expect(isDimmed(overviewValue("全局空闲"))).toBe(false);
+  },
+);
 
 test.each(["重新加载", "下一次轮询"])(
   "节点占用首次加载失败时容量和空闲为占位，%s成功后恢复",

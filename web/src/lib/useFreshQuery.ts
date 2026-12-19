@@ -38,10 +38,10 @@ export function useFreshQuery<T>({
     await queryClient.cancelQueries({ queryKey: [scope] });
     await queryClient.refetchQueries({ queryKey: [scope], type: "active" });
   }
-  // 尚无成功结果时，重新请求会暂时回到 pending。保留失败提示直到成功，
-  // 避免每次轮询都把提示换回骨架屏，或提前取消上一页的调暗。
+  // 无数据时重试会回到 pending。只延续本次查看期间的失败提示，
+  // 避免把缓存中上次访问的错误当作新请求的结果。
   const isError =
-    query.isError || (query.isPending && query.errorUpdateCount > 0);
+    query.isError || (query.isPending && query.isFetchedAfterMount);
   return {
     query: {
       data: query.data,
