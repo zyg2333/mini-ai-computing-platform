@@ -92,17 +92,23 @@ const filters = [
 
 function StatusFilters({
   counts,
+  stale,
   selected,
   onSelect,
 }: {
   counts?: TaskList["statusCounts"];
+  stale: boolean;
   selected?: Task["status"];
   onSelect: (status?: Task["status"]) => void;
 }) {
   const total =
     counts && Object.values(counts).reduce((sum, count) => sum + count, 0);
   return (
-    <div className="task-filters" role="group" aria-label="按状态筛选">
+    <div
+      className={stale ? "task-filters stale-data" : "task-filters"}
+      role="group"
+      aria-label="按状态筛选"
+    >
       {filters.map(([status, label]) => (
         <Button
           key={label}
@@ -242,6 +248,7 @@ export function TaskTable({
       <QueryNotice query={query} />
       <StatusFilters
         counts={query.data?.statusCounts}
+        stale={query.isRefetchError}
         selected={view.status}
         onSelect={(status) => onViewChange({ ...view, status, page: 1 })}
       />

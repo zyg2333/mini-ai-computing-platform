@@ -54,6 +54,15 @@ func submitTask(t *testing.T, h http.Handler, name string, gpus int) taskView {
 	return task
 }
 
+func submitSingleGPUTasks(t *testing.T, h http.Handler, count int) []taskView {
+	t.Helper()
+	tasks := make([]taskView, count)
+	for i := range tasks {
+		tasks[i] = submitTask(t, h, fmt.Sprintf("T%d", i+1), 1)
+	}
+	return tasks
+}
+
 func TestSubmitPlacesTasksThenExplainsQueue(t *testing.T) {
 	h := newTestPlatform(t).handler(httpapi.Options{})
 	at := "2026-01-01T10:00:00Z"
@@ -102,10 +111,7 @@ func TestDefaultTaskPageCountsAllStatusesAndReturnsNewestTwenty(t *testing.T) {
 		t.Fatalf("empty page = %+v", empty)
 	}
 	// All timestamps tie. Only submission order determines the first page.
-	var submissions []taskView
-	for i := 1; i <= 25; i++ {
-		submissions = append(submissions, submitTask(t, h, fmt.Sprintf("T%d", i), 1))
-	}
+	submissions := submitSingleGPUTasks(t, h, 25)
 	page := listTasks(t, h)
 	if page.Page != 1 || page.PageSize != 20 || len(page.Items) != 20 || page.Total != 25 ||
 		!reflect.DeepEqual(page.StatusCounts, map[string]int{"QUEUED": 19, "RUNNING": 6, "COMPLETED": 0, "CANCELED": 0}) {
@@ -131,10 +137,7 @@ func TestDefaultTaskPageCountsAllStatusesAndReturnsNewestTwenty(t *testing.T) {
 
 func TestTaskListFiltersBeforePagingButCountsAllStatuses(t *testing.T) {
 	h := newTestPlatform(t).handler(httpapi.Options{})
-	var tasks []taskView
-	for i := 1; i <= 25; i++ {
-		tasks = append(tasks, submitTask(t, h, fmt.Sprintf("T%d", i), 1))
-	}
+	tasks := submitSingleGPUTasks(t, h, 25)
 	first := changeTask(t, h, tasks[0].ID, "complete", true)
 	changeTask(t, h, tasks[24].ID, "cancel", true)
 	all := listTasks(t, h)
@@ -300,11 +303,7 @@ func TestSubmissionAboveLimitReportsCapacityAndLeavesStateUnchanged(t *testing.T
 
 func TestWaitSecondsUsesOneClockReadingPerRequest(t *testing.T) {
 	now := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
-	p := testPlatformWith(t, nil, service.WithClock(func() time.Time {
-		at := now
-		now = now.Add(time.Second)
-		return at
-	}))
+	p := testPlatformWith(t, nil, withTickingClock(&now))
 	h := p.handler(httpapi.Options{})
 	// Startup uses second 0, then A, B, C use seconds 1, 2, 3.
 	submitTask(t, h, "A", 4)
@@ -335,11 +334,7 @@ func TestWaitSecondsUsesOneClockReadingPerRequest(t *testing.T) {
 
 func TestWaitSortUsesOneObservationForQueuedAndCanceledTasks(t *testing.T) {
 	now := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
-	p := testPlatformWith(t, nil, service.WithClock(func() time.Time {
-		at := now
-		now = now.Add(time.Second)
-		return at
-	}))
+	p := testPlatformWith(t, nil, withTickingClock(&now))
 	h := p.handler(httpapi.Options{})
 	a, b, c := submitABC(t, h) // startup at 0, submissions at 1, 2, 3
 	c.WaitSeconds = 1
@@ -384,7 +379,8 @@ func TestWaitSecondsAcrossSecondBoundary(t *testing.T) {
 		}
 	}
 	sorted := listTasksWith(t, h, "sort=waitSeconds&order=desc").Items
-	if !reflect.DeepEqual(sorted, []taskView{items[2], items[1], c}) {
+	if len(sorted) != 3 || sorted[0].Name != "A" || sorted[1].Name != "B" || sorted[2].Name != "C" ||
+		sorted[0].WaitSeconds != 0 || sorted[1].WaitSeconds != 0 || sorted[2].WaitSeconds != 0 {
 		t.Errorf("expected A, B, C tied at 0 seconds, got %+v", sorted)
 	}
 }

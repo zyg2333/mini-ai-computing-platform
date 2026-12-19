@@ -157,11 +157,7 @@ func TestTaskChangesKeepWaitSecondsAtAdmissionOrEnd(t *testing.T) {
 	} {
 		t.Run(tc.operation+" from "+tc.from, func(t *testing.T) {
 			now := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
-			p := testPlatformWith(t, nil, service.WithClock(func() time.Time {
-				at := now
-				now = now.Add(time.Second)
-				return at
-			}))
+			p := testPlatformWith(t, nil, withTickingClock(&now))
 			h := p.handler(httpapi.Options{})
 			a, _, c := submitABC(t, h)
 			if c.Status != "QUEUED" || c.SubmittedAt != "2026-01-01T10:00:03Z" {

@@ -9,6 +9,7 @@ import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
 import {
   emptyList,
+  queryTaskPage,
   renderApp,
   taskPage,
   taskRow,
@@ -107,20 +108,12 @@ test("状态按钮显示全量计数，单选后只请求该状态，选择全�
     placement: null,
     endedAt: running.admittedAt,
   };
-  const all = taskPage(queued, running, completed);
   const filters: string[][] = [];
   renderApp({
     tasks: async (request) => {
-      const status = new URL(request.url).searchParams.getAll("status");
-      filters.push(status);
-      const items = status.length
-        ? all.items.filter((t) => status.includes(t.status))
-        : all.items;
-      return Response.json({
-        ...all,
-        items,
-        total: items.length,
-      } satisfies TaskList);
+      const params = new URL(request.url).searchParams;
+      filters.push(params.getAll("status"));
+      return Response.json(queryTaskPage(params, [queued, running, completed]));
     },
   });
   const table = within(screen.getByRole("region", { name: "任务" }));
@@ -180,33 +173,32 @@ function numberedTasks(task: Task, count: number) {
 }
 
 test("排队任务从 41 项降到 21 项，第 3 页为空时自动请求第 2 页", async () => {
-  const tasks = numberedTasks(queued, 41).reverse();
+  const tasks = numberedTasks(queued, 41);
+  let canceled = 0;
   const pages: number[] = [];
   renderApp({
     tasks: async (request) => {
       const params = new URL(request.url).searchParams;
-      const page = Number(params.get("page") ?? 1);
-      const filtered = params.get("status") === "QUEUED";
-      if (filtered) pages.push(page);
-      // 翻页前有 41 项排队，翻页时最早的 20 项已取消。
-      const remaining = page === 1 ? 41 : 21;
-      return Response.json({
-        page,
-        pageSize: 20,
-        total: filtered ? remaining : 42,
-        items: tasks.slice(0, remaining).slice((page - 1) * 20, page * 20),
-        statusCounts: {
-          QUEUED: remaining,
-          RUNNING: 1,
-          COMPLETED: 0,
-          CANCELED: 41 - remaining,
-        },
-      } satisfies TaskList);
+      const current = tasks.map((task, index): Task =>
+        index < canceled
+          ? {
+              ...task,
+              status: "CANCELED",
+              endedAt: task.submittedAt,
+              queueReason: null,
+            }
+          : task,
+      );
+      const page = queryTaskPage(params, [...current.reverse(), running]);
+      if (params.get("status") === "QUEUED") pages.push(page.page);
+      return Response.json(page);
     },
   });
   const table = within(screen.getByRole("region", { name: "任务" }));
   fireEvent.click(await table.findByRole("button", { name: "排队 41" }));
-  fireEvent.click(await table.findByRole("button", { name: "页 3" }));
+  const third = await table.findByRole("button", { name: "页 3" });
+  canceled = 20;
+  fireEvent.click(third);
   await table.findByText("T21 · 00000000");
   expect(
     table.getByRole("button", { name: "页 2", current: "page" }),
@@ -245,20 +237,10 @@ test("提交任务后仍按原状态、排序和页码刷新，不插入筛选�
       }
       const params = new URL(request.url).searchParams;
       if (submitted) refreshed.push(params);
-      const page = Number(params.get("page") ?? 1);
+      const tasks = submitted ? [...history, running] : history;
       const items =
-        params.get("sort") === "requestedGpus" ? history : history.toReversed();
-      return Response.json({
-        page,
-        pageSize: 20,
-        total: 21,
-        items: items.slice((page - 1) * 20, page * 20),
-        statusCounts: {
-          ...emptyList.statusCounts,
-          COMPLETED: 21,
-          RUNNING: submitted ? 1 : 0,
-        },
-      } satisfies TaskList);
+        params.get("sort") === "requestedGpus" ? tasks : tasks.toReversed();
+      return Response.json(queryTaskPage(params, items));
     },
   });
   const table = within(screen.getByRole("region", { name: "任务" }));
@@ -619,8 +601,11 @@ test("提交成功但刷新失败时标明旧列表的时间，重新加载只�
   const overview = within(screen.getByRole("region", { name: "概览" }));
   await table.findByText("train-v1 · d4e5f6a7");
   const queueCount = overview.getByText("排队").nextElementSibling!;
-  const opacity = () => Number(getComputedStyle(queueCount).opacity || "1");
-  const freshOpacity = opacity();
+  const filters = table.getByRole("group", { name: "按状态筛选" });
+  const opacity = (element: Element) =>
+    Number(getComputedStyle(element).opacity || "1");
+  const freshCount = opacity(queueCount);
+  const freshFilters = opacity(filters);
   vi.setSystemTime(new Date(2026, 0, 1, 9, 6, 0));
   fireEvent.click(fillTask("X", "4").button);
   await screen.findByText("已排队：总量不足，全局空闲 0 个");
@@ -628,12 +613,14 @@ test("提交成功但刷新失败时标明旧列表的时间，重新加载只�
   expect(table.queryByText("加载失败")).toBeNull();
   expect(table.getByText("train-v1 · d4e5f6a7")).toBeTruthy();
   expect(queueCount.textContent).toBe("0");
-  expect(opacity()).toBeLessThan(freshOpacity);
+  expect(opacity(queueCount)).toBeLessThan(freshCount);
+  expect(opacity(filters)).toBeLessThan(freshFilters);
 
   fireEvent.click(table.getByRole("button", { name: "重新加载" }));
   await table.findByText("X · b0123456");
   expect(queueCount.textContent).toBe("1");
-  expect(opacity()).toBe(freshOpacity);
+  expect(opacity(queueCount)).toBe(freshCount);
+  expect(opacity(filters)).toBe(freshFilters);
   expect(table.queryByText(/未能更新/)).toBeNull();
   expect(requests).toEqual(["GET", "POST", "GET", "GET"]);
 });

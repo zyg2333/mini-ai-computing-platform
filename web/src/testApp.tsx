@@ -96,6 +96,27 @@ export function taskPage(
   return { ...emptyList, items, total: items.length, statusCounts };
 }
 
+/** 按请求筛选、分页，任务顺序由用例给定，计数覆盖所有状态。 */
+export function queryTaskPage(
+  params: URLSearchParams,
+  tasks: components["schemas"]["Task"][],
+): components["schemas"]["TaskList"] {
+  const statuses = params.getAll("status");
+  const matches = statuses.length
+    ? tasks.filter((task) => statuses.includes(task.status))
+    : tasks;
+  const page = Number(params.get("page") ?? 1);
+  const pageSize = Number(params.get("pageSize") ?? emptyList.pageSize);
+  const start = (page - 1) * pageSize;
+  return {
+    ...taskPage(...tasks),
+    page,
+    pageSize,
+    total: matches.length,
+    items: matches.slice(start, start + pageSize),
+  };
+}
+
 type Cluster = components["schemas"]["Cluster"];
 
 /** 按 `名称:容量` 生成全部空闲的节点占用。 */

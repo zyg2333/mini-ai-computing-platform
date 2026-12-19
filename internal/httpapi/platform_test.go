@@ -43,6 +43,15 @@ func newTestPlatform(t *testing.T, flags ...string) *testPlatform {
 	return testPlatformWith(t, flags)
 }
 
+// Advance one second per read. Tests can also move the clock backwards.
+func withTickingClock(now *time.Time) service.Option {
+	return service.WithClock(func() time.Time {
+		at := *now
+		*now = now.Add(time.Second)
+		return at
+	})
+}
+
 func testPlatformWith(t *testing.T, flags []string, options ...service.Option) *testPlatform {
 	t.Helper()
 	db := openTestStore(t, store.Migrations())
