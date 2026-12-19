@@ -21,3 +21,7 @@
 - [ ] CI 通过现有 `make check` 运行全部基准自动化测试，不额外执行 `make bench-sched`
 - [ ] README 的命令表增加 `make bench-sched`；“已知限制”中删去离线基准未完成的说法，改为链接证据文档
 - [ ] 证据文档补充报告的运行方式，并更新未完成部分清单
+
+## Comments
+
+- 来自 02：在 `docs/evidence/scheduling-benchmark.md` 补充报告运行方式并更新待完成清单。验收例 5 的两组同时刻负载保留在测试中，不进报告。

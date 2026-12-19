@@ -30,3 +30,4 @@
 ## Comments
 
 - 来自 01：扩展 `internal/bench/engine.go` 的 `validate`，只允许节点保护与 Best Fit 组合。调度器增加当前时刻参数后，每轮传入 `epoch.Add(now)`，沿用 `SubmittedAt` 的 UTC Unix 纪元，包括完成触发的轮次。
+- 来自 02：将 `cmd/platform/main_test.go` 中 `TestRunRejectsInvalidArgumentsBeforeStartup` 的 `node-protection` 字面值改为引用新增的领域常量。在线白名单和交叉测试仍只覆盖两种在线队列规则。更新证据中的手推结果行数和待完成清单。
