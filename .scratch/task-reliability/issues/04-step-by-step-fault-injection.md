@@ -4,11 +4,11 @@
 
 **Blocked by:** 01（扩容重启一行需要扩容功能）
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 规格：`.scratch/task-reliability/spec.md`（验收例 3；测试接缝；访谈之外补全的细节中关于重试的说明；用户故事 21–22）
 
-- [ ] 每个注入点在测试的临时数据库上安装一个触发器，只让该步骤针对目标任务的写入失败。覆盖以下操作与步骤：
+- [x] 每个注入点在测试的临时数据库上安装一个触发器，只让该步骤针对目标任务的写入失败。覆盖以下操作与步骤：
 
   | 操作与前置 | 逐个注入的步骤 |
   |---|---|
@@ -19,11 +19,13 @@
   | 取消排队的队头并放行后继（`strict-fifo` 下依次提交 A 4 个、B 1 个、D 2 个、E 1 个，取消 D） | 写终态、写结束事件、E 改为运行、E 分配槽位、写 E 的放行事件 |
   | 扩容重启并放行（A、B 运行，C 排队，以 `node-a:4,node-b:2,node-c:1` 重启） | 新增节点或槽位、C 改为运行、C 分配槽位、写 C 的放行事件 |
 
-- [ ] 每个注入点断言：服务操作返回内部错误或启动失败；错误链中含有该触发器的注入标记；任务列表、节点占用和全部任务的事件与操作前完全一致
-- [ ] 删除触发器后重试同一操作，结果与未注入时的基准运行逐字相同。时钟固定不前进；基准运行跳过失败尝试消耗掉的 ID，使两边的有效 ID 一致
-- [ ] 失败与重试后，共享不变量检查（I1–I6、I8）通过
+- [x] 每个注入点断言：服务操作返回内部错误或启动失败；错误链中含有该触发器的注入标记；任务列表、节点占用和全部任务的事件与操作前完全一致
+- [x] 删除触发器后重试同一操作，结果与未注入时的基准运行逐字相同。时钟固定不前进；基准运行跳过失败尝试消耗掉的 ID，使两边的有效 ID 一致
+- [x] 失败与重试后，共享不变量检查（I1–I6、I8）通过
 
 ## Comments
 
 - 来自 01：`internal/service/scale_up_test.go` 的 `TestScaleUpRollsBackAndCanRetry` 已覆盖新增节点、新增槽位、更新容量和 C 的放行事件，并与无故障基准比较重试结果。验收例 3 的扩容重启一行还需分别注入 C 改为运行、C 分配槽位失败，沿用固定时钟、错误链标记、完整快照和逐步不变量检查。
 - 来自 02：扩容重启注入失败后，可用 `requireRejectedRestart(t, path, before, domain.RunnableFirst, "--nodes="+nodes)` 核对完整快照、不变量和无拓扑变更日志。用返回的错误继续核对触发器标记。
+- 运行 `go test -race -count=1 -v ./internal/service -run '^Test(Submit|EndTask|ScaleUp)RollsBackAndCanRetry$'` 可复现 31 个注入用例，含提交 7 个、完成和取消 17 个、扩容重启 7 个（含已有节点增容 2 个）。本次用 `-count=3` 连续运行三轮，全部通过。
+- 留给 07：植入“跳过重调度”后，核对 `TestEndTaskRollsBackAndCanRetry/cancel_running` 和 `TestEndTaskRollsBackAndCanRetry/cancel_queue_head` 两组结果。取消后若未放行后继，`set_RUNNING`、`assign_slot`、`insert_ADMITTED_event` 的触发器就不会命中。证据文档按完整测试输出记录实际失败的用例名，保留规格原有的预期表。
