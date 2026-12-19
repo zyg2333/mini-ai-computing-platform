@@ -67,6 +67,13 @@ func admissionFaults(task string) []writeFault {
 	}
 }
 
+func requireRetryMatchesCleanRun(t *testing.T, retry, clean servicetest.Snapshot) {
+	t.Helper()
+	if !reflect.DeepEqual(retry, clean) {
+		t.Errorf("retry snapshot = %+v, want clean run %+v", retry, clean)
+	}
+}
+
 func TestSubmitRollsBackAndCanRetry(t *testing.T) {
 	// Skip the ID consumed by the failed submission in each clean run.
 	for _, tc := range []struct {
@@ -100,7 +107,7 @@ func TestSubmitRollsBackAndCanRetry(t *testing.T) {
 			requirePlacement(t, want, "node-a", 0, 1, 2, 3)
 			faults = append(faults, admissionFaults(tc.task)...)
 		}
-		after := servicetest.ReadSnapshot(t, baseline)
+		clean := servicetest.ReadSnapshot(t, baseline)
 		for _, fault := range faults {
 			t.Run(tc.task+"/"+fault.name, func(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "platform.db")
@@ -119,7 +126,7 @@ func TestSubmitRollsBackAndCanRetry(t *testing.T) {
 				if got := submitAndCheck(t, svc, tc.task, tc.gpus); !reflect.DeepEqual(got, want) {
 					t.Errorf("retry = %+v, want clean submission %+v", got, want)
 				}
-				requireUnchanged(t, svc, after)
+				requireRetryMatchesCleanRun(t, servicetest.ReadSnapshot(t, svc), clean)
 			})
 		}
 	}
@@ -183,7 +190,7 @@ func TestEndTaskRollsBackAndCanRetry(t *testing.T) {
 				t.Fatalf("clean operation = %+v, %v, want changed", want, err)
 			}
 			servicetest.CheckInvariants(t, baseline.svc, tc.policy)
-			after := servicetest.ReadSnapshot(t, baseline.svc)
+			clean := servicetest.ReadSnapshot(t, baseline.svc)
 
 			for _, fault := range tc.faults {
 				t.Run(fault.name, func(t *testing.T) {
@@ -202,7 +209,7 @@ func TestEndTaskRollsBackAndCanRetry(t *testing.T) {
 					got, err := tc.end(p.svc, t.Context(), id)
 					requireTaskChanged(t, p.svc, want.Task, got, err)
 					servicetest.CheckInvariants(t, p.svc, tc.policy)
-					requireUnchanged(t, p.svc, after)
+					requireRetryMatchesCleanRun(t, servicetest.ReadSnapshot(t, p.svc), clean)
 				})
 			}
 		})

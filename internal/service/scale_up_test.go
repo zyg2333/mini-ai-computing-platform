@@ -98,7 +98,7 @@ func TestScaleUpAdmitsQueuedTaskOnNewNode(t *testing.T) {
 	}
 }
 
-func requireRejectedRestart(t *testing.T, path string, before servicetest.Snapshot, originalQueue domain.QueuePolicy, args ...string) error {
+func resumeAndRead(t *testing.T, path string, originalQueue domain.QueuePolicy, args ...string) (servicetest.Snapshot, error) {
 	t.Helper()
 	cfg, err := config.Parse(args)
 	if err != nil {
@@ -108,21 +108,40 @@ func requireRejectedRestart(t *testing.T, path string, before servicetest.Snapsh
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	defer func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 	var logs bytes.Buffer
 	svc := service.New(db, service.WithPolicies(cfg.Policies), service.WithClock(func() time.Time { return fixedTime.Add(time.Hour) }),
 		service.WithStartupLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	resumed, err := svc.Resume(t.Context(), cfg.Mode, cfg.Topology)
-	if resumed || err == nil {
-		t.Fatalf("Resume with %v = %v, %v, want startup failure", args, resumed, err)
+	if resumed != (err == nil) {
+		t.Fatalf("Resume on existing database with %v = %v, %v", args, resumed, err)
 	}
-	if strings.Contains(logs.String(), "topology changed") {
-		t.Errorf("rolled-back changes were logged: %s", logs.String())
+	queue := cfg.Policies.Queue
+	if err != nil {
+		if strings.Contains(logs.String(), "topology changed") {
+			t.Errorf("rolled-back changes were logged: %s", logs.String())
+		}
+		// A rejected policy change must leave the original queue valid.
+		queue = originalQueue
+		svc = service.New(db, service.WithPolicies(domain.SchedulingPolicies{Queue: queue}))
 	}
-	// A rejected policy change must leave the original queue valid.
-	reader := service.New(db, service.WithPolicies(domain.SchedulingPolicies{Queue: originalQueue}))
-	requireUnchanged(t, reader, before)
-	servicetest.CheckInvariants(t, reader, originalQueue)
+	servicetest.CheckInvariants(t, svc, queue)
+	return servicetest.ReadSnapshot(t, svc), err
+}
+
+func requireRejectedRestart(t *testing.T, path string, before servicetest.Snapshot, originalQueue domain.QueuePolicy, args ...string) error {
+	t.Helper()
+	after, err := resumeAndRead(t, path, originalQueue, args...)
+	if err == nil {
+		t.Fatalf("Resume with %v succeeded, want startup failure", args)
+	}
+	if !reflect.DeepEqual(before, after) {
+		t.Errorf("state changed on failed restart: before %+v, after %+v", before, after)
+	}
 	return err
 }
 
@@ -140,27 +159,26 @@ func TestScaleUpRollsBackAndCanRetry(t *testing.T) {
 
 func testScaleUpRollback(t *testing.T, nodes string, faults []writeFault) {
 	t.Helper()
+	arg := "--nodes=" + nodes
 	restart := func(t *testing.T, path string) servicetest.Snapshot {
 		t.Helper()
-		p := startPlatform(t, path, []string{"--nodes=" + nodes},
-			service.WithClock(func() time.Time { return fixedTime.Add(time.Hour) }))
-		after := servicetest.ReadSnapshot(t, p.svc)
-		p.checkAndClose()
+		after, err := resumeAndRead(t, path, domain.RunnableFirst, arg)
+		if err != nil {
+			t.Fatal(err)
+		}
 		return after
 	}
 	baseline := filepath.Join(t.TempDir(), "baseline.db")
 	seedFullCluster(t, baseline)
-	want := restart(t, baseline)
+	clean := restart(t, baseline)
 	for _, fault := range faults {
 		t.Run(fault.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "platform.db")
 			before := seedFullCluster(t, path)
 			injectWriteFailure(t, path, fault.trigger, func() error {
-				return requireRejectedRestart(t, path, before, domain.RunnableFirst, "--nodes="+nodes)
+				return requireRejectedRestart(t, path, before, domain.RunnableFirst, arg)
 			})
-			if got := restart(t, path); !reflect.DeepEqual(got, want) {
-				t.Errorf("retry = %+v, want clean restart %+v", got, want)
-			}
+			requireRetryMatchesCleanRun(t, restart(t, path), clean)
 		})
 	}
 }
