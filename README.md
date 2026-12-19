@@ -32,6 +32,7 @@ make run
 | [/api/system](http://localhost:8080/api/system) | 返回含 `version`、`schemaVersion`、`mode`、`queuePolicy` 和 `placement` 的 JSON |
 | [GET /api/tasks](http://localhost:8080/api/tasks) | 返回最近提交的 20 项任务、总数和各状态计数 |
 | `POST /api/tasks` | 提交 `{"name":"train-v1","requestedGpus":4}`，接受后返回 HTTP 201 和任务视图 |
+| `GET /api/tasks/{id}` | 返回任务视图，外加按发生顺序排列的 `events`：提交、放行到哪些槽位、完成或取消时归还了哪些槽位 |
 | `POST /api/tasks/{id}/complete` | 完成运行中的任务，返回 `{changed, task}` |
 | `POST /api/tasks/{id}/cancel` | 取消排队中或运行中的任务，返回 `{changed, task}` |
 | [GET /api/cluster](http://localhost:8080/api/cluster) | 返回各节点的容量、空闲量和槽位归属，以及总容量、全局空闲和单节点最多空闲 |
@@ -39,6 +40,8 @@ make run
 提交时，平台先去掉任务名称首尾的空白，再校验长度和允许的字符。在空库和默认拓扑下，依次提交 A（4 个 GPU）、B（2 个）、C（1 个）。A 和 B 分别在 node-a 和 node-b 运行，C 排队并显示“总量不足，全局空闲 0 个”。任务表格第一行是 C，概览显示运行 2、排队 1、全局空闲 0。节点占用中 node-a 的 4 个槽位都显示 A，刚拿到槽位时会描边高亮 3 秒。如果提示提交结果未知，请先查看列表，重复提交会创建新任务。
 
 点击 A 行的“完成”，C 会自动在 node-a 槽位 0 运行，全局空闲变为 3。点击 C 行的“取消”并确认后，全局空闲变为 4，B 仍在运行。完成或取消的结果未知时，可点“重试”重发同一操作。任务已处于目标状态时会提示“无变化”，接口返回 HTTP 200 和 `changed=false`。
+
+点击任务行、提交反馈中的“查看”或已占用的槽位，右侧抽屉显示完整 ID、当前位置或排队原因，以及事件时间线。完成 A 之后，A 的时间线仍记录它曾占用并归还了 node-a 槽位 0–3；排队中被取消的任务显示“未占用资源”。抽屉打开时仍可在表格中完成或取消任务，鼠标悬停的任务和打开的任务所占的槽位会加深底色。
 
 按 **Ctrl+C** 停止服务。只需构建时运行 `make build`，产物为 `.local/bin/platform` 和 `web/dist/`。
 
