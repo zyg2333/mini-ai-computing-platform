@@ -26,3 +26,7 @@
   - 验收例 13：默认拓扑，T=0。t=1 node-a 与 node-b 各空闲 1，按容量较小预留 node-b，t=5 解除；S @2 a/3，H @5 b/0–1；指标 1 / 4 / 10
 - [ ] 证据文档补充节点保护规则和算例，并更新未完成部分清单
 - [ ] 在线路径的现有测试和 01 的算例全部保持通过；02 已完成时，其交叉测试也保持通过
+
+## Comments
+
+- 来自 01：扩展 `internal/bench/engine.go` 的 `validate`，只允许节点保护与 Best Fit 组合。调度器增加当前时刻参数后，每轮传入 `epoch.Add(now)`，沿用 `SubmittedAt` 的 UTC Unix 纪元，包括完成触发的轮次。
