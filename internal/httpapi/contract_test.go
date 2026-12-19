@@ -231,3 +231,32 @@ func assertContractRejects(t *testing.T, path string, status int, bodies ...stri
 		}
 	}
 }
+
+// OpenAPI 3.0 nullable only widens the type declared beside it. Without that
+// type, and under an allOf that rejects null, strict validators reject null
+// even though kin-openapi accepts it.
+func TestContractNullableSchemasDeclareTheirType(t *testing.T) {
+	doc, _ := loadContract(t)
+	seen := make(map[*openapi3.Schema]bool)
+	var visit func(path string, ref *openapi3.SchemaRef)
+	visit = func(path string, ref *openapi3.SchemaRef) {
+		if ref == nil || ref.Value == nil || seen[ref.Value] {
+			return
+		}
+		s := ref.Value
+		seen[s] = true
+		if s.Nullable && s.Type.IsEmpty() {
+			t.Errorf("%s is nullable without a type", path)
+		}
+		for name, prop := range s.Properties {
+			visit(path+"/properties/"+name, prop)
+		}
+		visit(path+"/items", s.Items)
+		for i, sub := range append(append(append(openapi3.SchemaRefs{}, s.AllOf...), s.OneOf...), s.AnyOf...) {
+			visit(fmt.Sprintf("%s/of/%d", path, i), sub)
+		}
+	}
+	for name, ref := range doc.Components.Schemas {
+		visit("#/components/schemas/"+name, ref)
+	}
+}

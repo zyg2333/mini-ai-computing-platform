@@ -198,8 +198,7 @@ export interface components {
             admittedAt: string | null;
             /** Format: date-time */
             endedAt: string | null;
-            /** @description 只有 RUNNING 任务有值 */
-            placement: components["schemas"]["Placement"] | null;
+            placement: components["schemas"]["NullablePlacement"];
             queueReason: {
                 /** @enum {string} */
                 kind: "INSUFFICIENT_TOTAL" | "FRAGMENTED" | "BLOCKED_BY_HEAD";
@@ -213,6 +212,11 @@ export interface components {
             /** @description 按槽位编号升序排列 */
             slots: number[];
         };
+        /** @description 与 Placement 相同，不适用时为 null。任务视图中只有 RUNNING 任务有值 */
+        NullablePlacement: {
+            nodeName: components["schemas"]["Placement"]["nodeName"];
+            slots: components["schemas"]["Placement"]["slots"];
+        } | null;
         /** @description 任务视图的全部字段，外加事件 */
         TaskDetail: {
             id: components["schemas"]["Task"]["id"];
@@ -251,9 +255,9 @@ export interface components {
             kind: "COMPLETED" | "CANCELED";
             /** Format: date-time */
             occurredAt: string;
+            /** @description released 为归还的槽位，从排队中取消时为 null */
             details: {
-                /** @description 归还的槽位。从排队中取消时为 null */
-                released: components["schemas"]["Placement"] | null;
+                released: components["schemas"]["NullablePlacement"];
             };
         };
         SystemInfo: {

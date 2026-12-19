@@ -297,10 +297,7 @@ components:
           format: date-time
           nullable: true
         placement:
-          allOf:
-            - $ref: "#/components/schemas/Placement"
-          nullable: true
-          description: 只有 RUNNING 任务有值
+          $ref: "#/components/schemas/NullablePlacement"
         queueReason:
           type: object
           nullable: true
@@ -335,6 +332,17 @@ components:
           items:
             type: integer
             minimum: 0
+    NullablePlacement:
+      description: 与 Placement 相同，不适用时为 null。任务视图中只有 RUNNING 任务有值
+      type: object
+      nullable: true
+      required: [nodeName, slots]
+      additionalProperties: false
+      properties:
+        nodeName:
+          $ref: "#/components/schemas/Placement/properties/nodeName"
+        slots:
+          $ref: "#/components/schemas/Placement/properties/slots"
     TaskDetail:
       description: 任务视图的全部字段，外加事件
       type: object
@@ -419,14 +427,12 @@ components:
           format: date-time
         details:
           type: object
+          description: released 为归还的槽位，从排队中取消时为 null
           required: [released]
           additionalProperties: false
           properties:
             released:
-              allOf:
-                - $ref: "#/components/schemas/Placement"
-              nullable: true
-              description: 归还的槽位。从排队中取消时为 null
+              $ref: "#/components/schemas/NullablePlacement"
     SystemInfo:
       type: object
       required: [version, schemaVersion, mode, queuePolicy, placement]
