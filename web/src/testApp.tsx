@@ -14,6 +14,20 @@ export function startPollingClock() {
   return (ms = 50) => act(() => vi.advanceTimersByTimeAsync(ms));
 }
 
+/** 模拟请求等待 respond() 后才返回。 */
+export function deferResponse<T = void>() {
+  let respond!: (value: T) => void;
+  const pending = new Promise<T>((resolve) => {
+    respond = resolve;
+  });
+  return { pending, respond };
+}
+
+export function overviewValue(label: string) {
+  const overview = within(screen.getByRole("region", { name: "概览" }));
+  return overview.getByText(label).nextElementSibling!;
+}
+
 /** 区块的透明度作用于整个子树，子元素的计算样式不会继承它。 */
 export function isDimmed(element: Element) {
   for (let node: Element | null = element; node; node = node.parentElement) {

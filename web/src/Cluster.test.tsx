@@ -8,10 +8,12 @@ import {
 import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
 import {
+  deferResponse,
   emptyList,
   freeCluster,
   nodeCard,
   occupy,
+  overviewValue,
   renderApp,
   startPollingClock,
 } from "./testApp";
@@ -22,11 +24,6 @@ function slotTexts(node: HTMLElement) {
   return within(node)
     .getAllByRole("listitem")
     .map((slot) => slot.textContent);
-}
-
-function overviewValue(label: string) {
-  const overview = within(screen.getByRole("region", { name: "概览" }));
-  return overview.getByText(label).nextElementSibling?.textContent;
 }
 
 test("按接口给出的拓扑显示节点、容量、空闲和槽位归属", async () => {
@@ -54,9 +51,9 @@ test("按接口给出的拓扑显示节点、容量、空闲和槽位归属", as
   ]);
   expect(slotTexts(nodeCard("gpu-2"))).toEqual([""]);
   expect(slotTexts(nodeCard("gpu-3"))).toEqual(["", ""]);
-  expect(overviewValue("总容量")).toBe("6");
-  expect(overviewValue("全局空闲")).toBe("4");
-  expect(overviewValue("单节点最多空闲")).toBe("2");
+  expect(overviewValue("总容量").textContent).toBe("6");
+  expect(overviewValue("全局空闲").textContent).toBe("4");
+  expect(overviewValue("单节点最多空闲").textContent).toBe("2");
 });
 
 // jsdom 只计算 outline 简写，不展开为各个分属性。
@@ -173,10 +170,7 @@ test.each(["重新加载", "下一次轮询"])(
   "节点占用首次加载失败时容量和空闲为占位，%s成功后恢复",
   async (retry) => {
     const advance = startPollingClock();
-    let respond!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      respond = resolve;
-    });
+    const { pending, respond } = deferResponse();
     let available = false;
     const { requests } = renderApp({
       cluster: async () => {
@@ -189,9 +183,9 @@ test.each(["重新加载", "下一次轮询"])(
     await advance();
     expect(panel.getByText("加载失败")).toBeTruthy();
     expect(panel.queryByText(/更新于/)).toBeNull();
-    expect(overviewValue("总容量")).toBe("—");
-    expect(overviewValue("全局空闲")).toBe("—");
-    expect(overviewValue("单节点最多空闲")).toBe("—");
+    expect(overviewValue("总容量").textContent).toBe("—");
+    expect(overviewValue("全局空闲").textContent).toBe("—");
+    expect(overviewValue("单节点最多空闲").textContent).toBe("—");
     expect(requests).toHaveLength(2);
     const beforeReload = requests.length;
     available = true;
@@ -216,9 +210,9 @@ test.each(["重新加载", "下一次轮询"])(
     ).toBeTruthy();
     expect(panel.getAllByRole("article")).toHaveLength(2);
     expect(panel.queryByText("加载失败")).toBeNull();
-    expect(overviewValue("总容量")).toBe("6");
-    expect(overviewValue("全局空闲")).toBe("6");
-    expect(overviewValue("单节点最多空闲")).toBe("4");
+    expect(overviewValue("总容量").textContent).toBe("6");
+    expect(overviewValue("全局空闲").textContent).toBe("6");
+    expect(overviewValue("单节点最多空闲").textContent).toBe("4");
   },
 );
 

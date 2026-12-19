@@ -2,10 +2,12 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
 import {
+  deferResponse,
   freeCluster,
   isDimmed,
   nodeCard,
   occupy,
+  overviewValue,
   renderApp,
   startPollingClock,
   taskPage,
@@ -370,20 +372,17 @@ test("完成 A 后节点占用刷新失败，只调暗旧占用与容量，重�
   await advance();
   const cluster = within(screen.getByRole("region", { name: "节点占用" }));
   const table = within(screen.getByRole("region", { name: "任务" }));
-  const overview = within(screen.getByRole("region", { name: "概览" }));
-  const value = (label: string) =>
-    overview.getByText(label).nextElementSibling!;
   expect(table.getByText("更新于 09:05:04")).toBeTruthy();
   expect(row("C · c0123456").getByText("RUNNING")).toBeTruthy();
   expect(isDimmed(row("C · c0123456").getByText("node-a 槽位 0"))).toBe(false);
-  expect(value("排队").textContent).toBe("0");
-  expect(isDimmed(value("排队"))).toBe(false);
+  expect(overviewValue("排队").textContent).toBe("0");
+  expect(isDimmed(overviewValue("排队"))).toBe(false);
   expect(cluster.getByText("未能更新，以下为 09:05:03 的数据")).toBeTruthy();
   expect(slots("node-a")[0].textContent).toBe("A · a0123456");
   expect(isDimmed(nodeCard("node-a"))).toBe(true);
-  expect(value("全局空闲").textContent).toBe("0");
+  expect(overviewValue("全局空闲").textContent).toBe("0");
   for (const label of ["总容量", "全局空闲", "单节点最多空闲"]) {
-    expect(isDimmed(value(label))).toBe(true);
+    expect(isDimmed(overviewValue(label))).toBe(true);
   }
 
   available = true;
@@ -394,18 +393,18 @@ test("完成 A 后节点占用刷新失败，只调暗旧占用与容量，重�
   expect(cluster.queryByRole("alert")).toBeNull();
   expect(slots("node-a")[0].textContent).toBe("C · c0123456");
   expect(isDimmed(nodeCard("node-a"))).toBe(false);
-  expect(value("全局空闲").textContent).toBe("3");
-  expect(isDimmed(value("全局空闲"))).toBe(false);
+  expect(overviewValue("全局空闲").textContent).toBe("3");
+  expect(isDimmed(overviewValue("全局空闲"))).toBe(false);
 });
 
 test("完成 A 后才返回的旧轮询不能覆盖列表、槽位归属和 C 的详情", async () => {
   const advance = startPollingClock();
   const scenario = completingA();
   let delay = false;
-  const pending: (() => void)[] = [];
+  const { pending, respond } = deferResponse();
   // 先取得请求发出时的数据，即使请求被取消也送回旧响应。
   async function hold(response: Promise<Response>) {
-    if (delay) await new Promise<void>((resolve) => pending.push(resolve));
+    if (delay) await pending;
     return response;
   }
   const { requests } = renderApp({
@@ -427,7 +426,6 @@ test("完成 A 后才返回的旧轮询不能覆盖列表、槽位归属和 C �
     "GET /api/tasks",
     `GET /api/tasks/${c.id}`,
   ]);
-  expect(pending).toHaveLength(3);
   delay = false;
   fireEvent.click(row("A · a0123456").getByRole("button", { name: "完成" }));
   await advance();
@@ -440,7 +438,7 @@ test("完成 A 后才返回的旧轮询不能覆盖列表、槽位归属和 C �
     expect(drawer().getAllByText("node-a 槽位 0")).toHaveLength(2);
   }
   expectReleased();
-  for (const respond of pending) respond();
+  respond();
   await advance();
   expectReleased();
 });

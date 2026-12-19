@@ -8,10 +8,12 @@ import {
 import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
 import {
+  deferResponse,
   emptyList,
   freeCluster,
   isDimmed,
   occupy,
+  overviewValue,
   queryTaskPage,
   renderApp,
   startPollingClock,
@@ -98,9 +100,8 @@ test("任务表格显示结构化的排队原因、位置、等待时长和本�
   const second = taskRow("train-v1 · d4e5f6a7");
   expect(second.getByText("node-c 槽位 0、2")).toBeTruthy();
   expect(second.getByText("1分5秒")).toBeTruthy();
-  const overview = within(screen.getByRole("region", { name: "概览" }));
-  expect(overview.getByText("运行").nextElementSibling?.textContent).toBe("3");
-  expect(overview.getByText("排队").nextElementSibling?.textContent).toBe("2");
+  expect(overviewValue("运行").textContent).toBe("3");
+  expect(overviewValue("排队").textContent).toBe("2");
 });
 
 test("状态按钮显示全量计数，单选后只请求该状态，选择全部清除筛选", async () => {
@@ -268,10 +269,7 @@ test("翻页期间和失败后保留上一页及计数，重新加载请求目�
   vi.setSystemTime(new Date(2026, 0, 1, 9, 5, 3));
   const tasks = numberedTasks(queued, 25).reverse();
   const pages: string[] = [];
-  let respond!: (response: Response) => void;
-  const pending = new Promise<Response>((resolve) => {
-    respond = resolve;
-  });
+  const { pending, respond } = deferResponse<Response>();
   renderApp({
     tasks: async (request) => {
       const params = new URL(request.url).searchParams;
@@ -281,8 +279,7 @@ test("翻页期间和失败后保留上一页及计数，重新加载请求目�
     },
   });
   const table = within(screen.getByRole("region", { name: "任务" }));
-  const overview = within(screen.getByRole("region", { name: "概览" }));
-  const count = overview.getByText("排队").nextElementSibling!;
+  const count = overviewValue("排队");
   const second = await table.findByLabelText("页 2");
   vi.setSystemTime(new Date(2026, 0, 1, 9, 6, 0));
   fireEvent.click(second);
@@ -320,23 +317,19 @@ test("翻页失败后保持上一页的过时提示，直到下一轮查询成�
   const advance = startPollingClock();
   const tasks = numberedTasks(queued, 21).reverse();
   const pages: number[] = [];
-  let respond!: () => void;
+  const { pending, respond } = deferResponse();
   renderApp({
     tasks: async (request) => {
       const page = queryTaskPage(new URL(request.url).searchParams, tasks);
       pages.push(page.page);
       if (pages.length === 2) throw new TypeError("Failed to fetch");
-      if (pages.length === 3)
-        await new Promise<void>((resolve) => {
-          respond = resolve;
-        });
+      if (pages.length === 3) await pending;
       return Response.json(page);
     },
   });
   await advance(1000);
   const table = within(screen.getByRole("region", { name: "任务" }));
-  const overview = within(screen.getByRole("region", { name: "概览" }));
-  const count = overview.getByText("排队").nextElementSibling!;
+  const count = overviewValue("排队");
   fireEvent.click(table.getByLabelText("页 2"));
   await advance();
   function expectStalePage() {
@@ -663,10 +656,7 @@ test.each([4, 8])(
 );
 
 test("提交进行中时禁用按钮，重复点击和按回车只发一次请求，结束后可再次提交", async () => {
-  let finish!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
+  const { pending, respond } = deferResponse();
   const { count } = renderSubmission(async () => {
     await pending;
     return Response.json(running, { status: 201 });
@@ -682,7 +672,7 @@ test("提交进行中时禁用按钮，重复点击和按回车只发一次请�
     fireEvent.submit(nameInput.form!);
   });
   expect(count()).toEqual(submitted);
-  finish();
+  respond();
   await form.findByText("已放行 train-v1 到 node-a 槽位 0–3");
   expect(button.disabled).toBe(false);
   fireEvent.click(button);
@@ -837,9 +827,8 @@ test("提交成功但刷新失败时标明旧列表的时间，重新加载只�
     },
   });
   const table = within(screen.getByRole("region", { name: "任务" }));
-  const overview = within(screen.getByRole("region", { name: "概览" }));
   await table.findByText("train-v1 · d4e5f6a7");
-  const queueCount = overview.getByText("排队").nextElementSibling!;
+  const queueCount = overviewValue("排队");
   const filters = table.getByRole("group", { name: "按状态筛选" });
   const opacity = (element: Element) =>
     Number(getComputedStyle(element).opacity || "1");
@@ -873,16 +862,11 @@ test("任务列表首次加载失败时没有旧数据时间，重新加载后�
     },
   });
   const table = within(screen.getByRole("region", { name: "任务" }));
-  const overview = within(screen.getByRole("region", { name: "概览" }));
   await table.findByText("加载失败");
   expect(table.queryByText(/未能更新/)).toBeNull();
-  expect(overview.getByText("运行").nextElementSibling?.textContent).toBe("—");
+  expect(overviewValue("运行").textContent).toBe("—");
   available = true;
   fireEvent.click(table.getByRole("button", { name: "重新加载" }));
   await waitFor(() => expect(table.queryByText("加载失败")).toBeNull());
-  await waitFor(() =>
-    expect(overview.getByText("运行").nextElementSibling?.textContent).toBe(
-      "0",
-    ),
-  );
+  await waitFor(() => expect(overviewValue("运行").textContent).toBe("0"));
 });
