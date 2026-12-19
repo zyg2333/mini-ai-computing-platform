@@ -91,6 +91,14 @@ export function createApiClient(fetch?: ClientOptions["fetch"]) {
         client.GET("/api/tasks", { signal: querySignal(signal) }),
       );
     },
+    getTask(id: string, signal: AbortSignal) {
+      return readResponse(
+        client.GET("/api/tasks/{id}", {
+          params: { path: { id } },
+          signal: querySignal(signal),
+        }),
+      );
+    },
     getCluster(signal: AbortSignal) {
       return readResponse(
         client.GET("/api/cluster", { signal: querySignal(signal) }),

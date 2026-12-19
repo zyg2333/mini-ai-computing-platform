@@ -8,32 +8,9 @@ import {
 } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
-import { emptyList, freeCluster, renderApp } from "./testApp";
-
-type Cluster = components["schemas"]["Cluster"];
+import { emptyList, freeCluster, occupy, renderApp } from "./testApp";
 
 const trainId = "d4e5f6a7-8910-4000-8000-000000000001";
-
-function occupy(
-  cluster: Cluster,
-  nodeName: string,
-  slots: number[],
-  task: { id: string; name: string },
-): Cluster {
-  const nodes = cluster.nodes.map((node) => {
-    if (node.name !== nodeName) return node;
-    const taken = node.slots.map((slot) =>
-      slots.includes(slot.index)
-        ? { ...slot, taskId: task.id, taskName: task.name }
-        : slot,
-    );
-    const free = taken.filter((slot) => !slot.taskId).length;
-    return { ...node, slots: taken, free };
-  });
-  const totalFree = nodes.reduce((sum, node) => sum + node.free, 0);
-  const maxNodeFree = Math.max(...nodes.map((node) => node.free));
-  return { ...cluster, nodes, totalFree, maxNodeFree };
-}
 
 function nodeCard(name: string) {
   const panel = within(screen.getByRole("region", { name: "节点占用" }));

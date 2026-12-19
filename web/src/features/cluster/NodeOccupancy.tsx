@@ -8,8 +8,17 @@ type Cluster = components["schemas"]["Cluster"];
 type ClusterNode = components["schemas"]["Node"];
 type Slot = components["schemas"]["Slot"];
 
+type SlotLinks = {
+  /** 悬停在任务行上或在详情中打开的任务，它们的槽位加深底色。 */
+  linked: ReadonlySet<string>;
+  onOpenTask: (id: string) => void;
+};
+
 /** 节点卡片直接构成这个区块，不再包进外层卡片。 */
-export function NodeOccupancy({ query }: { query: UseQueryResult<Cluster> }) {
+export function NodeOccupancy({
+  query,
+  ...links
+}: { query: UseQueryResult<Cluster> } & SlotLinks) {
   const id = useId();
   return (
     <section className="node-occupancy" aria-labelledby={id}>
@@ -19,7 +28,7 @@ export function NodeOccupancy({ query }: { query: UseQueryResult<Cluster> }) {
       {query.data && (
         <div className={`nodes${query.isRefetchError ? " stale-data" : ""}`}>
           {query.data.nodes.map((node) => (
-            <NodeCard key={node.name} node={node} />
+            <NodeCard key={node.name} node={node} {...links} />
           ))}
         </div>
       )}
@@ -27,7 +36,7 @@ export function NodeOccupancy({ query }: { query: UseQueryResult<Cluster> }) {
   );
 }
 
-function NodeCard({ node }: { node: ClusterNode }) {
+function NodeCard({ node, ...links }: { node: ClusterNode } & SlotLinks) {
   const id = useId();
   return (
     <article className="node" aria-labelledby={id}>
@@ -37,7 +46,7 @@ function NodeCard({ node }: { node: ClusterNode }) {
       </h3>
       <ol className="slots">
         {node.slots.map((slot) => (
-          <SlotCell key={slot.index} slot={slot} />
+          <SlotCell key={slot.index} slot={slot} {...links} />
         ))}
       </ol>
     </article>
@@ -50,7 +59,7 @@ const highlightMs = 3000;
 // 避开红色和绿色，以免误读为错误或成功。
 const taskHues = [250, 190, 40, 295, 75, 330];
 
-function SlotCell({ slot }: { slot: Slot }) {
+function SlotCell({ slot, linked, onOpenTask }: { slot: Slot } & SlotLinks) {
   // 槽位首次渲染时的归属来自首次加载，不算变化。
   const [owner, setOwner] = useState(slot.taskId);
   const [changes, setChanges] = useState(0);
@@ -77,17 +86,25 @@ function SlotCell({ slot }: { slot: Slot }) {
     );
   }
   classes.push("slot-taken");
-  const shortId = slot.taskId.slice(0, 8);
+  const taskId = slot.taskId;
+  if (linked.has(taskId)) classes.push("slot-linked");
+  const shortId = taskId.slice(0, 8);
   const hue = taskHues[parseInt(shortId, 16) % taskHues.length];
   return (
     <li
       className={classes.join(" ")}
       style={{ "--task-hue": hue } as CSSProperties}
-      title={`槽位 ${slot.index} · ${slot.taskName} · ${shortId}`}
-      aria-label={`槽位 ${slot.index}：${slot.taskName} · ${shortId}`}
     >
-      <span className="slot-task">{slot.taskName}</span>
-      <span className="slot-id"> · {shortId}</span>
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        title={`槽位 ${slot.index} · ${slot.taskName} · ${shortId}`}
+        aria-label={`槽位 ${slot.index}：${slot.taskName} · ${shortId}`}
+        onClick={() => onOpenTask(taskId)}
+      >
+        <span className="slot-task">{slot.taskName}</span>
+        <span className="slot-id"> · {shortId}</span>
+      </button>
     </li>
   );
 }

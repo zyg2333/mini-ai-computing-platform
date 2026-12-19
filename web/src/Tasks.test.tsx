@@ -64,7 +64,8 @@ test("任务表格显示结构化的排队原因、位置、等待时长和本�
   };
   renderApp({ tasks: async () => Response.json(page) });
   const table = within(screen.getByRole("region", { name: "任务" }));
-  const row = await table.findByRole("row", { name: /X · b0123456/ });
+  // 按名称查找行要计算整行的可访问名称，在 jsdom 中很慢。
+  const row = (await table.findByText("X · b0123456")).closest("tr")!;
   expect(table.getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
     "任务",
     "GPU",
@@ -83,9 +84,7 @@ test("任务表格显示结构化的排队原因、位置、等待时长和本�
   expect(
     within(row).getByText(new Date("2026-01-01T10:00:00Z").toLocaleString()),
   ).toBeTruthy();
-  const second = within(
-    table.getByRole("row", { name: /train-v1 · d4e5f6a7/ }),
-  );
+  const second = within(table.getByText("train-v1 · d4e5f6a7").closest("tr")!);
   expect(second.getByText("node-c 槽位 0、2")).toBeTruthy();
   expect(second.getByText("1分5秒")).toBeTruthy();
   const overview = within(screen.getByRole("region", { name: "概览" }));

@@ -3,7 +3,9 @@
   --muted: #515772;
   --line: #e3e5ef;
   --page: #f8f9fd;
+  --primary: #5046cc;
   --page-width: 1200px;
+  --detail-width: min(28rem, 100vw);
 }
 
 body {
@@ -11,6 +13,17 @@ body {
   font-family: system-ui, sans-serif;
   color: var(--ink);
   background: var(--page);
+}
+
+/* 宽窗口下为详情抽屉让出右侧，表格的操作列不被遮住。 */
+.page {
+  transition: padding-right 0.3s;
+}
+
+@media (min-width: 60rem) {
+  .page.detail-open {
+    padding-right: var(--detail-width);
+  }
 }
 
 .top-bar {
@@ -232,6 +245,42 @@ body {
   border-left: 3px solid hsl(var(--task-hue) 55% 55%);
 }
 
+.slot-taken > button {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: 0 0.625rem;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.slot-taken > button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.slot-taken {
+  padding: 0;
+  transition:
+    outline-color 0.3s,
+    background-color 0.15s;
+}
+
+.slot-taken:hover {
+  background: hsl(var(--task-hue) 80% 92%);
+}
+
+/* 与变化描边区分：关联的槽位只加深底色和边框。 */
+.slot-taken.slot-linked {
+  background: hsl(var(--task-hue) 70% 85%);
+  border-color: hsl(var(--task-hue) 50% 62%);
+  border-left-color: hsl(var(--task-hue) 55% 42%);
+}
+
 .slot-task {
   min-width: 0;
   overflow: hidden;
@@ -253,6 +302,7 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .page,
   .slot {
     transition: none;
   }
@@ -275,7 +325,138 @@ body {
 }
 
 .submit-task + .ant-alert,
-.console .task-name {
+.console .task-name,
+.task-detail .task-name {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.task-row {
+  cursor: pointer;
+}
+
+.task-open {
+  all: unset;
+  cursor: pointer;
+}
+
+.task-open:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.task-row:hover .task-open {
+  color: var(--primary);
+}
+
+.console .ant-table-tbody > tr.task-row-open > td {
+  background: color-mix(in srgb, var(--primary) 6%, white);
+}
+
+.console .ant-table-tbody > tr.task-row-open > td:first-child {
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
+.task-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}
+
+.task-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.625rem;
+  margin-top: 1.25rem;
+  font-size: 0.9375rem;
+}
+
+.task-state .ant-tag {
+  margin: 0;
+}
+
+.task-facts {
+  margin-top: 0.375rem;
+  font-size: 0.875rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-facts span + span::before {
+  content: "·";
+  margin: 0 0.5rem;
+}
+
+.timeline {
+  margin: 1.5rem 0 0;
+  padding: 1.5rem 0 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+
+.timeline li {
+  --dot: var(--muted);
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 1rem;
+  padding: 0 0 1.5rem 1.5rem;
+}
+
+.timeline li:last-child {
+  padding-bottom: 0;
+}
+
+.timeline li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.4rem;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  background: var(--dot);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot) 15%, transparent);
+}
+
+/* 连线接在两个圆点之间，最后一条事件没有。 */
+.timeline li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: calc(0.3125rem - 1px);
+  top: 1.4rem;
+  bottom: 0.2rem;
+  width: 2px;
+  background: var(--line);
+}
+
+.timeline li[data-kind="SUBMITTED"] {
+  --dot: var(--primary);
+}
+
+.timeline li[data-kind="ADMITTED"] {
+  --dot: #047857;
+}
+
+.timeline li[data-kind="CANCELED"] {
+  --dot: #9a9eb5;
+}
+
+.timeline strong {
+  font-weight: 600;
+}
+
+.timeline time {
+  font-size: 0.8125rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.timeline p {
+  grid-column: 1 / -1;
+  margin: 0.125rem 0 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

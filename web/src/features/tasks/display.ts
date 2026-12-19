@@ -1,19 +1,28 @@
 import type { components } from "../../api/schema";
 
 export type Task = components["schemas"]["Task"];
+type Placement = components["schemas"]["Placement"];
+
+export const statusColors = {
+  RUNNING: "success",
+  QUEUED: "processing",
+  COMPLETED: "default",
+  CANCELED: "default",
+} as const;
 
 export function taskLabel(task: Task) {
   return `${task.name} · ${task.id.slice(0, 8)}`;
 }
 
+export function slotsText({ nodeName, slots }: Placement) {
+  const range =
+    slots.length > 1 && slots.at(-1) === slots[0] + slots.length - 1;
+  const numbers = range ? `${slots[0]}–${slots.at(-1)}` : slots.join("、");
+  return `${nodeName} 槽位 ${numbers}`;
+}
+
 export function taskLocation({ placement, queueReason }: Task) {
-  if (placement) {
-    const { nodeName, slots } = placement;
-    const range =
-      slots.length > 1 && slots.at(-1) === slots[0] + slots.length - 1;
-    const numbers = range ? `${slots[0]}–${slots.at(-1)}` : slots.join("、");
-    return `${nodeName} 槽位 ${numbers}`;
-  }
+  if (placement) return slotsText(placement);
   if (!queueReason) return "—";
   const { kind, totalFree, maxNodeFree } = queueReason;
   switch (kind) {
@@ -32,4 +41,8 @@ export function waitDuration(seconds: number) {
   const prefix = hours ? `${hours}时` : "";
   const middle = hours || minutes ? `${minutes}分` : "";
   return `${prefix}${middle}${seconds % 60}秒`;
+}
+
+export function localTime(iso: string) {
+  return new Date(iso).toLocaleString();
 }

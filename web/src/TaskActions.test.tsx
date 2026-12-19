@@ -7,7 +7,12 @@ import {
 } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import type { components } from "./api/schema";
-import { emptyList, renderApp, unresponsiveFetch } from "./testApp";
+import {
+  emptyList,
+  taskPage as page,
+  renderApp,
+  unresponsiveFetch,
+} from "./testApp";
 
 type Task = components["schemas"]["Task"];
 const running: Task = {
@@ -29,12 +34,6 @@ const completed: Task = {
   endedAt: "2026-01-01T10:00:05Z",
 };
 const canceled: Task = { ...completed, status: "CANCELED" };
-
-function page(...items: Task[]): components["schemas"]["TaskList"] {
-  const statusCounts = { ...emptyList.statusCounts };
-  for (const task of items) statusCounts[task.status]++;
-  return { ...emptyList, items, total: items.length, statusCounts };
-}
 
 const complete = `POST /api/tasks/${running.id}/complete`;
 const cancel = `POST /api/tasks/${running.id}/cancel`;
@@ -96,8 +95,9 @@ test("排队只可取消，运行中可完成或取消，终态没有操作", as
   expect(row("QUEUED").getByRole("button", { name: "取消" })).toBeTruthy();
   expect(row("RUNNING").getByRole("button", { name: "完成" })).toBeTruthy();
   expect(row("RUNNING").getByRole("button", { name: "取消" })).toBeTruthy();
-  expect(row("COMPLETED").queryByRole("button")).toBeNull();
-  expect(row("CANCELED").queryByRole("button")).toBeNull();
+  const action = { name: /^(完成|取消)$/ };
+  expect(row("COMPLETED").queryByRole("button", action)).toBeNull();
+  expect(row("CANCELED").queryByRole("button", action)).toBeNull();
 });
 
 test.each([true, false])("取消需要一次确认，确认=%s", async (confirm) => {

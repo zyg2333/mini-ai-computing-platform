@@ -71,6 +71,15 @@ export const emptyList: components["schemas"]["TaskList"] = {
   statusCounts: { QUEUED: 0, RUNNING: 0, COMPLETED: 0, CANCELED: 0 },
 };
 
+/** 只含给定任务的第 1 页，计数按这些任务统计。 */
+export function taskPage(
+  ...items: components["schemas"]["Task"][]
+): components["schemas"]["TaskList"] {
+  const statusCounts = { ...emptyList.statusCounts };
+  for (const task of items) statusCounts[task.status]++;
+  return { ...emptyList, items, total: items.length, statusCounts };
+}
+
 type Cluster = components["schemas"]["Cluster"];
 
 /** 按 `名称:容量` 生成全部空闲的节点占用。 */
@@ -91,6 +100,28 @@ export function freeCluster(...nodes: [string, number][]): Cluster {
       })),
     })),
   };
+}
+
+/** 把 `nodeName` 上的 `slots` 交给 `task`，并重新计算空闲量。 */
+export function occupy(
+  cluster: Cluster,
+  nodeName: string,
+  slots: number[],
+  task: { id: string; name: string },
+): Cluster {
+  const nodes = cluster.nodes.map((node) => {
+    if (node.name !== nodeName) return node;
+    const taken = node.slots.map((slot) =>
+      slots.includes(slot.index)
+        ? { ...slot, taskId: task.id, taskName: task.name }
+        : slot,
+    );
+    const free = taken.filter((slot) => !slot.taskId).length;
+    return { ...node, slots: taken, free };
+  });
+  const totalFree = nodes.reduce((sum, node) => sum + node.free, 0);
+  const maxNodeFree = Math.max(...nodes.map((node) => node.free));
+  return { ...cluster, nodes, totalFree, maxNodeFree };
 }
 
 export function renderApp({
