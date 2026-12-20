@@ -47,8 +47,7 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 			return nil
 		}
 		if task.Status.IsTerminal() {
-			action.RemoveProtection = (task.Status == domain.Completed || task.Status == domain.Failed) &&
-				task.JobUID != "" && job != nil && job.Protected
+			action.RemoveProtection = task.Status.IsJobResult() && task.JobUID != "" && job != nil && job.Protected
 			return nil
 		}
 		at := s.now().UTC()
@@ -69,7 +68,7 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 		} else if job == nil && task.Status == domain.Running {
 			s.logger.WarnContext(ctx, "recorded Job absent from cache", "task", id, "uid", task.JobUID)
 		}
-		finishing := task.Status == domain.Running && job != nil && (job.Result == domain.Completed || job.Result == domain.Failed)
+		finishing := task.Status == domain.Running && job != nil && job.Result.IsJobResult()
 		if finishing {
 			if err := task.TransitionTo(s.mode, job.Result); err != nil {
 				return err

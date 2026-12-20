@@ -20,6 +20,9 @@ func (t *Tx) RecordJob(ctx context.Context, id, uid string, at time.Time) error 
 
 // Leaving RUNNING releases the task's quota in this transaction.
 func (t *Tx) RecordJobResult(ctx context.Context, task domain.Task, at time.Time) error {
+	if !task.Status.IsJobResult() {
+		return fmt.Errorf("invalid Job result %q for task %s", task.Status, task.ID)
+	}
 	kind := domain.TaskCompleted
 	var reason *string
 	if task.Status == domain.Failed {

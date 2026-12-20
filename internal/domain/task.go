@@ -57,6 +57,11 @@ func (s TaskStatus) IsTerminal() bool {
 	return states[s].terminal
 }
 
+// IsJobResult excludes cancellation, which is decided by the platform.
+func (s TaskStatus) IsJobResult() bool {
+	return s == Completed || s == Failed
+}
+
 type Placement struct {
 	NodeName    string
 	SlotNumbers []int
