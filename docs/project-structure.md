@@ -22,7 +22,7 @@
 mini-ai-computing-platform/
 ├── AGENTS.md、README.md、GLOSSARY.md   协作约定、复现入口、领域词表
 ├── Makefile                           本地和 CI 共用命令
-├── Dockerfile                         [选] 多阶段构建，容器交付时建立
+├── Dockerfile                         多阶段构建平台二进制、前端静态资源和运行镜像
 ├── .github/                           PR 模板与无集群 CI。kind 验证只在本地按脚本运行
 ├── .scratch/<feature>/                功能规格 spec.md 与票据 issues/
 ├── api/openapi.yaml                   对外 HTTP 契约

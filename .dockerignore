@@ -1,11 +1,13 @@
-# 构建上下文只保留多阶段构建所需内容：
-# go.mod、go.sum、cmd/、internal/、api/、web/ 源码与 Makefile
+# 前后端分别在镜像内构建，不发送本地依赖和产物。
 
 # 版本控制与协作
 .git/
 .gitignore
 .github/
 .claude/
+.agents/
+.codex/
+.aws/
 AGENTS.md
 GLOSSARY.md
 README.md
@@ -26,6 +28,7 @@ web/e2e/
 web/test-results/
 web/playwright-report/
 web/blob-report/
+web/playwright/.cache/
 web/coverage/
 **/*.tsbuildinfo
 
@@ -33,6 +36,7 @@ web/coverage/
 /platform
 /bench-sched
 /k8s-observer
+/coverage.*
 **/*.test
 **/*.out
 **/*.prof

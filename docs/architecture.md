@@ -91,7 +91,7 @@
 | 正式演示 | `make run` 构建后以 `--web-dir web/dist` 启动，同一端口优先匹配 API 和健康检查。静态目录通过 `os.OpenRoot` 打开，不读取站点外的文件。SQLite 置于站点外的可写目录 |
 | 冒烟测试 | `make smoke` 用临时数据库和本机临时端口验证健康检查、系统信息、首页和 SIGTERM 退出。CI 在 `make check` 通过后单独运行 |
 | 浏览器端到端 | `make e2e` 用 Playwright 和 Chromium 验证 AC-01 至 AC-04 及申请 0 个 GPU 时的字段错误。复用冒烟测试的构建产物，独立使用并清理临时数据库和本机临时端口。CI 在冒烟测试后运行 |
-| 容器交付（待实现） | 交付阶段优先考虑将程序与 `web/dist/` 放进同一镜像 |
+| 容器交付（已实现） | 多阶段构建将静态 Go 二进制与前端产物放进 distroless 非 root 镜像。沿用静态目录参数 `--web-dir /web/dist`，监听 `:8080`，SQLite 数据库保存在卷内的 `/data/platform.db` |
 | 单文件分发 | 确认有独立分发需要后再评估 `go:embed`。可用 `fs.FS` 切换静态资源来源并复用路由测试 |
 
 当前不提供 SPA 回退。若启用前端路由，只让页面导航回退到 `index.html`，保留未知 API 的错误响应和缺失静态资源的 404。

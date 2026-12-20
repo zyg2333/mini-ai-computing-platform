@@ -1,8 +1,9 @@
-.PHONY: help deps dev-api dev-web build run gen fmt lint test check bench-sched smoke e2e db-reset clean
+.PHONY: help deps dev-api dev-web build run image gen fmt lint test check bench-sched smoke e2e db-reset clean
 
 GO_FMT_DIRS := ./cmd ./internal
 PLATFORM_BIN := .local/bin/platform
 WEB_DIST := web/dist
+IMAGE := mini-ai-computing-platform
 
 help: ## 列出可用命令
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  make %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -28,6 +29,10 @@ build: ## 构建前端并将 Git 版本写入平台二进制
 
 run: build ## 在同一端口提供页面和 API
 	$(PLATFORM_BIN) --web-dir $(WEB_DIST)
+
+image: ## 构建带 Git 版本的 Docker 镜像
+	version=$$(git describe --tags --always --dirty) && \
+	docker build --build-arg VERSION="$$version" -t $(IMAGE) .
 
 gen: ## 根据 OpenAPI 契约生成前端类型
 	npm --prefix web run gen

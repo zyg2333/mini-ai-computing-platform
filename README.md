@@ -14,7 +14,7 @@
 | 功能分支与提交 | 已完成 | [已合并 PR 与功能分支](https://github.com/zyg2333/mini-ai-computing-platform/pulls?q=is%3Apr+is%3Amerged) | REQ-009 |
 | PR 展示核心改动与验证 | 已完成 | [PR #3（核心调度、任务生命周期与控制台）](https://github.com/zyg2333/mini-ai-computing-platform/pull/3) · [PR #5（并发一致性与拓扑恢复）](https://github.com/zyg2333/mini-ai-computing-platform/pull/5) · [PR #6（离线调度基准）](https://github.com/zyg2333/mini-ai-computing-platform/pull/6) · [PR #7（Kubernetes 设计与 Job 映射）](https://github.com/zyg2333/mini-ai-computing-platform/pull/7) | REQ-009 |
 | README | 已完成 | 本文档（[快速开始](#快速开始) · [架构](#架构) · [技术选型](#技术选型) · [测试方法](#测试方法) · [已知限制](#已知限制与未完成项)） | REQ-010 |
-| 普通开发环境复现 | 部分完成 | [本地工具链](#本地工具链) · [使用指南](docs/guide.md)（Docker 路径与一键演示脚本未开始） | REQ-010、REQ-017 |
+| 普通开发环境复现 | 部分完成 | [Docker 路径](#docker-路径) · [本地工具链](#本地工具链) · [使用指南](docs/guide.md)（一键演示脚本未开始） | REQ-010、REQ-017 |
 | 可运行的系统 | 已完成 | [本地工具链](#本地工具链) · [操作走查](docs/guide.md#操作走查) | REQ-001–REQ-006、REQ-010、REQ-012–REQ-016 |
 | 自动化测试 | 部分完成 | [测试方法](#测试方法) · [CI 工作流](.github/workflows/ci.yml) · [任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md)（需求验证对照表未开始） | REQ-007、REQ-018、REQ-019 |
 | Kubernetes 设计说明 | 部分完成 | [Kubernetes 设计说明](docs/k8s-design.md) · [独立 Job YAML](docs/k8s-design.md#独立示例)（正文与 YAML 已完成，开篇摘要与分工图未开始） | REQ-008 |
@@ -25,7 +25,18 @@
 
 ### Docker 路径
 
-**未开始。** 多阶段容器镜像构建与命名卷持久化运行路径尚未交付，当前请使用下方的本地工具链路径启动平台。
+只需能运行 Linux 容器的 Docker。在仓库根目录执行以下两条命令。示例使用 `v0.1.0`，构建其他版本时请把 `VERSION` 换成对应的版本号。
+
+```sh
+docker build --build-arg VERSION=v0.1.0 -t mini-ai-computing-platform .
+docker run -d --name mini-ai -p 127.0.0.1:8080:8080 -v mini-ai-data:/data mini-ai-computing-platform
+```
+
+打开 [http://localhost:8080/](http://localhost:8080/)，顶栏应显示“已连接”和“版本 v0.1.0”。默认使用模拟模式、可运行优先和 Best Fit，两个节点共 6 个 GPU 槽位。要自定义拓扑，可在镜像名后追加 `--nodes node-a:8,node-b:4`。
+
+- 要**保留任务并重建容器**，依次执行 `docker stop mini-ai` 和 `docker rm mini-ai`，再执行上面同一条 `docker run`。数据库保存在命名卷 `mini-ai-data` 中，重新打开首页仍可看到原来的任务。
+- 要**重置数据**，停止并删除容器后执行 `docker volume rm mini-ai-data`。这会永久删除该卷中的所有数据。再次运行容器会自动创建空卷。
+- 省略 `--build-arg VERSION=...` 时版本为 `dev`。开发者可在 Git 工作区执行 `make image` 构建同名镜像，版本自动取自 `git describe --tags --always --dirty`。
 
 ### 本地工具链
 
@@ -48,7 +59,7 @@ make run
 
 - **Linux / WSL2**：已验证，支持全部构建、运行与自动化测试。
 - **macOS**：未验证。
-- **Windows**：请使用 WSL2，或待 Docker 路径交付后使用 Docker 路径。
+- **Windows**：请使用 WSL2 或 [Docker 路径](#docker-路径)。
 - **Docker 路径边界**：Docker 路径仅用于运行和体验系统；运行自动化测试、静态检查和基准仍需本地工具链。
 
 ## 架构
@@ -110,10 +121,6 @@ flowchart LR
   - **原因**：先稳固模拟模式基线与评审复现材料，再把集群派发与对账接入平台主流程。
   - **风险**：当前尚未验证平台与集群之间的双写收敛和重启对账；此外模拟 GPU 不含 device plugin，无法证明真实 GPU 设备分配可用。
   - **下一步**：在平台接入集群派发、观测回写、取消清理与重启对账，补齐 kind 端到端实测证据后开放 `--mode=k8s`。
-- **容器构建与 Docker 运行路径（未开始）**：当前需在本地安装 Go 和 Node.js 构建并运行，静态资源从磁盘目录 `--web-dir web/dist` 提供，尚未提供 Dockerfile 和命名卷持久化启动命令。
-  - **原因**：按交付顺序先完成 README 重构与使用指南拆分，再封装容器镜像并验证持久化与退出行为。
-  - **风险**：仅安装 Docker 的环境目前无法直接运行平台，且本地需保留构建目录 `web/dist/`。
-  - **下一步**：新增多阶段 Dockerfile、命名卷启动说明与容器冒烟测试并接入 CI；单二进制内嵌静态资源留待最终交付前评估。
 - **部分评审材料与演示脚本尚未交付（未开始）**：需求验证对照表、Kubernetes 设计说明开篇摘要与分工图以及一键六场景演示脚本尚未完成。
   - **原因**：分步交付，优先重构入口文档并保留完整操作指南。
   - **风险**：当前核对 Kubernetes 设计、逐需求测试映射或执行无页面按钮的接口场景（如重复完成与操作不存在的任务）需要直接查阅设计正文、证据文档或手工调用 API。
@@ -129,7 +136,7 @@ flowchart LR
 - **运行平台覆盖范围**：本地工具链与测试目前仅在 Linux 和 WSL2 上验证，macOS 与原生 Windows 尚未实测。
   - **原因**：开发与 CI 环境均为 Linux/WSL2，缺少 macOS 与原生 Windows 的实测环境。
   - **风险**：在 macOS 或原生 Windows 上执行 shell 脚本、路径操作或安装 Playwright 浏览器依赖时可能遇到兼容性差异。
-  - **下一步**：Windows 推荐使用 WSL2 或交付后的 Docker 路径；文档持续如实标明 macOS 未验证。
+  - **下一步**：Windows 推荐使用 WSL2 或 Docker 路径；文档持续如实标明 macOS 未验证。
 
 ## 更多文档
 
