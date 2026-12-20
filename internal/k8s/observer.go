@@ -19,6 +19,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
+	batchclient "k8s.io/client-go/kubernetes/typed/batch/v1"
+	batchlisters "k8s.io/client-go/listers/batch/v1"
+	corelisters "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
 )
@@ -27,10 +30,13 @@ import (
 type TaskSync interface {
 	// UpdateCapacity receives the capacity of one complete Node snapshot.
 	UpdateCapacity(context.Context, domain.ClusterCapacity) error
+	ActiveTaskIDs(context.Context) ([]string, error)
+	SyncTask(context.Context, string, domain.TaskObservation) (domain.TaskAction, error)
 }
 
 type ObserverConfig struct {
-	Namespace string
+	Namespace  string
+	RunSeconds int64
 	// SyncTimeout bounds the first sync of all three informers. Defaults to 30s.
 	SyncTimeout time.Duration
 	Now         func() time.Time
@@ -52,20 +58,24 @@ func (w workItem) String() string {
 // Observer runs the platform's Job, Pod and Node informers and the single
 // worker of its rate-limited work queue. Event handlers only enqueue work.
 type Observer struct {
-	sync   TaskSync
-	cfg    ObserverConfig
-	ctx    context.Context
-	cancel context.CancelFunc
-	queue  workqueue.TypedRateLimitingInterface[workItem]
-	nodes  cache.SharedIndexInformer
-	wg     sync.WaitGroup
-	stop   sync.Once
+	sync     TaskSync
+	cfg      ObserverConfig
+	ctx      context.Context
+	cancel   context.CancelFunc
+	queue    workqueue.TypedRateLimitingInterface[workItem]
+	nodes    cache.SharedIndexInformer
+	jobs     batchclient.JobInterface
+	jobCache batchlisters.JobNamespaceLister
+	podCache corelisters.PodNamespaceLister
+	wg       sync.WaitGroup
+	stop     sync.Once
 }
 
 // StartObserver waits for the first sync of the Job, Pod and Node informers,
 // then hands the capacity of the complete Node snapshot to sync before
 // returning. The worker does not run until RunWorker.
 func StartObserver(ctx context.Context, client kubernetes.Interface, sync TaskSync, cfg ObserverConfig) (*Observer, error) {
+	cfg.RunSeconds = cmp.Or(cfg.RunSeconds, jobmanifest.DefaultParameters().RunSeconds)
 	cfg.SyncTimeout = cmp.Or(cfg.SyncTimeout, 30*time.Second)
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -82,10 +92,24 @@ func StartObserver(ctx context.Context, client kubernetes.Interface, sync TaskSy
 	nodeScope, jobScope, podScope := observedScopes(cfg.Namespace, jobmanifest.DefaultParameters().ManagedBy)
 	o.nodes = cache.NewSharedIndexInformer(
 		scopedListWatch(client, client.CoreV1().Nodes(), nodeScope.selector), &corev1.Node{}, 0, cache.Indexers{})
+	o.jobs = client.BatchV1().Jobs(jobScope.namespace)
 	jobs := cache.NewSharedIndexInformer(
-		scopedListWatch(client, client.BatchV1().Jobs(jobScope.namespace), jobScope.selector), &batchv1.Job{}, 0, cache.Indexers{})
+		scopedListWatch(client, o.jobs, jobScope.selector), &batchv1.Job{}, 0, cache.Indexers{})
+	o.jobCache = batchlisters.NewJobLister(jobs.GetIndexer()).Jobs(cfg.Namespace)
 	pods := cache.NewSharedIndexInformer(
-		scopedListWatch(client, client.CoreV1().Pods(podScope.namespace), podScope.selector), &corev1.Pod{}, 0, cache.Indexers{})
+		scopedListWatch(client, client.CoreV1().Pods(podScope.namespace), podScope.selector), &corev1.Pod{}, 0,
+		cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	o.podCache = corelisters.NewPodLister(pods.GetIndexer()).Pods(cfg.Namespace)
+	for _, informer := range []cache.SharedIndexInformer{jobs, pods} {
+		if _, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+			AddFunc:    o.enqueueObject,
+			UpdateFunc: func(_, obj any) { o.enqueueObject(obj) },
+			DeleteFunc: o.enqueueObject,
+		}); err != nil {
+			o.Stop()
+			return nil, err
+		}
+	}
 	// Node events carry no decision: every change recomputes from the full snapshot.
 	enqueue := func(any) { o.queue.Add(recomputeCapacity) }
 	if _, err := o.nodes.AddEventHandler(cache.ResourceEventHandlerFuncs{
@@ -116,11 +140,40 @@ func StartObserver(ctx context.Context, client kubernetes.Interface, sync TaskSy
 		o.Stop()
 		return nil, fmt.Errorf("初始化集群容量：%w", err)
 	}
+	if err := o.enqueueActive(ctx); err != nil {
+		o.Stop()
+		return nil, fmt.Errorf("启动时读取执行中的任务：%w", err)
+	}
 	return o, nil
+}
+
+func (o *Observer) enqueueActive(ctx context.Context) error {
+	ids, err := o.sync.ActiveTaskIDs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		o.Enqueue(id)
+	}
+	return nil
 }
 
 // RunWorker starts the single worker. Call it once, after StartObserver.
 func (o *Observer) RunWorker() {
+	o.wg.Go(func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-o.ctx.Done():
+				return
+			case <-ticker.C:
+				if err := o.enqueueActive(o.ctx); err != nil {
+					o.cfg.Logger.WarnContext(o.ctx, "failed to scan active tasks", "error", err)
+				}
+			}
+		}
+	})
 	o.wg.Go(func() {
 		for o.processNext() {
 		}
@@ -145,6 +198,8 @@ func (o *Observer) processNext() bool {
 	var err error
 	if item == recomputeCapacity {
 		err = o.updateCapacity(o.ctx)
+	} else {
+		err = o.syncTask(item.taskID)
 	}
 	if err != nil && o.ctx.Err() == nil {
 		o.cfg.Logger.WarnContext(o.ctx, "work item failed, will retry", "item", item.String(), "error", err)
@@ -215,4 +270,13 @@ func scopedListWatch[L runtime.Object](client any, resources listWatcher[L], sel
 			return resources.Watch(ctx, opts)
 		},
 	}, client)
+}
+
+func (o *Observer) enqueueObject(obj any) {
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+	if meta, ok := obj.(metav1.Object); ok {
+		o.Enqueue(meta.GetLabels()[taskIDLabel])
+	}
 }

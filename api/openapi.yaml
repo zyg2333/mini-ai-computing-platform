@@ -398,7 +398,7 @@ components:
       enum: [complete, cancel]
     Task:
       type: object
-      required: [id, name, requestedGpus, status, submittedAt, admittedAt, endedAt, placement, queueReason, waitSeconds]
+      required: [id, name, requestedGpus, status, submittedAt, admittedAt, endedAt, placement, execution, queueReason, waitSeconds]
       additionalProperties: false
       properties:
         id:
@@ -424,6 +424,8 @@ components:
           nullable: true
         placement:
           $ref: "#/components/schemas/NullablePlacement"
+        execution:
+          $ref: "#/components/schemas/TaskExecution"
         queueReason:
           description: |
             Kubernetes 模式下仅有 INSUFFICIENT_TOTAL 和 BLOCKED_BY_HEAD。
@@ -453,6 +455,39 @@ components:
         waitSeconds:
           type: integer
           minimum: 0
+    TaskExecution:
+      description: 模拟模式为 null。Kubernetes 模式下始终返回对象，未放行时所有字段为 null，放行后确定轮次和 Job 名称
+      type: object
+      nullable: true
+      required: [round, jobName, jobUid, podPhase, podNode, observedAt, failureReason]
+      additionalProperties: false
+      properties:
+        round:
+          type: integer
+          format: int64
+          minimum: 1
+          nullable: true
+        jobName:
+          type: string
+          nullable: true
+        jobUid:
+          description: 确认创建或认领后记录的 Job UID
+          type: string
+          nullable: true
+        podPhase:
+          type: string
+          nullable: true
+        podNode:
+          type: string
+          nullable: true
+        observedAt:
+          description: 最近一次观测到执行信息发生变化的时间
+          type: string
+          format: date-time
+          nullable: true
+        failureReason:
+          type: string
+          nullable: true
     Placement:
       type: object
       required: [nodeName, slots]
@@ -481,7 +516,7 @@ components:
     TaskDetail:
       description: 任务视图的全部字段，外加事件
       type: object
-      required: [id, name, requestedGpus, status, submittedAt, admittedAt, endedAt, placement, queueReason, waitSeconds, events]
+      required: [id, name, requestedGpus, status, submittedAt, admittedAt, endedAt, placement, execution, queueReason, waitSeconds, events]
       additionalProperties: false
       properties:
         id:
@@ -500,6 +535,8 @@ components:
           $ref: "#/components/schemas/Task/properties/endedAt"
         placement:
           $ref: "#/components/schemas/Task/properties/placement"
+        execution:
+          $ref: "#/components/schemas/TaskExecution"
         queueReason:
           $ref: "#/components/schemas/Task/properties/queueReason"
         waitSeconds:
@@ -507,13 +544,15 @@ components:
         events:
           type: array
           minItems: 1
-          description: 按发生顺序排列，第一条总是 SUBMITTED
+          description: 按写入顺序排列，第一条总是 SUBMITTED。容器启动时间可能早于先写入的事件
           items:
             $ref: "#/components/schemas/TaskEvent"
     TaskEvent:
       oneOf:
         - $ref: "#/components/schemas/SubmittedEvent"
         - $ref: "#/components/schemas/AdmittedEvent"
+        - $ref: "#/components/schemas/JobCreatedEvent"
+        - $ref: "#/components/schemas/PodStartedEvent"
         - $ref: "#/components/schemas/EndedEvent"
     SubmittedEvent:
       type: object
@@ -567,6 +606,44 @@ components:
           type: integer
           minimum: 1
           description: 本轮任务的 GPU 额度
+    JobCreatedEvent:
+      type: object
+      required: [kind, occurredAt, details]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [JOB_CREATED]
+        occurredAt:
+          type: string
+          format: date-time
+        details:
+          type: object
+          required: [jobUid]
+          additionalProperties: false
+          properties:
+            jobUid:
+              type: string
+              minLength: 1
+    PodStartedEvent:
+      type: object
+      required: [kind, occurredAt, details]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [POD_STARTED]
+        occurredAt:
+          description: 任务容器的实际启动时间
+          type: string
+          format: date-time
+        details:
+          type: object
+          required: [nodeName]
+          additionalProperties: false
+          properties:
+            nodeName:
+              type: string
     EndedEvent:
       type: object
       required: [kind, occurredAt, details]

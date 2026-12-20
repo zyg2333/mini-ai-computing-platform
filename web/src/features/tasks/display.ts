@@ -26,12 +26,7 @@ export const statusColors = {
 
 // 系统信息和资源视图都还不可用时，任务契约也能表明已采用额度。
 export function isQuotaTask(task: Task) {
-  return (
-    (task.status === "RUNNING" && !task.placement) ||
-    task.status === "CANCELING" ||
-    task.status === "FAILED" ||
-    task.queueReason?.maxNodeAllocatable !== undefined
-  );
+  return task.execution !== null;
 }
 
 export function taskLabel(task: Task) {
@@ -55,8 +50,18 @@ export function slotsText({ nodeName, slots }: Placement) {
   return `${nodeName} 槽位 ${numbers}`;
 }
 
-export function taskLocation({ status, placement, queueReason }: Task) {
-  if (status === "RUNNING" && !placement) return "Job 尚未确认";
+export function taskLocation({
+  status,
+  execution,
+  placement,
+  queueReason,
+}: Task) {
+  if (status === "RUNNING" && execution) {
+    if (!execution.jobUid) return "Job 尚未确认";
+    if (!execution.podPhase) return "等待 Pod";
+    const phase = execution.podPhase;
+    return phase === "Succeeded" || phase === "Failed" ? phase : `Pod ${phase}`;
+  }
   if (placement) return slotsText(placement);
   if (!queueReason) return "—";
   const { kind, totalFree, maxNodeFree, maxNodeAllocatable } = queueReason;

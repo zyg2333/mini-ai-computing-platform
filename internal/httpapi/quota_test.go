@@ -160,3 +160,42 @@ func TestQuotaQueuesFullInt64RequestWithoutNodes(t *testing.T) {
 		t.Fatalf("detail %d %+v", status, detail)
 	}
 }
+
+func TestExecutionContract(t *testing.T) {
+	sim := newTestPlatform(t).handler(httpapi.Options{})
+	if task := submitTask(t, sim, "sim", 1); task.Execution != nil {
+		t.Fatalf("simulation execution = %+v", task.Execution)
+	}
+	p := newTestPlatform(t, "--mode=k8s", "--kube-context=test")
+	h := p.handler(httpapi.Options{})
+	task := submitTask(t, h, "A", 4)
+	queued := submitTask(t, h, "B", 4)
+	want := map[string]any{
+		"round": nil, "jobName": nil, "jobUid": nil, "podPhase": nil, "podNode": nil, "observedAt": nil, "failureReason": nil,
+	}
+	if !reflect.DeepEqual(queued.Execution, want) || !reflect.DeepEqual(changeTask(t, h, queued.ID, "cancel", true).Execution, want) {
+		t.Fatalf("unadmitted execution: %+v", queued)
+	}
+	want["round"], want["jobName"] = 1.0, "mini-ai-t"+task.ID+"-r1"
+	if !reflect.DeepEqual(task.Execution, want) {
+		t.Fatalf("admitted execution: %+v", task.Execution)
+	}
+	_, err := p.tasks.SyncTask(t.Context(), task.ID, domain.TaskObservation{
+		Job:  &domain.ObservedJob{Round: 1, UID: "job-A"},
+		Pods: []domain.ObservedPod{{JobUID: "job-A", Node: "gpu-4", Phase: "Running", StartedAt: testCapacity.ObservedAt}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want["jobUid"], want["podPhase"], want["podNode"], want["observedAt"] = "job-A", "Running", "gpu-4", "2026-01-01T10:00:00Z"
+	detail := getTaskDetail(t, h, task.ID)
+	page := listTasksWith(t, h, "status=RUNNING")
+	if !reflect.DeepEqual(detail.Execution, want) || !reflect.DeepEqual(page.Items[0].Execution, want) || detail.Placement != nil || page.Items[0].Placement != nil {
+		t.Fatalf("execution in detail %+v, page %+v", detail, page)
+	}
+	events := compactEvents(t, detail.Events)
+	if len(events) != 4 || events[2].Kind != "JOB_CREATED" || string(events[2].Details) != `{"jobUid":"job-A"}` ||
+		events[3].Kind != "POD_STARTED" || string(events[3].Details) != `{"nodeName":"gpu-4"}` || events[3].OccurredAt != "2026-01-01T09:59:30Z" {
+		t.Fatalf("execution events: %s", events)
+	}
+}

@@ -133,6 +133,9 @@ func (s *Service) scheduleQuota(ctx context.Context, tx *store.Tx, capacity doma
 		if err := tx.AdmitQuota(ctx, task); err != nil {
 			return err
 		}
+		if s.enqueue != nil {
+			tx.AfterCommit(func() { s.enqueue(task.ID) })
+		}
 		if submitted != nil && task.ID == submitted.ID {
 			*submitted = task
 		}

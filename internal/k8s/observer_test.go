@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
@@ -287,7 +288,11 @@ func TestStartObserverReportsCanceledStartup(t *testing.T) {
 	}
 }
 
-type rejectingSync struct{}
+func (*capacitySink) SyncTask(context.Context, string, domain.TaskObservation) (domain.TaskAction, error) {
+	return domain.TaskAction{}, errors.New("unexpected task")
+}
+
+type rejectingSync struct{ *capacitySink }
 
 func (rejectingSync) UpdateCapacity(context.Context, domain.ClusterCapacity) error {
 	return errors.New("database is closed")
@@ -454,4 +459,46 @@ func TestNewClientHasNoInClusterFallback(t *testing.T) {
 	if _, err := NewClient("kind-a"); err == nil || !strings.Contains(err.Error(), `"kind-a"`) {
 		t.Fatalf("NewClient returned %v, want a missing context error", err)
 	}
+}
+
+func (*capacitySink) ActiveTaskIDs(context.Context) ([]string, error) { return nil, nil }
+
+type scanSink struct {
+	*capacitySink
+	synced chan string
+}
+
+const scanTaskID = "00000000-0000-4000-8000-000000000009"
+
+func (*scanSink) ActiveTaskIDs(context.Context) ([]string, error) { return []string{scanTaskID}, nil }
+
+func (s *scanSink) SyncTask(_ context.Context, id string, _ domain.TaskObservation) (domain.TaskAction, error) {
+	s.synced <- id
+	return domain.TaskAction{}, nil
+}
+
+func TestObserverScansAtStartupAndEveryMinute(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sink := &scanSink{capacitySink: newCapacitySink(), synced: make(chan string, 4)}
+		o, err := startObserver(t, platformCluster(), sink, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer o.Stop()
+		o.RunWorker()
+		synctest.Wait()
+		if len(sink.synced) != 1 || <-sink.synced != scanTaskID {
+			t.Fatal("missing startup sync")
+		}
+		time.Sleep(59 * time.Second)
+		synctest.Wait()
+		if len(sink.synced) != 0 {
+			t.Fatal("early sync")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if len(sink.synced) != 1 || <-sink.synced != scanTaskID {
+			t.Fatal("missing periodic sync")
+		}
+	})
 }

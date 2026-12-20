@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/jobmanifest"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
 )
 
@@ -21,9 +22,27 @@ type taskView struct {
 	SubmittedAt   time.Time         `json:"submittedAt"`
 	AdmittedAt    *time.Time        `json:"admittedAt"`
 	EndedAt       *time.Time        `json:"endedAt"`
+	Execution     *taskExecution    `json:"execution"`
 	Placement     *placement        `json:"placement"`
 	QueueReason   *queueReason      `json:"queueReason"`
 	WaitSeconds   int64             `json:"waitSeconds"`
+}
+
+type taskExecution struct {
+	Round         *int64     `json:"round"`
+	JobName       *string    `json:"jobName"`
+	JobUID        *string    `json:"jobUid"`
+	PodPhase      *string    `json:"podPhase"`
+	PodNode       *string    `json:"podNode"`
+	ObservedAt    *time.Time `json:"observedAt"`
+	FailureReason *string    `json:"failureReason"`
+}
+
+func optionalString(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 type placement struct {
@@ -38,13 +57,22 @@ type queueReason struct {
 	MaxNodeAllocatable *int                   `json:"maxNodeAllocatable,omitempty"`
 }
 
-func viewTask(t domain.Task, observedAt time.Time) taskView {
+func (h *handler) viewTask(t domain.Task, observedAt time.Time) taskView {
 	view := taskView{
 		ID: t.ID, Name: t.Name, RequestedGPUs: t.RequestedGPUs, Status: t.Status,
 		SubmittedAt: t.SubmittedAt, AdmittedAt: t.AdmittedAt, EndedAt: t.EndedAt,
 		WaitSeconds: t.WaitSeconds(observedAt),
 	}
-	if p := t.Placement; p != nil {
+	if h.opts.Mode == domain.ModeK8s {
+		view.Execution = &taskExecution{
+			JobUID: optionalString(t.JobUID), PodPhase: optionalString(t.PodPhase),
+			PodNode: optionalString(t.PodNode), ObservedAt: t.ObservedAt, FailureReason: optionalString(t.FailureReason),
+		}
+		if t.Round > 0 {
+			view.Execution.Round = &t.Round
+			view.Execution.JobName = new(jobmanifest.JobName(t.ID, t.Round))
+		}
+	} else if p := t.Placement; p != nil {
 		view.Placement = viewPlacement(*p)
 	}
 	if r := t.QueueReason; r != nil {
@@ -147,10 +175,10 @@ func (h *handler) submitTask(w http.ResponseWriter, r *http.Request) {
 		writeServiceError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, viewTask(task, task.SubmittedAt))
+	writeJSON(w, http.StatusCreated, h.viewTask(task, task.SubmittedAt))
 }
 
-func changeTask(change func(context.Context, string) (service.TaskChange, error)) http.HandlerFunc {
+func (h *handler) changeTask(change func(context.Context, string) (service.TaskChange, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		result, err := change(r.Context(), r.PathValue("id"))
 		if err != nil {
@@ -160,7 +188,7 @@ func changeTask(change func(context.Context, string) (service.TaskChange, error)
 		writeJSON(w, http.StatusOK, struct {
 			Changed bool     `json:"changed"`
 			Task    taskView `json:"task"`
-		}{result.Changed, viewTask(result.Task, *result.Task.EndedAt)})
+		}{result.Changed, h.viewTask(result.Task, *result.Task.EndedAt)})
 	}
 }
 
@@ -189,6 +217,14 @@ func viewEvent(e domain.TaskEvent) (eventView, error) {
 		} else {
 			view.Details = viewPlacement(slots)
 		}
+	case domain.JobCreated:
+		view.Details = struct {
+			JobUID string `json:"jobUid"`
+		}{d.JobUID}
+	case domain.PodStarted:
+		view.Details = struct {
+			NodeName string `json:"nodeName"`
+		}{d.NodeName}
 	case domain.TaskCompleted, domain.TaskCanceled:
 		// A task canceled from the queue held no slots.
 		var released *placement
@@ -221,7 +257,7 @@ func (h *handler) getTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, struct {
 		taskView
 		Events []eventView `json:"events"`
-	}{viewTask(detail.Task, detail.ObservedAt), events})
+	}{h.viewTask(detail.Task, detail.ObservedAt), events})
 }
 
 func (h *handler) listTasks(w http.ResponseWriter, r *http.Request) {
@@ -237,7 +273,7 @@ func (h *handler) listTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]taskView, len(page.Items))
 	for i, task := range page.Items {
-		items[i] = viewTask(task, page.ObservedAt)
+		items[i] = h.viewTask(task, page.ObservedAt)
 	}
 	writeJSON(w, http.StatusOK, struct {
 		Items        []taskView                `json:"items"`

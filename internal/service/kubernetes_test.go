@@ -104,8 +104,19 @@ func TestQuotaStartRechecksQueueAfterAnotherStartup(t *testing.T) {
 	// Another startup initializes the database while the first binds its port.
 	other := startQuota(t, path, domain.RunnableFirst, domain.ClusterCapacity{})
 	task := submit(t, other, "waiting", 4)
+	var queued []string
+	svc.SetTaskEnqueuer(func(id string) { queued = append(queued, id) })
+	injectWriteFailure(t, path, eventFault("waiting", domain.Admitted).trigger, func() error {
+		return svc.Start(ctx, domain.ModeK8s, nil)
+	})
+	if len(queued) != 0 {
+		t.Fatalf("enqueued on failed startup: %v", queued)
+	}
 	if err := svc.Start(ctx, domain.ModeK8s, nil); err != nil {
 		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(queued, []string{task.ID}) {
+		t.Fatalf("startup did not enqueue admission: %v", queued)
 	}
 	tasks, err := svc.ListTasks(ctx)
 	if err != nil {
@@ -272,16 +283,22 @@ func TestQuotaAdmissionRollbackAndRetryAfterMaxNodeChange(t *testing.T) {
 	if err := svc.UpdateCapacity(ctx, domain.ClusterCapacity{Nodes: []domain.ObservedNode{small, small, small}}); err != nil {
 		t.Fatal(err)
 	}
+	var queued []string
+	svc.SetTaskEnqueuer(func(id string) { queued = append(queued, id) })
 	before := servicetest.ReadSnapshot(t, svc)
 	injectWriteFailure(t, path, eventFault("B", domain.Admitted).trigger, func() error { return svc.UpdateCapacity(ctx, observedNodes) })
-	if got := servicetest.ReadSnapshot(t, svc); !reflect.DeepEqual(got, before) {
+	if got := servicetest.ReadSnapshot(t, svc); len(queued) != 0 || !reflect.DeepEqual(got, before) {
 		t.Fatalf("rollback changed snapshot: %+v", got)
 	}
 	servicetest.CheckQuotaInvariants(t, svc)
 	if err := svc.UpdateCapacity(ctx, observedNodes); err != nil {
 		t.Fatal(err)
 	}
-	for _, task := range listTasks(t, svc) {
+	tasks := listTasks(t, svc)
+	if !reflect.DeepEqual(queued, []string{tasks[0].ID, tasks[1].ID}) {
+		t.Fatalf("capacity retry enqueued %v", queued)
+	}
+	for _, task := range tasks {
 		events, err := svc.TaskEvents(ctx, task.ID)
 		if err != nil || len(events) != 2 || task.Round != 1 || task.Status != domain.Running {
 			t.Fatalf("retry = %+v, events %+v, %v", task, events, err)

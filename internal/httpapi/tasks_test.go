@@ -24,6 +24,7 @@ type taskView struct {
 	SubmittedAt         string
 	AdmittedAt, EndedAt *string
 	Placement           *placement
+	Execution           map[string]any
 	QueueReason         *queueReason
 	WaitSeconds         int
 }

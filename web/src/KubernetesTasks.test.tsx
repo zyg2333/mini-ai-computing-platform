@@ -14,6 +14,16 @@ import {
 
 type Task = components["schemas"]["Task"];
 
+const unconfirmed = {
+  round: null,
+  jobName: null,
+  jobUid: null,
+  podPhase: null,
+  podNode: null,
+  observedAt: null,
+  failureReason: null,
+};
+
 const admitted: Task = {
   id: "a0123456-8910-4000-8000-000000000001",
   name: "A",
@@ -23,6 +33,11 @@ const admitted: Task = {
   admittedAt: "2026-01-01T10:00:00Z",
   endedAt: null,
   placement: null,
+  execution: {
+    ...unconfirmed,
+    round: 1,
+    jobName: "mini-ai-ta0123456-8910-4000-8000-000000000001-r1",
+  },
   queueReason: null,
   waitSeconds: 0,
 };
@@ -33,6 +48,7 @@ const queued: Task = {
   status: "QUEUED",
   requestedGpus: 5,
   admittedAt: null,
+  execution: unconfirmed,
   queueReason: {
     kind: "INSUFFICIENT_TOTAL",
     totalFree: 6,
@@ -278,4 +294,99 @@ test("浏览器不能提供数字原文时，提示不会被拼成 GPU 数量", 
   expect(await detail.findByText(warning)).toBeTruthy();
   expect(detail.getByText("B，" + warning)).toBeTruthy();
   expect(taskRow("B · b0123456").getByText(warning)).toBeTruthy();
+});
+
+test("已确认 Job 的执行标签随 Pod 阶段变化，任务仍显示已放行", async () => {
+  const stages = [
+    [null, "等待 Pod"],
+    ["Pending", "Pod Pending"],
+    ["Running", "Pod Running"],
+    ["Succeeded", "Succeeded"],
+    ["Failed", "Failed"],
+  ] as const;
+  const tasks = stages.map(([podPhase], index) => ({
+    ...admitted,
+    id: admitted.id.slice(0, -1) + index,
+    name: "task" + index,
+    execution: { ...admitted.execution!, jobUid: "uid-" + index, podPhase },
+  }));
+  renderApp({
+    system,
+    cluster,
+    tasks: async () => Response.json(taskPage(...tasks)),
+  });
+  await screen.findByText("task0 · a0123456");
+  stages.forEach(([, label], index) => {
+    const row = taskRow("task" + index + " · a0123456");
+    expect(row.getByText("已放行")).toBeTruthy();
+    expect(row.getByText(label)).toBeTruthy();
+  });
+});
+
+test("详情显示执行信息和容器实际启动时间，事件按写入顺序展示", async () => {
+  const observedAt = "2026-01-01T10:00:09Z";
+  const startedAt = "2026-01-01T10:00:04Z";
+  const running = {
+    ...admitted,
+    execution: {
+      ...admitted.execution!,
+      jobUid: "demo-uid",
+      podPhase: "Running",
+      podNode: "node-x",
+      observedAt,
+    },
+  };
+  const detail = {
+    ...running,
+    events: [
+      {
+        kind: "SUBMITTED",
+        occurredAt: admitted.submittedAt,
+        details: { name: "A", requestedGpus: 4 },
+      },
+      {
+        kind: "ADMITTED",
+        occurredAt: admitted.admittedAt,
+        details: { round: 1, gpus: 4 },
+      },
+      {
+        kind: "JOB_CREATED",
+        occurredAt: observedAt,
+        details: { jobUid: "demo-uid" },
+      },
+      {
+        kind: "POD_STARTED",
+        occurredAt: startedAt,
+        details: { nodeName: "node-x" },
+      },
+    ],
+  };
+  renderApp({
+    system,
+    cluster,
+    tasks: async (req) =>
+      Response.json(req.url.endsWith(admitted.id) ? detail : taskPage(running)),
+  });
+  fireEvent.click(await screen.findByText("A · a0123456"));
+  const drawer = within(await screen.findByRole("dialog"));
+  const info = within(await drawer.findByRole("region", { name: "执行信息" }));
+  for (const value of [
+    running.execution.jobName!,
+    "demo-uid",
+    "Running",
+    "node-x",
+    new Date(observedAt).toLocaleString(),
+  ]) {
+    expect(info.getByText(value)).toBeTruthy();
+  }
+  const events = drawer.getAllByRole("listitem");
+  expect(events.map((e) => e.querySelector("strong")?.textContent)).toEqual([
+    "提交",
+    "放行",
+    "Job 已创建",
+    "Pod 开始运行",
+  ]);
+  expect(events[2].textContent).toContain("demo-uid");
+  expect(events[3].textContent).toContain("node-x");
+  expect(events[3].querySelector("time")?.dateTime).toBe(startedAt);
 });

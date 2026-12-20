@@ -47,6 +47,11 @@ type Identity struct {
 
 var taskIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
+// JobName is the deterministic name for an admitted task and its round.
+func JobName(taskID string, round int64) string {
+	return "mini-ai-t" + taskID + "-r" + strconv.FormatInt(round, 10)
+}
+
 // NewIdentity validates the name and ownership labels for one execution round.
 func NewIdentity(taskID string, round int64, managedBy string) (Identity, error) {
 	if !taskIDPattern.MatchString(taskID) {
@@ -59,7 +64,7 @@ func NewIdentity(taskID string, round int64, managedBy string) (Identity, error)
 		return Identity{}, fmt.Errorf("invalid managed-by label: %s", errs[0])
 	}
 	r := strconv.FormatInt(round, 10)
-	name := "mini-ai-t" + taskID + "-r" + r
+	name := JobName(taskID, round)
 	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
 		return Identity{}, fmt.Errorf("invalid Job name: %s", errs[0])
 	}

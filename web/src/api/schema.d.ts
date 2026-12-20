@@ -253,6 +253,7 @@ export interface components {
             /** Format: date-time */
             endedAt: string | null;
             placement: components["schemas"]["NullablePlacement"];
+            execution: components["schemas"]["TaskExecution"];
             /**
              * @description Kubernetes 模式下仅有 INSUFFICIENT_TOTAL 和 BLOCKED_BY_HEAD。
              *     申请量超过剩余额度或最大单节点可分配量时均为 INSUFFICIENT_TOTAL。
@@ -269,6 +270,22 @@ export interface components {
             } | null;
             waitSeconds: number;
         };
+        /** @description 模拟模式为 null。Kubernetes 模式下始终返回对象，未放行时所有字段为 null，放行后确定轮次和 Job 名称 */
+        TaskExecution: {
+            /** Format: int64 */
+            round: number | null;
+            jobName: string | null;
+            /** @description 确认创建或认领后记录的 Job UID */
+            jobUid: string | null;
+            podPhase: string | null;
+            podNode: string | null;
+            /**
+             * Format: date-time
+             * @description 最近一次观测到执行信息发生变化的时间
+             */
+            observedAt: string | null;
+            failureReason: string | null;
+        } | null;
         Placement: {
             nodeName: string;
             /** @description 按槽位编号升序排列 */
@@ -289,12 +306,13 @@ export interface components {
             admittedAt: components["schemas"]["Task"]["admittedAt"];
             endedAt: components["schemas"]["Task"]["endedAt"];
             placement: components["schemas"]["Task"]["placement"];
+            execution: components["schemas"]["TaskExecution"];
             queueReason: components["schemas"]["Task"]["queueReason"];
             waitSeconds: components["schemas"]["Task"]["waitSeconds"];
-            /** @description 按发生顺序排列，第一条总是 SUBMITTED */
+            /** @description 按写入顺序排列，第一条总是 SUBMITTED。容器启动时间可能早于先写入的事件 */
             events: components["schemas"]["TaskEvent"][];
         };
-        TaskEvent: components["schemas"]["SubmittedEvent"] | components["schemas"]["AdmittedEvent"] | components["schemas"]["EndedEvent"];
+        TaskEvent: components["schemas"]["SubmittedEvent"] | components["schemas"]["AdmittedEvent"] | components["schemas"]["JobCreatedEvent"] | components["schemas"]["PodStartedEvent"] | components["schemas"]["EndedEvent"];
         SubmittedEvent: {
             /** @enum {string} */
             kind: "SUBMITTED";
@@ -322,6 +340,27 @@ export interface components {
             round: number;
             /** @description 本轮任务的 GPU 额度 */
             gpus: number;
+        };
+        JobCreatedEvent: {
+            /** @enum {string} */
+            kind: "JOB_CREATED";
+            /** Format: date-time */
+            occurredAt: string;
+            details: {
+                jobUid: string;
+            };
+        };
+        PodStartedEvent: {
+            /** @enum {string} */
+            kind: "POD_STARTED";
+            /**
+             * Format: date-time
+             * @description 任务容器的实际启动时间
+             */
+            occurredAt: string;
+            details: {
+                nodeName: string;
+            };
         };
         EndedEvent: {
             /** @enum {string} */

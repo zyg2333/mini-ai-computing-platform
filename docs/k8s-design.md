@@ -1,16 +1,16 @@
 # Kubernetes 设计说明
 
-本文回答 [REQ-008](requirements.md#2-题目要求--must) 的五个问题，并给出一份可以直接执行的独立 Job YAML（S1，见第 1 问）。Job 映射已在 `internal/jobmanifest` 实现。平台的 Kubernetes 执行模式（REQ-021）正在开发，派发、状态监听、结果回写和对账尚未接入平台，本文中相关内容只是设计。约束性规则见[架构 §6](architecture.md#6-kubernetes-执行模式)，选择该模式的理由见 [ADR-0001](adr/0001-kubernetes-execution-mode.md)，实测记录见[Kubernetes 可行性验证证据](evidence/k8s-gate.md)和[Job 集群实验证据](evidence/k8s-design.md)。
+本文回答 [REQ-008](requirements.md#2-题目要求--must) 的五个问题，并给出一份可以直接执行的独立 Job YAML（S1，见第 1 问）。Job 映射已在 `internal/jobmanifest` 实现。平台的 Kubernetes 执行模式（REQ-021）已接入派发和状态监听，结果回写、取消清理与重启对账仍在开发中。约束性规则见[架构 §6](architecture.md#6-kubernetes-执行模式)，选择该模式的理由见 [ADR-0001](adr/0001-kubernetes-execution-mode.md)，实测记录见[Kubernetes 可行性验证证据](evidence/k8s-gate.md)和[Job 集群实验证据](evidence/k8s-design.md)。
 
 ## 摘要
 
-离线 Job 映射已在 `internal/jobmanifest` 实现，独立 Job YAML 见[独立示例](#独立示例)。平台侧集群执行尚未接入（派发、状态监听、结果回写、取消清理与重启对账均在开发中），下文集成流程均为设计，不声称集群执行已通过；已有 kind 实验仅用独立原型和金标准验证模拟 GPU 按数量调度、Job/Pod 生命周期与删除保护。
+离线 Job 映射已在 `internal/jobmanifest` 实现，独立 Job YAML 见[独立示例](#独立示例)。平台已能按额度放行任务、创建或认领托管 Job、持久化执行信息。下文所引的 kind 证据来自独立原型和金标准，平台集成尚待完整验收。
 
 1. **[任务如何映射为 Job 字段](#1-任务如何映射为-job-字段)**：`jobmanifest.NewJob` 为纯函数，按任务 ID 与执行轮次（本期恒为 1）生成确定性名称 `mini-ai-t<任务ID>-r<执行轮次>` 和归属标签，将申请 GPU 数相等写入单容器的 `nvidia.com/gpu` 请求与上限，任务名仅写进 Job 注解展示且不参与身份判定。清单不重试、不指定节点，演示时按运行秒数参数 `N`（默认 60 秒）执行 `sleep N` 并设 `activeDeadlineSeconds = N + 60`，托管 Job 比[独立示例](#独立示例)多出托管者标签和删除保护 finalizer。提交序号、提交时间、状态、排队原因和放置节点不映射。
 2. **[如何声明 GPU，集群如何分配节点和设备](#2-如何声明-gpu集群如何分配节点和设备)**：容器在 `requests` 与 `limits` 中相等声明整数扩展资源 `nvidia.com/gpu`（不可超卖），并通过 `nodeSelector` 限定平台 GPU 节点。`kube-scheduler` 按标签、污点与单节点剩余 `allocatable` 过滤，经打分插件选定并绑定节点（不保证 Best Fit，默认打分是否考虑 GPU 未核实）；真实 GPU 环境中再由 `kubelet` 和 device plugin 分配具体设备。本期 kind 实验仅登记模拟 GPU 数量、不含 device plugin，只验证按数量调度。
 3. **[Pod 长时间 Pending 时如何定位原因](#3-pod-长时间-pending-时如何定位原因)**：先按 `spec.nodeName` 与 `PodScheduled` 区分“尚未调度”和“已绑定节点但容器未启动”。尚未调度时查 `FailedScheduling` 事件及节点标签、污点与 GPU 已分配量，常见原因为单节点空闲 GPU 不足（含集群侧资源碎片或终止中 Pod 仍在宽限期内占用 GPU）、标签不匹配或未容忍污点；已绑定节点仍 Pending 时查容器等待原因（如镜像拉取或容器创建受阻）。若持续 Pending，计入 Pending 的截止时间到期后 Job 以 `DeadlineExceeded` 失败，平台据此归还额度仍属设计。
-4. **[平台如何获取任务在 Kubernetes 中的实际运行状态](#4-平台如何获取任务在-kubernetes-中的实际运行状态)**：平台侧监听、状态回写、额度归还与写侧对账尚未接入（独立原型仅在 kind 上验证过监听、只读对账和 GPU 释放时机）。设计上用 informer 按托管者标签监听 Job/Pod、按 GPU 节点标签监听 Node 可分配量并核对归属身份；重启后先重新列举对账，失败或空列表一律记为 Unknown、不归还额度。平台区分放行、Pod Pending、实际运行与终态，确认 Job 终态后先持久化并最多归还一次额度，再移除删除保护放行 TTL 清理。
-5. **[平台的模拟调度逻辑与 kube-scheduler 各自负责什么](#5-平台的模拟调度逻辑与-kube-scheduler-各自负责什么)**：模拟模式下平台自行排队、选节点（默认 Best Fit）并维护槽位；Kubernetes 模式下平台沿用队列规则，按“申请 GPU 数不超过最大单节点容量，且已放行额度加本次申请不超过合格节点的可分配总量”决定放行并维护额度，选节点与绑定交给 `kube-scheduler`，真实 GPU 设备分配由 `kubelet` 和 device plugin 负责。因平台不跟踪各节点空闲量，已放行任务的 Pod 仍可能因集群侧资源碎片 Pending；当前设计以 Job 截止时间到期失败兜底，由平台核实终态后归还额度（派发、回写与兜底均在开发中）。
+4. **[平台如何获取任务在 Kubernetes 中的实际运行状态](#4-平台如何获取任务在-kubernetes-中的实际运行状态)**：平台用 informer 按托管者标签监听 Job 和 Pod，按 GPU 节点标签监听 Node 可分配量。核对 Job 身份和 Pod 的控制器 UID 后，平台记录执行进展，区分已放行、Pod Pending 和实际运行。后续将按 Job 终态持久化结果并归还额度，再移除删除保护。
+5. **[平台的模拟调度逻辑与 kube-scheduler 各自负责什么](#5-平台的模拟调度逻辑与-kube-scheduler-各自负责什么)**：模拟模式下平台自行排队、选节点（默认 Best Fit）并维护槽位；Kubernetes 模式下平台沿用队列规则，按“申请 GPU 数不超过最大单节点容量，且已放行额度加本次申请不超过合格节点的可分配总量”决定放行并维护额度，选节点与绑定交给 `kube-scheduler`，真实 GPU 设备分配由 `kubelet` 和 device plugin 负责。因平台不跟踪各节点空闲量，已放行任务的 Pod 仍可能因集群侧资源碎片 Pending；当前设计以 Job 截止时间到期失败兜底，由平台核实终态后归还额度（结果回写和额度归还仍在开发中）。
 
 ```mermaid
 flowchart TD
@@ -25,8 +25,9 @@ flowchart TD
         Device -.- Note["注：本期 kind 实验只登记 GPU 数量、没有 device plugin，只验证按数量调度"]
     end
 
-    Manifest -. "进行中：派发托管 Job" .-> APIServer
-    APIServer -. "进行中：状态监听与回写" .-> Sync
+    Manifest -- "派发托管 Job" --> APIServer
+    APIServer -- "监听 Job 和 Pod" --> Observe["记录执行进展"]
+    Observe -. "进行中：判定终态" .-> Sync
 ```
 
 ## 0. 读法与环境

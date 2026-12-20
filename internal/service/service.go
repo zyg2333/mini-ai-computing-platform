@@ -21,6 +21,7 @@ var ErrModeMismatch = errors.New("执行模式与数据库记录不一致")
 
 type Service struct {
 	db         *store.Store
+	enqueue    func(string)
 	writeMu    sync.RWMutex
 	mode       domain.ExecutionMode
 	policies   domain.SchedulingPolicies

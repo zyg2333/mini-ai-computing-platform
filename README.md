@@ -19,7 +19,7 @@
 | 自动化测试 | 已完成 | [验证对照表](docs/verification.md) · [测试方法](#测试方法) · [CI 工作流](.github/workflows/ci.yml) · [任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) | REQ-007、REQ-018、REQ-019 |
 | Kubernetes 设计说明 | 已完成 | [Kubernetes 设计说明摘要与分工图](docs/k8s-design.md#摘要) · [独立 Job YAML](docs/k8s-design.md#独立示例) | REQ-008 |
 | AI 使用说明 | 已完成 | [AI 使用说明](docs/ai-usage.md) | REQ-011 |
-| 选定的深入方向（Kubernetes 执行模式） | 进行中 | [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md)（已实现资源观测和按额度放行，派发、回写与对账开发中） | REQ-021 |
+| 选定的深入方向（Kubernetes 执行模式） | 进行中 | [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md)（已实现按额度放行、Job 派发和 Pod 观测，结果回写、取消与对账开发中） | REQ-021 |
 
 ## 快速开始
 
@@ -76,7 +76,7 @@ flowchart LR
 - **模块化单体**：单仓库、根目录单 Go 模块、单进程同端口同时提供 HTTP API 和前端静态资源（`cmd/platform` 组装依赖），便于本地单实例演示与部署。
 - **调度器纯计算**：`scheduler` 只读取显式传入的领域快照、策略、当前时刻与预留，直接或间接不依赖 SQL、HTTP 或 Kubernetes 客户端；在线模拟与离线调度基准（`bench`）共用同一套纯调度器。
 - **单写事务**：`service` 持有进程内写锁并划定事务范围，在同一写事务内协调 `scheduler` 重调度与 `store` 事务读写；`store` 通过单连接 SQLite（WAL、外键约束、`synchronous=FULL`、`BEGIN IMMEDIATE`）持久化终态更新、槽位归还、放行结果与事件历史，保障不变量一致。
-- **接口与扩展边界**：`httpapi` 将请求映射为服务操作、转换 HTTP 响应并单独处理静态资源，真实路由响应在契约测试中按 [OpenAPI 契约](api/openapi.yaml) 校验；`jobmanifest` 提供纯函数的离线 Job 映射，供设计示例与后续集群派发共用；集群访问模块 `k8s` 通过入口注入的同步接口与 `service` 协作，不直接读写平台数据库。
+- **接口与扩展边界**：`httpapi` 将请求映射为服务操作、转换 HTTP 响应并单独处理静态资源，真实路由响应在契约测试中按 [OpenAPI 契约](api/openapi.yaml) 校验；`jobmanifest` 提供纯函数的离线 Job 映射，供设计示例与集群派发共用；集群访问模块 `k8s` 通过入口注入的同步接口与 `service` 协作，不直接读写平台数据库。
 
 完整决策状态、模块依赖与一致性规则见[系统架构](docs/architecture.md)（[§1 决策状态](docs/architecture.md#1-决策状态) · [§2 后端模块与依赖](docs/architecture.md#2-后端模块与依赖)）与[目录规划](docs/project-structure.md)。
 
@@ -130,7 +130,7 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 
 ## Kubernetes 设计
 
-[Kubernetes 设计说明](docs/k8s-design.md#摘要)在开篇摘要中简答 REQ-008 的五个问题并给出平台与 `kube-scheduler` 分工图，正文附详细说明及与 `internal/jobmanifest` 金标准逐字节核对的[独立 Job YAML 示例](docs/k8s-design.md#独立示例)（平台尚未接入集群派发与回写）。选择增加可选 Kubernetes 执行模式的决策记录见 [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md)，集群实测证据见[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)与[Job 集群实验证据](docs/evidence/k8s-design.md)。
+[Kubernetes 设计说明](docs/k8s-design.md#摘要)在开篇摘要中简答 REQ-008 的五个问题并给出平台与 `kube-scheduler` 分工图，正文附详细说明及与 `internal/jobmanifest` 金标准逐字节核对的[独立 Job YAML 示例](docs/k8s-design.md#独立示例)（平台派发托管 Job 时使用同一映射）。选择增加可选 Kubernetes 执行模式的决策记录见 [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md)，集群实测证据见[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)与[Job 集群实验证据](docs/evidence/k8s-design.md)。
 
 ## AI 使用说明
 
@@ -138,10 +138,10 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 
 ## 已知限制与未完成项
 
-- **Kubernetes 执行模式（进行中）**：独立门禁程序可以创建或认领 Job、观察集群变化、只读核对任务状态。Job 的截止时间、终止宽限和删除保护已在本地 kind 模拟 GPU 集群上验证（[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)、[Job 集群实验证据](docs/evidence/k8s-design.md)）。平台已能按指定上下文连接集群，在监听端口前同步观测，并在控制台显示节点和 GPU 额度。任务按剩余额度和最大单节点可分配量放行。控制台用“已放行”和“Job 尚未确认”区分平台放行与实际运行。节点容量下降时保留已放行任务，剩余额度最低为 0。
-  - **原因**　平台还不会创建 Job、回写结果或清理已放行的任务。Kubernetes 模式不支持手动完成，目前 `--mode=k8s` 仍会拒绝启动。
+- **Kubernetes 执行模式（进行中）**：独立门禁程序可以创建或认领 Job、观察集群变化、只读核对任务状态。Job 的截止时间、终止宽限和删除保护已在本地 kind 模拟 GPU 集群上验证（[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)、[Job 集群实验证据](docs/evidence/k8s-design.md)）。平台已能按指定上下文连接集群，在监听端口前同步观测，并在控制台显示节点和 GPU 额度。任务按剩余额度和最大单节点可分配量放行。放行后平台创建或认领托管 Job，控制台在“已放行”旁显示“Job 尚未确认”“等待 Pod”或实际 Pod 阶段。详情可查 Job 名称和 UID、节点、最近观测时间及容器启动事件。节点容量下降时保留已放行任务，剩余额度最低为 0。
+  - **原因**　平台尚未回写 Job 结果或清理已放行的任务。即使 Pod 已结束，任务仍显示“已放行”并占用额度，Job 的删除保护仍保留。Kubernetes 模式不支持手动完成，目前 `--mode=k8s` 仍会拒绝启动。
   - **风险**　没有合格节点时平台接受申请并排队。节点恢复后，超过最大单节点可分配量的申请仍显示“总量不足”，只能等扩容或取消，严格先来时还会阻塞后续任务。平台与集群之间的双写收敛和重启对账尚未验证，模拟 GPU 也无法证明真实 GPU 设备分配可用。
-  - **下一步**　接入 Job 派发和 Pod 观测，再验证成功与失败回写、取消清理。四条路径都有 kind 实测证据后开放本机启动，继续补充崩溃恢复、外部删除和重启对账证据。一直 Pending 的任务会占住额度，计划通过截止时间限制等待。
+  - **下一步**　接入成功与失败回写、归还额度和取消清理。四条路径都有 kind 实测证据后开放本机启动，继续补充崩溃恢复、外部删除和重启对账证据。一直 Pending 的任务会占住额度，计划通过截止时间限制等待。
 - **SQLite 轮询与写入并发读延迟（未测量）**：任务可靠性验证覆盖了单机并发完成/取消、事务回滚、重启恢复和四种植入缺陷，但未测量多客户端轮询与写入并发时的 SQLite 读延迟，也未覆盖进程强杀、断电、并发提交及 HTTP/页面层并发（见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)）。
   - **原因**　当前存储使用单连接 SQLite 简化写串行化。Kubernetes 模式的观测写入只在 Job、Pod 状态变化时发生，并由单个 worker 串行执行，写入频率有上限，因此不再安排这项实验。
   - **风险**　在大量历史任务和高频轮询叠加持续写入时，单连接可能抬高查询读延迟。

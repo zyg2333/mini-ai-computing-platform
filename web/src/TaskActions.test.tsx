@@ -24,6 +24,7 @@ const running: Task = {
   submittedAt: "2026-01-01T10:00:00Z",
   admittedAt: "2026-01-01T10:00:01Z",
   endedAt: null,
+  execution: null,
   placement: { nodeName: "node-a", slots: [0] },
   queueReason: null,
   waitSeconds: 1,

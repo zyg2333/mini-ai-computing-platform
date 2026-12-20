@@ -57,6 +57,8 @@ export type TaskResponse<K extends keyof components["schemas"]> = ExactRequests<
   components["schemas"][K]
 >;
 
+export type TaskExecution = NonNullable<TaskResponse<"TaskExecution">>;
+
 async function readTaskResponse<
   K extends "Task" | "TaskChange" | "TaskList" | "TaskDetail",
 >(

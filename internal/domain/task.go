@@ -71,6 +71,11 @@ type Task struct {
 	AdmittedAt    *time.Time
 	EndedAt       *time.Time
 	Round         int64 // Zero until admitted in Kubernetes mode.
+	JobUID        string
+	PodPhase      string
+	PodNode       string
+	FailureReason string
+	ObservedAt    *time.Time
 	Placement     *Placement
 	QueueReason   *QueueReason
 }
@@ -120,6 +125,8 @@ type EventKind string
 const (
 	Submitted     EventKind = "SUBMITTED"
 	Admitted      EventKind = "ADMITTED"
+	JobCreated    EventKind = "JOB_CREATED"
+	PodStarted    EventKind = "POD_STARTED"
 	TaskCompleted EventKind = "COMPLETED"
 	TaskCanceled  EventKind = "CANCELED"
 )
@@ -130,8 +137,9 @@ type TaskEvent struct {
 	Details    EventDetails
 }
 
-// EventDetails records the request or the resources assigned or released at the time of the event.
+// EventDetails records the request, resource change or execution observed at the event.
 type EventDetails struct {
+	JobUID        string `json:"jobUID,omitempty"`
 	Round         int64  `json:"round,omitempty"`
 	GPUs          int    `json:"gpus,omitempty"`
 	Name          string `json:"name,omitempty"`

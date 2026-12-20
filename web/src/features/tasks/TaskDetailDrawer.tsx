@@ -1,6 +1,6 @@
 import { TaskStatusTag } from "./TaskStatusTag";
 import { Drawer, Skeleton, Typography } from "antd";
-import type { TaskResponse } from "../../api/client";
+import type { TaskResponse, TaskExecution } from "../../api/client";
 import { QueryNotice, QueryTime } from "../../components/QueryNotice";
 import type { FreshQuery } from "../../lib/useFreshQuery";
 import { useMediaQuery } from "../../lib/useMediaQuery";
@@ -18,6 +18,8 @@ type TaskEvent = TaskResponse<"TaskEvent">;
 const eventLabels: Record<TaskEvent["kind"], string> = {
   SUBMITTED: "提交",
   ADMITTED: "放行",
+  JOB_CREATED: "Job 已创建",
+  POD_STARTED: "Pod 开始运行",
   COMPLETED: "完成",
   CANCELED: "取消",
 };
@@ -30,11 +32,49 @@ function eventText(event: TaskEvent) {
       return "round" in event.details
         ? `第 ${event.details.round} 轮，取得 ${event.details.gpus} 个 GPU 额度`
         : slotsText(event.details);
+    case "JOB_CREATED":
+      return `UID ${event.details.jobUid}`;
+    case "POD_STARTED":
+      return `节点 ${event.details.nodeName}`;
     default: {
       const { released } = event.details;
       return released ? `归还 ${slotsText(released)}` : "未占用资源";
     }
   }
+}
+
+function ExecutionInfo({ execution }: { execution: TaskExecution }) {
+  return (
+    <section className="execution-info" aria-labelledby="execution-heading">
+      <h3 id="execution-heading">执行信息</h3>
+      <dl>
+        <dt>Job 名称</dt>
+        <dd>{execution.jobName ?? "—"}</dd>
+        <dt>Job UID</dt>
+        <dd>{execution.jobUid ?? "—"}</dd>
+        <dt>Pod 阶段</dt>
+        <dd>{execution.podPhase ?? "—"}</dd>
+        <dt>所在节点</dt>
+        <dd>{execution.podNode ?? "—"}</dd>
+        <dt>最近观测</dt>
+        <dd>
+          {execution.observedAt ? (
+            <time dateTime={execution.observedAt}>
+              {localTime(execution.observedAt)}
+            </time>
+          ) : (
+            "—"
+          )}
+        </dd>
+        {execution.failureReason && (
+          <>
+            <dt>失败原因</dt>
+            <dd>{execution.failureReason}</dd>
+          </>
+        )}
+      </dl>
+    </section>
+  );
 }
 
 /**
@@ -85,6 +125,9 @@ export function TaskDetailDrawer({
             <span>{requestedGpusText(task.requestedGpus, "detail")}</span>
             <span>等待 {waitDuration(task.waitSeconds)}</span>
           </div>
+          {kubernetes && task.execution && (
+            <ExecutionInfo execution={task.execution} />
+          )}
           <ol className="timeline">
             {task.events.map((event, index) => (
               <li key={index} data-kind={event.kind}>

@@ -32,14 +32,14 @@ mini-ai-computing-platform/
 │   └── k8s-gate/                      门禁入口。调用 jobmanifest 构造身份，自行组装实验 Job，调用 internal/k8s 复跑证据
 ├── internal/
 │   ├── config/                        命令行参数解析与校验，包括拓扑、策略与执行模式
-│   ├── domain/                        任务、节点、槽位与合法状态转换
+│   ├── domain/                        任务、节点、槽位、合法状态转换及执行观测与动作类型
 │   ├── scheduler/                     纯调度器：队列规则、放置规则、排队原因。节点保护仅供基准
-│   ├── service/                       写锁、事务编排、重调度、重启恢复与拓扑对账
+│   ├── service/                       写锁、事务编排、重调度、按任务同步执行信息、重启恢复与拓扑对账
 │   ├── store/                         SQLite 连接、迁移与持久化
 │   ├── httpapi/                       路由、中间件、静态资源与契约测试
 │   ├── bench/                         随机负载、虚拟时钟、事件重放、指标与 Markdown 报告。RandomSeeds() 提供固定种子，testdata 放人工算例
 │   ├── jobmanifest/                   任务到 Job 的映射，派发与 REQ-008 示例共用
-│   └── k8s/                           Job 创建与认领、门禁删除保护移除、观测与只读对账；平台的集群连接、informer 与单 worker 工作队列（目前处理容量重算）
+│   └── k8s/                           Job 创建与认领、门禁删除保护移除、观测与只读对账；平台的集群连接、informer 与单 worker 工作队列（处理容量重算和任务派发与观测）
 ├── web/
 │   ├── src/api/                       契约生成的类型（提交 Git）与请求封装
 │   ├── src/features/                  按业务划分的组件与数据钩子，如 tasks、cluster

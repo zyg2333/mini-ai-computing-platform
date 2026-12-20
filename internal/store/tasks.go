@@ -133,7 +133,9 @@ func (t *Tx) TaskStatusCounts(ctx context.Context) (map[domain.TaskStatus]int, e
 }
 
 func (t *Tx) queryTasks(ctx context.Context, clause string, args ...any) ([]domain.Task, error) {
-	const query = "SELECT id, name, requested_gpus, status, submitted_at, admitted_at, ended_at, COALESCE(execution_round, 0) FROM tasks"
+	const query = `SELECT id, name, requested_gpus, status, submitted_at, admitted_at, ended_at,
+		COALESCE(execution_round, 0), COALESCE(job_uid, ''), observed_at,
+		COALESCE(pod_phase, ''), COALESCE(pod_node, ''), COALESCE(failure_reason, '') FROM tasks`
 	rows, err := t.tx.QueryContext(ctx, query+clause, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read tasks: %w", err)
@@ -143,8 +145,9 @@ func (t *Tx) queryTasks(ctx context.Context, clause string, args ...any) ([]doma
 	for rows.Next() {
 		var task domain.Task
 		var submitted string
-		var admitted, ended *string
-		if err := rows.Scan(&task.ID, &task.Name, &task.RequestedGPUs, &task.Status, &submitted, &admitted, &ended, &task.Round); err != nil {
+		var admitted, ended, observed *string
+		if err := rows.Scan(&task.ID, &task.Name, &task.RequestedGPUs, &task.Status, &submitted, &admitted, &ended,
+			&task.Round, &task.JobUID, &observed, &task.PodPhase, &task.PodNode, &task.FailureReason); err != nil {
 			return nil, err
 		}
 		task.SubmittedAt, err = time.Parse(time.RFC3339Nano, submitted)
@@ -156,6 +159,10 @@ func (t *Tx) queryTasks(ctx context.Context, clause string, args ...any) ([]doma
 			return nil, err
 		}
 		task.EndedAt, err = parseOptionalTime(ended)
+		if err != nil {
+			return nil, err
+		}
+		task.ObservedAt, err = parseOptionalTime(observed)
 		if err != nil {
 			return nil, err
 		}

@@ -450,6 +450,34 @@ body {
   margin: 0 0.5rem;
 }
 
+.execution-info {
+  margin-top: 1.5rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--line);
+}
+
+.execution-info h3 {
+  margin: 0 0 0.75rem;
+  font-size: 0.9375rem;
+}
+
+.execution-info dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.5rem 1rem;
+  margin: 0;
+}
+
+.execution-info dt {
+  color: var(--muted);
+}
+
+.execution-info dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
 .timeline {
   margin: 1.5rem 0 0;
   padding: 1.5rem 0 0;
@@ -497,7 +525,8 @@ body {
   --dot: var(--primary);
 }
 
-.timeline li[data-kind="ADMITTED"] {
+.timeline li[data-kind="ADMITTED"],
+.timeline li[data-kind="POD_STARTED"] {
   --dot: #047857;
 }
 

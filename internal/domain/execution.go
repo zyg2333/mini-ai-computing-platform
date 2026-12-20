@@ -1,0 +1,28 @@
+package domain
+
+import "time"
+
+// ObservedJob has already passed the name and ownership label checks.
+type ObservedJob struct {
+	Round    int64
+	UID      string
+	Deleting bool
+}
+
+type ObservedPod struct {
+	JobUID    string // UID of the controlling Job, empty for an unowned Pod.
+	Phase     string
+	Node      string
+	StartedAt time.Time // Zero until the task container has a start time.
+}
+
+type TaskObservation struct {
+	Pods []ObservedPod
+	Job  *ObservedJob
+}
+
+// TaskAction is performed after the synchronization transaction commits.
+// The zero value requires no cluster request.
+type TaskAction struct {
+	CreateJob *Task
+}

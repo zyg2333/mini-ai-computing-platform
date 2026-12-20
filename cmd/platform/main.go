@@ -144,6 +144,7 @@ func runWith(ctx context.Context, args []string, kube cluster) (err error) {
 		}
 		// Deferred after the database, so the worker and informers stop first.
 		defer observer.Stop()
+		tasks.SetTaskEnqueuer(observer.Enqueue)
 		observer.RunWorker()
 	}
 
@@ -206,7 +207,7 @@ func observeCluster(ctx context.Context, cfg config.Config, kube cluster, tasks 
 		return nil, err
 	}
 	return k8s.StartObserver(ctx, client, tasks, k8s.ObserverConfig{
-		Namespace: cfg.Namespace, SyncTimeout: kube.syncTimeout, Logger: logger,
+		Namespace: cfg.Namespace, RunSeconds: cfg.RunSeconds, SyncTimeout: kube.syncTimeout, Logger: logger,
 	})
 }
 
