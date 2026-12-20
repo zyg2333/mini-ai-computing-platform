@@ -11,7 +11,7 @@
  	err = s.db.Write(ctx, func(tx *store.Tx) error {
 --- a/internal/service/completion.go
 +++ b/internal/service/completion.go
-@@ -24,20 +24,23 @@
+@@ -24,19 +24,22 @@
  	if !canonicalID(id) {
  		return TaskChange{}, &TaskNotFoundError{ID: id}
  	}
@@ -29,7 +29,6 @@
 +	if len(tasks) == 0 {
 +		return TaskChange{}, &TaskNotFoundError{ID: id}
 +	}
-+	current := tasks[0]
  	var result TaskChange
  	var rejection error
 -	err := s.db.Write(ctx, func(tx *store.Tx) error {
@@ -41,31 +40,14 @@
 -			rejection = &TaskNotFoundError{ID: id}
 -			return rejection
 -		}
--		current := tasks[0]
 +	err = s.db.Write(ctx, func(tx *store.Tx) error {
 +		var err error
- 		result.Task = current
- 		result.Changed, err = result.Task.EndAs(target)
- 		if err != nil {
+ 		if s.mode == domain.ModeK8s && operation == OperationComplete {
+ 			rejection = &CompleteNotSupportedError{}
+ 			return rejection
 --- a/internal/service/service.go
 +++ b/internal/service/service.go
-@@ -7,7 +7,6 @@
- 	"fmt"
- 	"log/slog"
- 	"strconv"
--	"sync"
- 	"time"
-
- 	"github.com/google/uuid"
-@@ -20,7 +19,6 @@
-
- type Service struct {
- 	db         *store.Store
--	writeMu    sync.Mutex
- 	policies   domain.SchedulingPolicies
- 	startupLog *slog.Logger
- 	now        func() time.Time
-@@ -77,8 +75,6 @@
+@@ -83,8 +83,6 @@
  }
 
  func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology domain.Topology, initialize bool) (bool, error) {
@@ -74,3 +56,12 @@
  	var started bool
  	var changes []domain.NodeCapacityChange
  	err := s.db.Write(ctx, func(tx *store.Tx) error {
+@@ -142,8 +140,6 @@
+ // whenever the quota limits change. Compare with the last committed round so
+ // the worker can retry a failed round even when the observation is unchanged.
+ func (s *Service) UpdateCapacity(ctx context.Context, capacity domain.ClusterCapacity) error {
+-	s.writeMu.Lock()
+-	defer s.writeMu.Unlock()
+ 	if s.mode == domain.ModeSim {
+ 		return ErrModeMismatch
+ 	}

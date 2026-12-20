@@ -22,23 +22,7 @@
  	err := s.db.Write(ctx, func(tx *store.Tx) error {
 --- a/internal/service/service.go
 +++ b/internal/service/service.go
-@@ -7,7 +7,6 @@
- 	"fmt"
- 	"log/slog"
- 	"strconv"
--	"sync"
- 	"time"
-
- 	"github.com/google/uuid"
-@@ -20,7 +19,6 @@
-
- type Service struct {
- 	db         *store.Store
--	writeMu    sync.Mutex
- 	policies   domain.SchedulingPolicies
- 	startupLog *slog.Logger
- 	now        func() time.Time
-@@ -77,8 +75,6 @@
+@@ -83,8 +83,6 @@
  }
 
  func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology domain.Topology, initialize bool) (bool, error) {
@@ -47,3 +31,12 @@
  	var started bool
  	var changes []domain.NodeCapacityChange
  	err := s.db.Write(ctx, func(tx *store.Tx) error {
+@@ -142,8 +140,6 @@
+ // whenever the quota limits change. Compare with the last committed round so
+ // the worker can retry a failed round even when the observation is unchanged.
+ func (s *Service) UpdateCapacity(ctx context.Context, capacity domain.ClusterCapacity) error {
+-	s.writeMu.Lock()
+-	defer s.writeMu.Unlock()
+ 	if s.mode == domain.ModeSim {
+ 		return ErrModeMismatch
+ 	}
