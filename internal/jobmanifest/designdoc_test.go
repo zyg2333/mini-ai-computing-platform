@@ -3,6 +3,7 @@ package jobmanifest_test
 import (
 	"bytes"
 	"errors"
+	"os"
 	"testing"
 )
 
@@ -34,31 +35,41 @@ func exampleBlock(doc []byte) ([]byte, error) {
 	return append(body, '\n'), nil
 }
 
-func TestExampleBlockRejectsMissingOrAmbiguousBlocks(t *testing.T) {
-	const fence = "```yaml\nkind: Job\n```\n"
-	for name, doc := range map[string]string{
-		"no marker":           "# 设计\n\n" + fence,
-		"marker without yaml": exampleMarker + "\n\n" + fence,
-		"other language":      exampleMarker + "\n```text\nkind: Job\n```\n",
-		"duplicate marker":    exampleMarker + "\n" + fence + exampleMarker + "\n" + fence,
-		"unclosed fence":      exampleMarker + "\n```yaml\nkind: Job\n",
-		"empty block":         exampleMarker + "\n```yaml\n```\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			if body, err := exampleBlock([]byte(doc)); err == nil {
-				t.Fatalf("got block %q, want error", body)
-			}
-		})
-	}
-	body, err := exampleBlock([]byte("前文\n\n" + exampleMarker + "\n" + fence + "\n后文\n"))
+const exampleFence = "```yaml\nkind: Job\n```\n"
+
+func TestExampleBlockExtractsMarkedYAML(t *testing.T) {
+	body, err := exampleBlock([]byte("前文\n\n" + exampleMarker + "\n" + exampleFence + "\n后文\n"))
 	if err != nil || string(body) != "kind: Job\n" {
 		t.Fatalf("exampleBlock() = %q, %v", body, err)
 	}
 }
 
+func TestExampleBlockRejectsMissingOrAmbiguousBlocks(t *testing.T) {
+	for _, tc := range []struct {
+		name, doc string
+	}{
+		{"no marker", "# 设计\n\n" + exampleFence},
+		{"marker without yaml", exampleMarker + "\n\n" + exampleFence},
+		{"other language", exampleMarker + "\n```text\nkind: Job\n```\n"},
+		{"duplicate marker", exampleMarker + "\n" + exampleFence + exampleMarker + "\n" + exampleFence},
+		{"unclosed fence", exampleMarker + "\n```yaml\nkind: Job\n"},
+		{"empty block", exampleMarker + "\n```yaml\n```\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if body, err := exampleBlock([]byte(tc.doc)); err == nil {
+				t.Fatalf("got block %q, want error", body)
+			}
+		})
+	}
+}
+
 // TestDesignDocEmbedsStandaloneGolden is acceptance example 5: only trailing newlines are ignored.
 func TestDesignDocEmbedsStandaloneGolden(t *testing.T) {
-	block, err := exampleBlock(readGolden(t, "../../docs/k8s-design.md"))
+	doc, err := os.ReadFile("../../docs/k8s-design.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := exampleBlock(doc)
 	if err != nil {
 		t.Fatalf("docs/k8s-design.md: %v", err)
 	}
