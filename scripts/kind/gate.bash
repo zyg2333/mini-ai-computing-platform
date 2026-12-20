@@ -27,13 +27,19 @@ start_gate_run() {
 
 # Allocate a fresh evidence directory. Never reuse a report.
 open_gate_report() {
+    open_kind_report k8s-gate "Usage: $0 RUN_NUMBER" "$@"
+}
+
+open_kind_report() {
+    local suite=$1 usage=$2
+    shift 2
     if [[ $# != 1 || ! $1 =~ ^[0-9]{3,}$ ]]; then
-        echo "Usage: $0 RUN_NUMBER" >&2
+        echo "$usage" >&2
         exit 1
     fi
     cd "$(dirname "${BASH_SOURCE[0]}")/../.."
-    run=".local/reports/k8s-gate/$1"
-    mkdir -p .local/reports/k8s-gate
+    run=".local/reports/$suite/$1"
+    mkdir -p ".local/reports/$suite"
     mkdir "$run"
     # Keep the pipe open on a group interrupt until the EXIT trap logs cleanup.
     exec > >(trap '' INT TERM; exec tee "$run/run.log") 2>&1

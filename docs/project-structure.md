@@ -29,7 +29,7 @@ mini-ai-computing-platform/
 ├── cmd/
 │   ├── platform/                      平台进程，加载配置并组装依赖
 │   ├── bench-sched/                   离线调度基准入口
-│   └── k8s-gate/                      门禁原型。实施 REQ-021 后改为调用 internal/k8s，保留以复跑证据
+│   └── k8s-gate/                      门禁原型。实施 REQ-021 后改为调用 internal/k8s 和 jobmanifest 的身份构造，保留以复跑证据
 ├── internal/
 │   ├── config/                        命令行参数解析与校验，包括拓扑、策略与执行模式
 │   ├── domain/                        任务、节点、槽位与合法状态转换
