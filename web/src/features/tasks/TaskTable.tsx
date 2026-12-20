@@ -1,10 +1,10 @@
+import { TaskStatusTag } from "./TaskStatusTag";
 import { useMutation } from "@tanstack/react-query";
 import {
   Button,
   notification,
   Popconfirm,
   Table,
-  Tag,
   Tooltip,
   type TableColumnsType,
 } from "antd";
@@ -15,7 +15,6 @@ import type { components } from "../../api/schema";
 import {
   localTime,
   quotaStatusLabels,
-  statusColors,
   statusLabels,
   type Task,
   taskLabel,
@@ -61,9 +60,7 @@ function columns(
       key: "status",
       width: 130,
       render: (_, task) => (
-        <Tag color={statusColors[task.status]}>
-          {kubernetes ? quotaStatusLabels[task.status] : task.status}
-        </Tag>
+        <TaskStatusTag status={task.status} kubernetes={kubernetes} />
       ),
     },
     {
@@ -244,7 +241,8 @@ export function TaskTable({
               </span>
             </Tooltip>
           ) : (
-            task.status === "RUNNING" && (
+            task.status === "RUNNING" &&
+            task.placement && (
               <Button
                 size="small"
                 type="link"

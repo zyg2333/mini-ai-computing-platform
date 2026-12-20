@@ -57,6 +57,7 @@ func (s *Service) Submit(ctx context.Context, rawName string, gpus int) (domain.
 	if err != nil {
 		return domain.Task{}, taskWriteError(err, rejection)
 	}
+	s.scheduled = s.observed
 	return task, nil
 }
 
@@ -64,22 +65,24 @@ func (s *Service) submissionLimit(ctx context.Context, tx *store.Tx) (int, error
 	if s.mode != domain.ModeK8s {
 		return tx.MaxNodeCapacity(ctx)
 	}
-	capacity := s.capacity
-	if capacity == nil {
-		return 0, errors.New("cluster capacity is not initialized")
-	}
-	return capacity.MaxNodeAllocatable(), nil
+	capacity, err := requireCapacity(s.observed)
+	return capacity.MaxNodeAllocatable(), err
 }
 
 // schedule uses the caller's write transaction and timestamp for the whole round.
 // On submission it also fills in the new task's state at the end of the round.
 func (s *Service) schedule(ctx context.Context, tx *store.Tx, at time.Time, submitted *domain.Task) error {
 	if s.mode == domain.ModeK8s {
-		if s.capacity == nil {
-			return errors.New("cluster capacity is not initialized")
+		capacity, err := requireCapacity(s.observed)
+		if err != nil {
+			return err
 		}
-		return s.scheduleQuota(ctx, tx, *s.capacity, at, submitted)
+		return s.scheduleQuota(ctx, tx, capacity, at, submitted)
 	}
+	return s.scheduleSlots(ctx, tx, at, submitted)
+}
+
+func (s *Service) scheduleSlots(ctx context.Context, tx *store.Tx, at time.Time, submitted *domain.Task) error {
 	nodes, err := tx.NodeOccupancy(ctx)
 	if err != nil {
 		return err
@@ -94,7 +97,7 @@ func (s *Service) schedule(ctx context.Context, tx *store.Tx, at time.Time, subm
 	}
 	for _, admission := range result.Admissions {
 		admitted := admission.Task
-		if err := admitted.TransitionTo(s.mode, domain.Running); err != nil {
+		if err := admitted.TransitionTo(domain.ModeSim, domain.Running); err != nil {
 			return err
 		}
 		if err := tx.Admit(ctx, admitted.ID, admission.Placement, at); err != nil {

@@ -117,8 +117,9 @@ func (t *Tx) TaskStatusCounts(ctx context.Context) (map[domain.TaskStatus]int, e
 		return nil, fmt.Errorf("count tasks by status: %w", err)
 	}
 	defer rows.Close()
-	counts := map[domain.TaskStatus]int{
-		domain.Queued: 0, domain.Running: 0, domain.Completed: 0, domain.Canceled: 0, domain.Canceling: 0, domain.Failed: 0,
+	counts := make(map[domain.TaskStatus]int)
+	for _, status := range domain.TaskStatuses() {
+		counts[status] = 0
 	}
 	for rows.Next() {
 		var status domain.TaskStatus

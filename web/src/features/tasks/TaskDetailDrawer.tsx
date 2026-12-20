@@ -1,16 +1,10 @@
-import { Drawer, Skeleton, Tag, Typography } from "antd";
+import { TaskStatusTag } from "./TaskStatusTag";
+import { Drawer, Skeleton, Typography } from "antd";
 import type { components } from "../../api/schema";
 import { QueryNotice, QueryTime } from "../../components/QueryNotice";
 import type { FreshQuery } from "../../lib/useFreshQuery";
 import { useMediaQuery } from "../../lib/useMediaQuery";
-import {
-  localTime,
-  slotsText,
-  quotaStatusLabels,
-  statusColors,
-  taskLocation,
-  waitDuration,
-} from "./display";
+import { localTime, slotsText, taskLocation, waitDuration } from "./display";
 
 type TaskDetail = components["schemas"]["TaskDetail"];
 type TaskEvent = components["schemas"]["TaskEvent"];
@@ -76,9 +70,7 @@ export function TaskDetailDrawer({
             {task.id}
           </Typography.Text>
           <div className="task-state">
-            <Tag color={statusColors[task.status]}>
-              {kubernetes ? quotaStatusLabels[task.status] : task.status}
-            </Tag>
+            <TaskStatusTag status={task.status} kubernetes={kubernetes} />
             {(task.status === "RUNNING" || task.queueReason) && (
               <span>{taskLocation(task)}</span>
             )}

@@ -1,6 +1,7 @@
 package service_test
 
 import (
+	"context"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -268,5 +269,40 @@ func TestConcurrentQuotaSubmissionsDuringCapacityChange(t *testing.T) {
 	if err != nil || page.StatusCounts[domain.Running] != 6 || page.StatusCounts[domain.Queued] != 14 {
 		t.Fatalf("concurrent admissions: %v, %v", page.StatusCounts, err)
 	}
+	servicetest.CheckQuotaInvariants(t, svc)
+}
+
+func TestQuotaSubmissionUsesLatestObservationDuringRetry(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "platform.db")
+	svc := startQuota(t, path, domain.RunnableFirst, domain.ClusterCapacity{Nodes: observedNodes.Nodes[1:2]})
+	submit(t, svc, "A", 4)
+	b := submit(t, svc, "B", 2)
+	resized := domain.ClusterCapacity{Nodes: []domain.ObservedNode{
+		{Name: "n1", Ready: true, Eligible: true, AllocatableGPUs: 3},
+		{Name: "n2", Ready: true, Eligible: true, AllocatableGPUs: 3},
+	}}
+	injectWriteFailure(t, path, eventFault("B", domain.Admitted).trigger, func() error { return svc.UpdateCapacity(ctx, resized) })
+	_, err := svc.Submit(ctx, "oversized", 4)
+	if limit, ok := errors.AsType[*service.LimitExceededError](err); !ok || limit.Limit != 3 {
+		t.Fatalf("submission during retry: %v, want limit 3", err)
+	}
+	c := submit(t, svc, "C", 1)
+	requireQueued(t, c, domain.QueueReason{Kind: domain.InsufficientTotal, MaxNodeAllocatable: new(3)})
+	if got := getTask(t, svc, b.ID); got.Status != domain.Running {
+		t.Fatalf("B: %+v", got)
+	}
+	servicetest.CheckQuotaInvariants(t, svc)
+}
+
+func TestFailedCapacityDropCannotAdmitUsingOldQuota(t *testing.T) {
+	svc := startQuota(t, filepath.Join(t.TempDir(), "platform.db"), domain.RunnableFirst, observedNodes)
+	submit(t, svc, "A", 4)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := svc.UpdateCapacity(ctx, domain.ClusterCapacity{Nodes: observedNodes.Nodes[:1]}); err == nil {
+		t.Fatal("expected canceled transaction")
+	}
+	requireQueued(t, submit(t, svc, "B", 1), domain.QueueReason{Kind: domain.InsufficientTotal, MaxNodeAllocatable: new(2)})
 	servicetest.CheckQuotaInvariants(t, svc)
 }

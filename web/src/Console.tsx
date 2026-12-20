@@ -7,7 +7,7 @@ import { QueryTime } from "./components/QueryNotice";
 import { NodeOccupancy } from "./features/cluster/NodeOccupancy";
 import { NodeQuota } from "./features/cluster/NodeQuota";
 import { isQuotaCluster, useCluster } from "./features/cluster/useCluster";
-import { statusLabels } from "./features/tasks/display";
+import { isQuotaTask, statusLabels } from "./features/tasks/display";
 import { SystemSettings } from "./features/system/SystemSettings";
 import { SystemStatus } from "./features/system/SystemStatus";
 import { useSystem } from "./features/system/useSystem";
@@ -43,11 +43,24 @@ export function Console({ api }: { api: ApiClient }) {
   }
   const counts = tasks.data?.statusCounts;
   const resources = cluster.data;
-  // 执行模式以系统信息为准，系统信息到达前才按资源数据的形态选择。
+  // 执行模式以系统信息为准，系统信息到达前才按资源或任务数据的形态选择。
   // 形态与模式不符的旧数据不显示，等待下一轮轮询。
+  // 只靠任务识别出额度模式后，切换到空的筛选页也保留该判断。
+  const [quotaSeen, setQuotaSeen] = useState(false);
+  if (
+    !quotaSeen &&
+    !system.data &&
+    !resources &&
+    (tasks.data?.items.some(isQuotaTask) ||
+      (detail.data && isQuotaTask(detail.data)))
+  ) {
+    setQuotaSeen(true);
+  }
   const kubernetes = system.data
     ? system.data.mode === "k8s"
-    : Boolean(resources && isQuotaCluster(resources));
+    : resources
+      ? isQuotaCluster(resources)
+      : quotaSeen;
   const quota = resources && isQuotaCluster(resources) ? resources : undefined;
   const slots = resources && !isQuotaCluster(resources) ? resources : undefined;
   const resourceSummary: [string, number | undefined][] = kubernetes

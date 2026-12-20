@@ -27,8 +27,9 @@ type Service struct {
 	startupLog *slog.Logger
 	now        func() time.Time
 	newID      func() (string, error)
-	// capacity is the latest Node observation in Kubernetes mode.
-	capacity *domain.ClusterCapacity
+	// A failed scheduling transaction leaves the queue at its last committed
+	// snapshot. New submissions must still use the latest observation.
+	observed, scheduled *domain.ClusterCapacity
 }
 
 type Option func(*Service)
@@ -104,7 +105,7 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 			if stored != "" {
 				return nil
 			}
-			if s.capacity == nil {
+			if s.observed == nil {
 				return errors.New("集群容量尚未初始化")
 			}
 			return tx.Initialize(ctx, mode, nil)
@@ -117,7 +118,7 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 		if err != nil {
 			return err
 		}
-		return s.schedule(ctx, tx, s.now().UTC(), nil)
+		return s.scheduleSlots(ctx, tx, s.now().UTC(), nil)
 	})
 	if err != nil {
 		return false, err
@@ -138,8 +139,8 @@ func loggedCapacity(capacity int) string {
 }
 
 // UpdateCapacity schedules on the first complete observation (startup) and
-// whenever the quota limits change. Readers see the new snapshot only after
-// admission commits, so a failed observation can be retried unchanged.
+// whenever the quota limits change. Compare with the last committed round so
+// the worker can retry a failed round even when the observation is unchanged.
 func (s *Service) UpdateCapacity(ctx context.Context, capacity domain.ClusterCapacity) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -147,7 +148,8 @@ func (s *Service) UpdateCapacity(ctx context.Context, capacity domain.ClusterCap
 		return ErrModeMismatch
 	}
 	capacity.Nodes = slices.Clone(capacity.Nodes)
-	if s.capacity == nil || s.capacity.Quota(0) != capacity.Quota(0) {
+	s.observed = &capacity
+	if s.scheduled == nil || s.scheduled.Quota(0) != capacity.Quota(0) {
 		err := s.db.Write(ctx, func(tx *store.Tx) error {
 			mode, err := tx.ExecutionMode(ctx)
 			if err != nil {
@@ -165,8 +167,15 @@ func (s *Service) UpdateCapacity(ctx context.Context, capacity domain.ClusterCap
 			return err
 		}
 	}
-	s.capacity = &capacity
+	s.scheduled = s.observed
 	return nil
+}
+
+func requireCapacity(snapshot *domain.ClusterCapacity) (domain.ClusterCapacity, error) {
+	if snapshot == nil {
+		return domain.ClusterCapacity{}, errors.New("cluster capacity is not initialized")
+	}
+	return *snapshot, nil
 }
 
 // QuotaCluster is the Kubernetes-mode resource view: the latest Node
@@ -183,12 +192,12 @@ func (c QuotaCluster) Remaining() int {
 func (s *Service) QuotaCluster(ctx context.Context) (QuotaCluster, error) {
 	s.writeMu.RLock()
 	defer s.writeMu.RUnlock()
-	capacity := s.capacity
-	if capacity == nil {
-		return QuotaCluster{}, &InternalError{cause: errors.New("cluster capacity is not initialized")}
+	capacity, err := requireCapacity(s.observed)
+	if err != nil {
+		return QuotaCluster{}, &InternalError{cause: err}
 	}
 	var admitted int
-	err := s.db.Read(ctx, func(tx *store.Tx) error {
+	err = s.db.Read(ctx, func(tx *store.Tx) error {
 		var err error
 		admitted, err = tx.AdmittedGPUs(ctx)
 		return err
@@ -196,9 +205,8 @@ func (s *Service) QuotaCluster(ctx context.Context) (QuotaCluster, error) {
 	if err != nil {
 		return QuotaCluster{}, &InternalError{cause: err}
 	}
-	snapshot := *capacity
-	snapshot.Nodes = slices.Clone(capacity.Nodes)
-	return QuotaCluster{Capacity: snapshot, Admitted: admitted}, nil
+	capacity.Nodes = slices.Clone(capacity.Nodes)
+	return QuotaCluster{Capacity: capacity, Admitted: admitted}, nil
 }
 
 func (s *Service) NodeOccupancy(ctx context.Context) ([]domain.NodeOccupancy, error) {

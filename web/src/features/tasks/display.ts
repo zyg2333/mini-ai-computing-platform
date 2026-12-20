@@ -23,6 +23,16 @@ export const statusColors = {
   CANCELED: "default",
 } as const;
 
+// 系统信息和资源视图都还不可用时，任务契约也能表明已采用额度。
+export function isQuotaTask(task: Task) {
+  return (
+    (task.status === "RUNNING" && !task.placement) ||
+    task.status === "CANCELING" ||
+    task.status === "FAILED" ||
+    task.queueReason?.maxNodeAllocatable !== undefined
+  );
+}
+
 export function taskLabel(task: Task) {
   return `${task.name} · ${task.id.slice(0, 8)}`;
 }

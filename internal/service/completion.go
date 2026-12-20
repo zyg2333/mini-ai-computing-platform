@@ -66,5 +66,8 @@ func (s *Service) endTask(ctx context.Context, id string, target domain.TaskStat
 	if err != nil {
 		return TaskChange{}, taskWriteError(err, rejection)
 	}
+	if result.Changed {
+		s.scheduled = s.observed
+	}
 	return result, nil
 }

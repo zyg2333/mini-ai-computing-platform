@@ -158,3 +158,27 @@ test("提交结果说明额度已放行和 Job 尚未确认", async () => {
   fireEvent.click(form.getByRole("button", { name: "提交" }));
   expect(await form.findByText("已放行 A · Job 尚未确认")).toBeTruthy();
 });
+
+test("只有任务列表返回时，无槽位的已放行任务也不能手动完成", async () => {
+  const unavailable = async () => {
+    throw new TypeError("Failed to fetch");
+  };
+  renderApp({
+    system: unavailable,
+    cluster: unavailable,
+    tasks: async (req) =>
+      Response.json(queryTaskPage(new URL(req.url).searchParams, [admitted])),
+  });
+  await screen.findByText("A · a0123456");
+  const row = taskRow("A · a0123456");
+  expect(
+    row.getByRole<HTMLButtonElement>("button", { name: "完成" }).disabled,
+  ).toBe(true);
+  expect(row.getByText("已放行")).toBeTruthy();
+  fireEvent.click(screen.getByText("失败 0"));
+  await waitFor(() => expect(screen.queryByText("A · a0123456")).toBeNull());
+  expect(
+    screen.getByRole("button", { name: "失败 0", pressed: true }),
+  ).toBeTruthy();
+  expect(screen.queryByText(/全局空闲|单节点最多空闲/)).toBeNull();
+});

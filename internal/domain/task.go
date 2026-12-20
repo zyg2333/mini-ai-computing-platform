@@ -17,6 +17,11 @@ const (
 	Canceled  TaskStatus = "CANCELED"
 )
 
+// TaskStatuses lists the public values shared by filters and counts in both modes.
+func TaskStatuses() []TaskStatus {
+	return []TaskStatus{Queued, Running, Canceling, Completed, Canceled, Failed}
+}
+
 type TaskSort string
 
 const (

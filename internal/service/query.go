@@ -201,9 +201,9 @@ func (s *Service) loadPlacementsAndQueueReasons(ctx context.Context, tx *store.T
 	var nodes []domain.NodeOccupancy
 	var reasons map[string]*domain.QueueReason
 	if s.mode == domain.ModeK8s {
-		capacity := s.capacity
-		if capacity == nil {
-			return fmt.Errorf("cluster capacity is not initialized")
+		capacity, err := requireCapacity(s.scheduled)
+		if err != nil {
+			return err
 		}
 		admitted, err := tx.AdmittedGPUs(ctx)
 		if err != nil {
