@@ -42,7 +42,7 @@
 | 集群实测 | 在本地 kind 集群用模拟 GPU 验证 Job 的截止时间、终止宽限和删除保护。平台自动派发和状态回写尚未完成，真实 GPU 分配也未验证。 |
 | 人工验收 | 按[操作走查](guide.md#操作走查)核对页面与资源变化，另行检查[非默认节点容量下的输入提示和窄屏详情面板](../.scratch/task-lifecycle-console/issues/08-e2e-main-path-and-ci.md#comments)。 |
 
-复现命令和环境要求见 [README 的测试方法](../README.md#测试方法)。
+各项需求对应的测试位置、复现命令和验证限制见[验证对照表](verification.md)。
 
 ## 记录的局限
 
