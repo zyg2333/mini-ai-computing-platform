@@ -26,3 +26,5 @@
 - [ ] 审查发现按 `agent-prompts.md` 第 6 节追加到本票 Comments，逐条写明实现者和发现者（A、B、C）
 
 ## Comments
+
+- 来自 02：预览开关是 `cmd/platform/main.go` 中的 `previewEnv`，在 `observeCluster` 里检查。删除它时，一并删除测试中的 `t.Setenv(previewEnv, …)`，并把 `docs/guide.md` 和 README 中“`--mode=k8s` 尚未就绪，平台会拒绝启动”的说法改掉。kind 自测中，可分配量变化要等 kubelet 更新 allocatable（约 6 秒），节点暂停约 53 秒后才变为 NotReady，写证据脚本的等待条件时要考虑这两个时长。

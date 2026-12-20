@@ -28,3 +28,4 @@
 ## Comments
 
 - 来自 01：`k8s.CreateOrClaim` 接收调用方构造的 Job，门禁只在 AlreadyExists 后读取，同名对象正在删除时优先报告 Terminating。平台用 `jobmanifest.NewJob` 的 Managed 形态，还须处理创建超时后的直接读取和缓存命中认领，核对名称、三个归属标签及删除时间戳。保留门禁超时返回 Unknown 的行为。
+- 来自 02：`internal/k8s` 的工作项已经能表示任务 ID（`workItem`），但 Job、Pod informer 还没有事件处理函数，`processNext` 会直接 `Forget` 非容量项。须补上：Job 和 Pod 事件入队任务 ID、`TaskSync` 的按任务同步入口、首次同步后把 RUNNING 和 CANCELING 任务入队一次、每 60 秒扫描。`config` 已经按 K 模式校验 `Namespace` 和 `RunSeconds`，派发时作为映射参数传入。集群请求用 `internal/k8s/client.go` 的 10 秒 `requestTimeout`，按请求设置 context，不要设置 `rest.Config.Timeout`，否则会中断 watch。
