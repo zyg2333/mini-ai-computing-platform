@@ -5,7 +5,7 @@ const (
 	managedByLabel = "mini-ai-platform.io/managed-by"
 	taskIDLabel    = "mini-ai-platform.io/task-id"
 	roundLabel     = "mini-ai-platform.io/round"
-	gpuNodeLabel   = "mini-ai-platform.io/gpu-node"
+	GPUNodeLabel   = "mini-ai-platform.io/gpu-node"
 )
 
 func managedSelector(managedBy string) string {

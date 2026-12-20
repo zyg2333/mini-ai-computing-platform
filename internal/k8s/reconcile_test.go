@@ -34,6 +34,8 @@ func testIdentity(t *testing.T, round int64) jobmanifest.Identity {
 	return id
 }
 
+const expectedRunningJob = `[{"taskID":"6681de48-9bf7-4fb4-a16c-6be2c2ed9eab","round":1,"name":"mini-ai-t6681de48-9bf7-4fb4-a16c-6be2c2ed9eab-r1","state":"Running"}]`
+
 const expectedJobs = `[
 	{"taskID":"6681de48-9bf7-4fb4-a16c-6be2c2ed9eab","round":1,"name":"mini-ai-t6681de48-9bf7-4fb4-a16c-6be2c2ed9eab-r1","state":"Running"},
 	{"taskID":"6681de48-9bf7-4fb4-a16c-6be2c2ed9eab","round":2,"name":"mini-ai-t6681de48-9bf7-4fb4-a16c-6be2c2ed9eab-r2","state":"Failed"},
@@ -134,7 +136,6 @@ func TestReconcile(t *testing.T) {
 }
 
 func TestReconcileEmptyManagedList(t *testing.T) {
-	const input = `[{"taskID":"6681de48-9bf7-4fb4-a16c-6be2c2ed9eab","round":1,"name":"mini-ai-t6681de48-9bf7-4fb4-a16c-6be2c2ed9eab-r1","state":"Running"}]`
 	for _, tc := range []struct {
 		manager string
 		want    []ReconcileResult
@@ -152,7 +153,7 @@ func TestReconcileEmptyManagedList(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "manual", Namespace: namespace, Labels: map[string]string{managedByLabel: tc.manager}},
 				Status:     batchv1.JobStatus{Active: 1},
 			}
-			report := reconcileReport(t, fake.NewSimpleClientset(manual), input, false)
+			report := reconcileReport(t, fake.NewSimpleClientset(manual), expectedRunningJob, false)
 			if !slices.Equal(report.Results, tc.want) {
 				t.Fatalf("got %+v, want %+v", report.Results, tc.want)
 			}
@@ -228,8 +229,7 @@ func TestReconcileJobState(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			labels := testIdentity(t, 1).Labels
 			job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: testPrefix + "1", Namespace: namespace, Labels: labels}, Status: tc.status}
-			const input = `[{"taskID":"6681de48-9bf7-4fb4-a16c-6be2c2ed9eab","round":1,"name":"mini-ai-t6681de48-9bf7-4fb4-a16c-6be2c2ed9eab-r1","state":"Running"}]`
-			report := reconcileReport(t, fake.NewSimpleClientset(job), input, false)
+			report := reconcileReport(t, fake.NewSimpleClientset(job), expectedRunningJob, false)
 			if len(report.Results) != 1 || report.Results[0].Outcome != tc.outcome || report.Results[0].Actual != tc.actual {
 				t.Fatalf("got %+v, want %s %s", report.Results, tc.actual, tc.outcome)
 			}
@@ -245,8 +245,7 @@ func TestReconcileDifferentOwner(t *testing.T) {
 		},
 		Status: batchv1.JobStatus{Active: 1},
 	}
-	const input = `[{"taskID":"6681de48-9bf7-4fb4-a16c-6be2c2ed9eab","round":1,"name":"mini-ai-t6681de48-9bf7-4fb4-a16c-6be2c2ed9eab-r1","state":"Running"}]`
-	report := reconcileReport(t, fake.NewSimpleClientset(job), input, false)
+	report := reconcileReport(t, fake.NewSimpleClientset(job), expectedRunningJob, false)
 	want := []ReconcileResult{
 		{Name: job.Name, Expected: "Running", Outcome: "Missing", OwnershipMismatch: true},
 		{Name: job.Name, Actual: "Running", Outcome: "Extra", OwnershipMismatch: true, UID: "other"},
@@ -265,8 +264,7 @@ func TestReconcileDeletingJob(t *testing.T) {
 		},
 		Status: batchv1.JobStatus{Active: 1},
 	}
-	const input = `[{"taskID":"6681de48-9bf7-4fb4-a16c-6be2c2ed9eab","round":1,"name":"mini-ai-t6681de48-9bf7-4fb4-a16c-6be2c2ed9eab-r1","state":"Running"}]`
-	report := reconcileReport(t, fake.NewSimpleClientset(job), input, false)
+	report := reconcileReport(t, fake.NewSimpleClientset(job), expectedRunningJob, false)
 	want := ReconcileResult{Name: job.Name, Expected: "Running", Actual: "Terminating", Outcome: "Mismatch", UID: "deleting"}
 	if len(report.Results) != 1 || report.Results[0] != want {
 		t.Fatalf("got %+v, want %+v", report.Results, want)

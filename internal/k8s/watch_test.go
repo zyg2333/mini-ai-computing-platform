@@ -28,14 +28,23 @@ func watchClient(t *testing.T, podEvents string) kubernetes.Interface {
 		if kind == "Job" {
 			version = "batch/v1"
 		}
+		// A Pod already present at startup must not appear in the watch log.
+		// client-go can use either a normal or a streaming initial list.
+		initial := ""
+		if kind == "Pod" {
+			initial = `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"preexisting","namespace":"mini-ai-gate","resourceVersion":"9","labels":{"mini-ai-platform.io/managed-by":"mini-ai-gate"}}}`
+		}
 		reader, writer := io.Pipe()
 		go func() {
 			defer writer.Close()
 			if r.URL.Query().Get("watch") != "true" {
-				fmt.Fprintf(writer, `{"kind":"%sList","apiVersion":"%s","metadata":{"resourceVersion":"10"},"items":[]}`, kind, version)
+				fmt.Fprintf(writer, `{"kind":"%sList","apiVersion":"%s","metadata":{"resourceVersion":"10"},"items":[%s]}`, kind, version, initial)
 				return
 			}
 			if r.URL.Query().Get("sendInitialEvents") == "true" {
+				if initial != "" {
+					fmt.Fprintf(writer, `{"type":"ADDED","object":%s}`, initial)
+				}
 				fmt.Fprintf(writer, `{"type":"BOOKMARK","object":{"kind":"%s","apiVersion":"%s","metadata":{"resourceVersion":"10","annotations":{"k8s.io/initial-events-end":"true"}}}}`, kind, version)
 			}
 			if kind == "Pod" {

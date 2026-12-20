@@ -63,7 +63,7 @@ func WatchResources(parent context.Context, client kubernetes.Interface, namespa
 		resource, namespace, selector string
 		object                        runtime.Object
 	}{
-		{core, "nodes", "", gpuNodeLabel + "=true", &corev1.Node{}},
+		{core, "nodes", "", GPUNodeLabel + "=true", &corev1.Node{}},
 		{client.BatchV1().RESTClient(), "jobs", namespace, managedSelector(managedBy), &batchv1.Job{}},
 		{core, "pods", namespace, managedSelector(managedBy), &corev1.Pod{}},
 	} {

@@ -34,12 +34,15 @@ record_gate_sources() {
 
 # A stale -run pattern can exit successfully without exercising a single test.
 run_gate_tests() {
-    local package=$1 test_name
+    local package=$1 test_name output status=0
     shift
     local IFS='|'
-    KUBECONFIG=/dev/null go test -count=1 -v -run "^($*)$" "$package" | tee -a "$run/fake.log"
+    # Both packages append to fake.log. Only this invocation can prove a pass.
+    output=$(KUBECONFIG=/dev/null go test -count=1 -v -run "^($*)$" "$package") || status=$?
+    printf '%s\n' "$output" | tee -a "$run/fake.log"
+    (( status == 0 )) || return "$status"
     for test_name in "$@"; do
-        if ! grep -q "^--- PASS: $test_name " "$run/fake.log"; then
+        if ! grep -q "^--- PASS: $test_name " <<< "$output"; then
             echo "Expected $test_name to pass in $package" >&2
             return 1
         fi

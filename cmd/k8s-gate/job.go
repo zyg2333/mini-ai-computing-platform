@@ -4,6 +4,7 @@ import (
 	"maps"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/jobmanifest"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/k8s"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -19,7 +20,7 @@ func shortJob(id jobmanifest.Identity) *batchv1.Job {
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: maps.Clone(id.Labels)},
 				Spec: corev1.PodSpec{
-					NodeSelector:  map[string]string{"mini-ai-platform.io/gpu-node": "true"},
+					NodeSelector:  map[string]string{k8s.GPUNodeLabel: "true"},
 					RestartPolicy: corev1.RestartPolicyNever,
 					Containers: []corev1.Container{{
 						Name:            "short",
