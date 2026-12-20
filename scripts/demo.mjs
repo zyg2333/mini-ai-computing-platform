@@ -6,9 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
-// 即使 Node 启用了 --use-env-proxy，演示请求也直连平台。
-process.env.no_proxy = "*";
-
 const binary = ".local/bin/platform";
 const webDir = "web/dist";
 const interrupted = new AbortController();
@@ -18,6 +15,12 @@ for (const [signal, code] of Object.entries({ SIGHUP: 129, SIGINT: 130, SIGTERM:
     interrupted.abort(new Error(signal));
   });
 }
+
+// 输出被提前关闭（如管道下游退出）时，也要走正常清理流程。
+process.stdout.on("error", (error) => {
+  process.exitCode ||= 1;
+  interrupted.abort(error);
+});
 
 function ensureBuild() {
   try {
@@ -78,7 +81,10 @@ async function request(url, path, method = "GET", body) {
     headers: body && { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  const data = await response.json();
+  const data = await response.json().catch(() => null);
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error(`${method} ${path} HTTP ${response.status} 未返回有效的 JSON 对象`);
+  }
   if (method === "GET" && !response.ok) {
     throw new Error(`GET ${path} HTTP ${response.status} ${data.code}`);
   }
@@ -113,9 +119,9 @@ function queued(kind, totalFree, maxNodeFree) {
 const completed = { status: "COMPLETED", placement: null, queueReason: null };
 const canceled = { status: "CANCELED", placement: null, queueReason: null };
 
-function state(totalFree, a, b, tasks) {
+function state({ a, b }, tasks) {
   return {
-    totalFree,
+    totalFree: a + b,
     maxNodeFree: Math.max(a, b),
     free: { "node-a": a, "node-b": b },
     tasks,
@@ -152,30 +158,47 @@ function checkSlots(nodes, tasks, ids) {
   }
 }
 
+async function observe(url) {
+  const { data: list } = await request(url, "tasks?order=asc");
+  const { data: cluster } = await request(url, "cluster");
+  const actual = {
+    totalFree: cluster.totalFree,
+    maxNodeFree: cluster.maxNodeFree,
+    free: Object.fromEntries(cluster.nodes.map((node) => [node.name, node.free])),
+    tasks: Object.fromEntries(list.items.map((task) => [task.name, taskState(task)])),
+    total: list.total,
+  };
+  return { list, cluster, actual };
+}
+
 async function run(url, scenario) {
+  // 构建保留原代理环境。即使 Node 启用了 --use-env-proxy，演示请求也直连平台。
+  process.env.no_proxy = "*";
   await checkEmptyPlatform(url);
   const ids = new Map();
 
   async function step(label, path, body, expected, expectedState) {
-    const { status, data } = await request(url, path, "POST", body);
-    if (status === 201) ids.set(data.name, data.id);
+    const prefix = `${label} | 预期 ${display(expected, expectedState)} | 实际`;
+    let response, snapshot;
+    try {
+      response = await request(url, path, "POST", body);
+      snapshot = await observe(url);
+    } catch (cause) {
+      const status = response ? `status=${response.status} 查询失败` : "请求失败";
+      throw new Error(`${prefix} ${status}`, { cause });
+    }
+    const { status, data } = response;
+    const { list, cluster, actual } = snapshot;
     const result = { status };
-    if (status === 200) result.changed = data.changed;
+    if (status === 201) ids.set(data.name, data.id);
+    if (status === 200) {
+      result.changed = data.changed;
+      result.name = data.task?.name;
+    }
     if (status >= 400) result.code = data.code;
     if (status === 400) result.field = data.details?.field;
 
-    const { data: list } = await request(url, "tasks?order=asc");
-    const { data: cluster } = await request(url, "cluster");
-    const tasks = Object.fromEntries(list.items.map((task) => [task.name, taskState(task)]));
-    const free = Object.fromEntries(cluster.nodes.map((node) => [node.name, node.free]));
-    const actual = {
-      totalFree: cluster.totalFree,
-      maxNodeFree: cluster.maxNodeFree,
-      free,
-      tasks,
-      total: list.total,
-    };
-    console.log(`${label} | 预期 ${display(expected, expectedState)} | 实际 ${display(result, actual)}`);
+    console.log(prefix, display(result, actual));
     assert.deepEqual(result, expected);
     assert.deepEqual(actual, expectedState);
     assert.deepEqual(
@@ -185,7 +208,6 @@ async function run(url, scenario) {
     if (status === 200 || status === 201) {
       const task = status === 201 ? data : data.task;
       if (status === 201) assert.equal(task.name, body.name);
-      else assert.equal(task.id, path.split("/")[1]);
       assert.equal(task.id, ids.get(task.name));
       assert.deepEqual(taskState(task), expectedState.tasks[task.name]);
     }
@@ -203,31 +225,31 @@ async function run(url, scenario) {
   }
 
   function change(label, name, operation, changed, after) {
-    return step(label, `tasks/${ids.get(name)}/${operation}`, undefined, { status: 200, changed }, after);
+    return step(label, `tasks/${ids.get(name)}/${operation}`, undefined, { status: 200, changed, name }, after);
   }
 
   if (scenario === "fragmented") {
     const T1 = running("node-b", 0, 1);
     const T2 = running("node-a", 0, 1);
     const T3 = running("node-a", 2, 3);
-    await submit("碎片-01", "T1", 2, state(4, 4, 0, { T1 }));
-    await submit("碎片-02", "T2", 2, state(2, 2, 0, { T1, T2 }));
-    await submit("碎片-03", "T3", 2, state(0, 0, 0, { T1, T2, T3 }));
-    await change("碎片-04 完成 T1", "T1", "complete", true, state(2, 0, 2, { T1: completed, T2, T3 }));
+    await submit("碎片-01", "T1", 2, state({ a: 4, b: 0 }, { T1 }));
+    await submit("碎片-02", "T2", 2, state({ a: 2, b: 0 }, { T1, T2 }));
+    await submit("碎片-03", "T3", 2, state({ a: 0, b: 0 }, { T1, T2, T3 }));
+    await change("碎片-04 完成 T1", "T1", "complete", true, state({ a: 0, b: 2 }, { T1: completed, T2, T3 }));
     const remaining = { T1: completed, T2: completed, T3 };
-    await change("碎片-05 完成 T2", "T2", "complete", true, state(4, 2, 2, remaining));
-    await submit("碎片-06", "X", 4, state(4, 2, 2, { ...remaining, X: queued("FRAGMENTED", 4, 2) }));
+    await change("碎片-05 完成 T2", "T2", "complete", true, state({ a: 2, b: 2 }, remaining));
+    await submit("碎片-06", "X", 4, state({ a: 2, b: 2 }, { ...remaining, X: queued("FRAGMENTED", 4, 2) }));
     return;
   }
 
   const A = running("node-a", 0, 1, 2, 3);
   const B = running("node-b", 0, 1);
-  await submit("AC-01", "A", 4, state(2, 0, 2, { A }));
-  await submit("AC-02", "B", 2, state(0, 0, 0, { A, B }));
-  await submit("AC-03", "C", 1, state(0, 0, 0, { A, B, C: queued("INSUFFICIENT_TOTAL", 0, null) }));
+  await submit("AC-01", "A", 4, state({ a: 0, b: 2 }, { A }));
+  await submit("AC-02", "B", 2, state({ a: 0, b: 0 }, { A, B }));
+  await submit("AC-03", "C", 1, state({ a: 0, b: 0 }, { A, B, C: queued("INSUFFICIENT_TOTAL", 0, null) }));
 
-  const admitted = state(3, 3, 0, { A: completed, B, C: running("node-a", 0) });
-  const final = state(4, 4, 0, { A: completed, B, C: canceled });
+  const admitted = state({ a: 3, b: 0 }, { A: completed, B, C: running("node-a", 0) });
+  const final = state({ a: 4, b: 0 }, { A: completed, B, C: canceled });
   await change("AC-04 完成 A", "A", "complete", true, admitted);
   await change("AC-05 重复完成 A", "A", "complete", false, admitted);
   await change("AC-05 取消 C", "C", "cancel", true, final);
