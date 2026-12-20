@@ -154,10 +154,76 @@ test("Kubernetes 模式所有状态禁用完成并提示原因，筛选显示取
   expect(filters.getByText("已放行 1")).toBeTruthy();
   fireEvent.click(filters.getByText("取消中 1"));
   await waitFor(() => expect(screen.queryByText("A · a0123456")).toBeNull());
-  expect(taskRow("c · c0123456").getByText("取消中")).toBeTruthy();
+  expect(taskRow("c · c0123456").getAllByText("取消中")).toHaveLength(2);
   fireEvent.click(filters.getByText("失败 1"));
   await screen.findByText("e · e0123456");
   expect(taskRow("e · e0123456").getByText("失败")).toBeTruthy();
+});
+
+test.each([true, false])(
+  "取消已放行任务后提示清理中并禁用按钮，changed=%s",
+  async (changed) => {
+    const canceling: Task = { ...admitted, status: "CANCELING" };
+    let posted = false;
+    renderApp({
+      system,
+      cluster,
+      tasks: async (req) => {
+        if (req.method === "POST") {
+          posted = true;
+          return Response.json({ changed, task: canceling }, { status: 202 });
+        }
+        if (req.url.endsWith(admitted.id))
+          return Response.json({
+            ...canceling,
+            events: [
+              {
+                kind: "CANCEL_REQUESTED",
+                occurredAt: admitted.admittedAt,
+                details: {},
+              },
+            ],
+          });
+        return Response.json(taskPage(posted ? canceling : admitted));
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "取消" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认取消" }));
+    await screen.findByText("已接受取消，正在清理集群对象");
+    const button = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "取消中",
+    });
+    expect(button.disabled).toBe(true);
+    expect(overviewValue("已放行额度").textContent).toBe("4");
+    fireEvent.click(screen.getByRole("button", { name: "A · a0123456" }));
+    const detail = within(await screen.findByRole("dialog"));
+    expect(await detail.findByText("取消请求")).toBeTruthy();
+    expect(detail.getByText("取消中")).toBeTruthy();
+  },
+);
+
+test("排队任务同步取消后提示已取消", async () => {
+  let task = queued;
+  renderApp({
+    system,
+    cluster,
+    tasks: async (req) => {
+      if (req.method === "POST") {
+        task = {
+          ...queued,
+          status: "CANCELED",
+          endedAt: queued.submittedAt,
+          queueReason: null,
+        };
+        return Response.json({ changed: true, task });
+      }
+      return Response.json(taskPage(task));
+    },
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "取消" }));
+  fireEvent.click(await screen.findByRole("button", { name: "确认取消" }));
+  await screen.findByText("已取消 B");
+  await screen.findByText("已取消");
 });
 
 test("提交结果说明额度已放行和 Job 尚未确认", async () => {

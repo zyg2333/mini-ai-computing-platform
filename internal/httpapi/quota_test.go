@@ -8,7 +8,6 @@ import (
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service/servicetest"
-	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
 func TestQuotaAdmissionContract(t *testing.T) {
@@ -122,6 +121,39 @@ func TestQuotaQueueReasonContract(t *testing.T) {
 	}
 }
 
+func TestQuotaCancellationContract(t *testing.T) {
+	p := newTestPlatform(t, "--mode=k8s", "--kube-context=test")
+	h := p.handler(httpapi.Options{})
+	a, _, queued := submitABC(t, h)
+	changeTask(t, h, queued.ID, "cancel", true)
+	events := compactEvents(t, getTaskDetail(t, h, queued.ID).Events)
+	if len(events) != 2 || events[1].Kind != "CANCELED" || string(events[1].Details) != `{"released":null}` {
+		t.Fatalf("queued cancellation: %s", events)
+	}
+	// No cluster cleanup between requests.
+	for _, changed := range []bool{true, false} {
+		task := expectChange(t, h, a.ID, "cancel", 202, changed)
+		if task.Status != "CANCELING" || task.EndedAt != nil || task.AdmittedAt == nil {
+			t.Fatalf("canceling: %+v", task)
+		}
+		servicetest.CheckQuotaInvariants(t, p.tasks)
+	}
+	events = compactEvents(t, getTaskDetail(t, h, a.ID).Events)
+	if len(events) != 3 || events[2].Kind != "CANCEL_REQUESTED" || string(events[2].Details) != "{}" {
+		t.Fatalf("cancel request: %s", events)
+	}
+	if _, err := p.tasks.SyncTask(t.Context(), a.ID, domain.TaskObservation{FromDirectList: true}); err != nil {
+		t.Fatal(err)
+	}
+	task := changeTask(t, h, a.ID, "cancel", false)
+	events = compactEvents(t, getTaskDetail(t, h, a.ID).Events)
+	if task.Status != "CANCELED" || task.EndedAt == nil || len(events) != 4 || events[3].Kind != "CANCELED" ||
+		string(events[3].Details) != `{"released":{"gpus":4,"round":1}}` {
+		t.Fatalf("finished cancellation: %+v, %s", task, events)
+	}
+	servicetest.CheckQuotaInvariants(t, p.tasks)
+}
+
 func TestKubernetesCompleteRejectsEveryExistingStatusBeforeConflicts(t *testing.T) {
 	p := newTestPlatform(t, "--mode=k8s", "--kube-context=test")
 	h := p.handler(httpapi.Options{})
@@ -132,17 +164,14 @@ func TestKubernetesCompleteRejectsEveryExistingStatusBeforeConflicts(t *testing.
 		if _, err := p.tasks.SyncTask(ctx, task.ID, domain.TaskObservation{Job: job}); err != nil {
 			t.Fatal(err)
 		}
+		var conflict struct{ Code string }
+		req := httptest.NewRequest("POST", "/api/tasks/"+task.ID+"/cancel", nil)
+		if code := serveContractJSON(t, h, req, &conflict); code != 409 || conflict.Code != "STATE_CONFLICT" {
+			t.Errorf("cancel %s: %d %+v", status, code, conflict)
+		}
 		servicetest.CheckQuotaInvariants(t, p.tasks)
 	}
-	// Seed only CANCELING until the API accepts asynchronous cancellation.
-	if err := p.db.Write(ctx, func(tx *store.Tx) error {
-		return tx.InsertTask(ctx, domain.Task{
-			ID: "00000000-0000-4000-8000-000000000101", Name: "canceling",
-			Status: domain.Canceling, RequestedGPUs: 2, SubmittedAt: testCapacity.ObservedAt,
-		})
-	}); err != nil {
-		t.Fatal(err)
-	}
+	expectChange(t, h, submitTask(t, h, "canceling", 2).ID, "cancel", 202, true)
 	submitTask(t, h, "A", 4)
 	submitTask(t, h, "B", 1)
 	c := submitTask(t, h, "C", 1)

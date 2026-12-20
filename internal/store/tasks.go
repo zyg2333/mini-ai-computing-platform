@@ -236,6 +236,8 @@ func (t *Tx) EndTask(ctx context.Context, current domain.Task, target domain.Tas
 			return fmt.Errorf("release slots for task %s: %w", current.ID, err)
 		}
 		details = placementDetails(released)
+	} else if current.Status == domain.Canceling {
+		details = domain.EventDetails{Round: current.Round, GPUs: int(current.RequestedGPUs)}
 	}
 	return t.appendEvent(ctx, current.ID, kind, at, details)
 }

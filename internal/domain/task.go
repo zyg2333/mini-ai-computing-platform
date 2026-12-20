@@ -128,13 +128,14 @@ type QueueReason struct {
 type EventKind string
 
 const (
-	Submitted     EventKind = "SUBMITTED"
-	Admitted      EventKind = "ADMITTED"
-	JobCreated    EventKind = "JOB_CREATED"
-	PodStarted    EventKind = "POD_STARTED"
-	TaskCompleted EventKind = "COMPLETED"
-	TaskFailed    EventKind = "FAILED"
-	TaskCanceled  EventKind = "CANCELED"
+	Submitted       EventKind = "SUBMITTED"
+	Admitted        EventKind = "ADMITTED"
+	JobCreated      EventKind = "JOB_CREATED"
+	PodStarted      EventKind = "POD_STARTED"
+	CancelRequested EventKind = "CANCEL_REQUESTED"
+	TaskCompleted   EventKind = "COMPLETED"
+	TaskFailed      EventKind = "FAILED"
+	TaskCanceled    EventKind = "CANCELED"
 )
 
 type TaskEvent struct {

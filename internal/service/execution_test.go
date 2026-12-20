@@ -145,13 +145,20 @@ func TestActiveTaskScanAndDispatchDuringCancellation(t *testing.T) {
 	if _, err := svc.Cancel(ctx, d.ID); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
+	var queued []string
+	svc.SetTaskEnqueuer(func(id string) { queued = append(queued, id) })
+	servicetest.InjectWriteFailure(t, path, eventFault("B", domain.CancelRequested).trigger, func() error {
+		_, err := svc.Cancel(ctx, b.ID)
+		return err
+	})
+	if len(queued) != 0 || getTask(t, svc, b.ID).Status != domain.Running {
+		t.Fatal("uncommitted cancellation visible")
+	}
+	if _, err := svc.Cancel(ctx, b.ID); err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-	if _, err := db.ExecContext(ctx, "UPDATE tasks SET status='CANCELING' WHERE id=?", b.ID); err != nil {
-		t.Fatal(err)
+	if _, err := svc.Cancel(ctx, b.ID); err != nil || !reflect.DeepEqual(queued, []string{b.ID}) {
+		t.Fatalf("repeat cancellation: queue %v, %v", queued, err)
 	}
 	ids, err := svc.ActiveTaskIDs(ctx)
 	if err != nil || !reflect.DeepEqual(ids, []string{a.ID, b.ID}) {
@@ -159,16 +166,21 @@ func TestActiveTaskScanAndDispatchDuringCancellation(t *testing.T) {
 	}
 	for _, task := range []domain.Task{b, c, d} {
 		action, err := svc.SyncTask(ctx, task.ID, domain.TaskObservation{})
-		if err != nil || action.CreateJob != nil {
+		if err != nil || action.CreateJob != nil || action.DirectList != (task.ID == b.ID) {
 			t.Fatalf("dispatched %s: %+v, %v", task.Name, action, err)
 		}
 	}
-	if _, err := svc.SyncTask(ctx, b.ID, domain.TaskObservation{Job: &domain.ObservedJob{UID: "late", Round: 1}}); err != nil {
-		t.Fatal(err)
+	job := &domain.ObservedJob{UID: "late", Round: 1, Result: domain.Completed, Protected: true}
+	if action, err := svc.SyncTask(ctx, b.ID, domain.TaskObservation{Job: job}); err != nil || action != (domain.TaskAction{DeleteJob: true}) {
+		t.Fatalf("late Complete: %+v, %v", action, err)
 	}
 	if got := getTask(t, svc, b.ID); got.Status != domain.Canceling || got.JobUID != "late" {
 		t.Fatalf("late result: %+v", got)
 	}
+	if getTask(t, svc, c.ID).Status != domain.Queued {
+		t.Fatal("quota released before cleanup")
+	}
+	servicetest.CheckQuotaInvariants(t, svc)
 }
 
 func TestExecutionWarningsUseTheServiceLogger(t *testing.T) {

@@ -168,12 +168,17 @@ paths:
   /api/tasks/{id}/cancel:
     post:
       operationId: cancelTask
-      summary: 取消排队中或运行中的任务
-      description: 无需请求体，提供时忽略。
+      summary: 取消任务
+      description: |
+        无需请求体，提供时忽略。模拟模式和排队任务同步取消，返回 200。
+        Kubernetes 模式已放行任务返回 202，状态为 CANCELING，endedAt 为 null，清理完成前仍占用额度。
+        重复取消时 changed 为 false，取消中返回 202，已取消返回 200。已完成或失败返回 409。
       parameters:
         - $ref: "#/components/parameters/TaskId"
       responses:
         "200":
+          $ref: "#/components/responses/TaskChange"
+        "202":
           $ref: "#/components/responses/TaskChange"
         "404":
           $ref: "#/components/responses/TaskNotFound"
@@ -215,7 +220,7 @@ components:
       properties:
         changed:
           type: boolean
-          description: 本次操作是否改变了任务状态。已处于目标终态时为 false
+          description: 本次操作是否改变了任务状态。已处于目标终态或取消中时重复操作为 false
         task:
           $ref: "#/components/schemas/Task"
     Cluster:
@@ -554,6 +559,7 @@ components:
         - $ref: "#/components/schemas/AdmittedEvent"
         - $ref: "#/components/schemas/JobCreatedEvent"
         - $ref: "#/components/schemas/PodStartedEvent"
+        - $ref: "#/components/schemas/CancelRequestedEvent"
         - $ref: "#/components/schemas/EndedEvent"
         - $ref: "#/components/schemas/FailedEvent"
     SubmittedEvent:
@@ -646,6 +652,20 @@ components:
           properties:
             nodeName:
               type: string
+    CancelRequestedEvent:
+      type: object
+      required: [kind, occurredAt, details]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [CANCEL_REQUESTED]
+        occurredAt:
+          type: string
+          format: date-time
+        details:
+          type: object
+          additionalProperties: false
     EndedEvent:
       type: object
       required: [kind, occurredAt, details]

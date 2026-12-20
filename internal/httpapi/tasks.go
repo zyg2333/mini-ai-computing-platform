@@ -188,10 +188,14 @@ func (h *handler) changeTask(change func(context.Context, string) (service.TaskC
 			writeServiceError(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, struct {
+		status := http.StatusOK
+		if result.Task.Status == domain.Canceling {
+			status = http.StatusAccepted
+		}
+		writeJSON(w, status, struct {
 			Changed bool     `json:"changed"`
 			Task    taskView `json:"task"`
-		}{result.Changed, h.viewTask(result.Task, *result.Task.EndedAt)})
+		}{result.Changed, h.viewTask(result.Task, time.Now())})
 	}
 }
 
@@ -233,6 +237,8 @@ func viewEvent(e domain.TaskEvent) (eventView, error) {
 		view.Details = struct {
 			NodeName string `json:"nodeName"`
 		}{d.NodeName}
+	case domain.CancelRequested:
+		view.Details = struct{}{}
 	case domain.TaskCompleted, domain.TaskCanceled, domain.TaskFailed:
 		var reason *string
 		if e.Kind == domain.TaskFailed {

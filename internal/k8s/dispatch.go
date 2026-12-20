@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -36,16 +37,59 @@ func (o *Observer) syncTask(id string) error {
 		o.cfg.Logger.WarnContext(o.ctx, "ignoring invalid task label", "task", id, "error", err)
 		return nil
 	}
-	var observation domain.TaskObservation
 	job, err := o.jobCache.Get(identity.Name)
-	if err == nil {
-		observation.Job, observation.JobConflict = observeJob(identity, job)
-	} else if !apierrors.IsNotFound(err) {
+	if err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	pods, err := o.podCache.List(labels.SelectorFromSet(labels.Set{managedByLabel: params.ManagedBy, taskIDLabel: id}))
+	selector := labels.SelectorFromSet(labels.Set{managedByLabel: params.ManagedBy, taskIDLabel: id})
+	pods, err := o.podCache.List(selector)
 	if err != nil {
 		return err
+	}
+	observation := observeExecution(identity, job, pods)
+	action, err := o.sync.SyncTask(o.ctx, id, observation)
+	if err != nil {
+		return err
+	}
+	switch {
+	case action.CreateJob != nil:
+		job, err = o.createOrRead(action.CreateJob, params)
+		if err != nil {
+			return err
+		}
+		observation.Job, observation.JobConflict = observeJob(identity, job)
+		action, err = o.sync.SyncTask(o.ctx, id, observation)
+	case action.DirectList:
+		// This is the only worker and createOrRead is synchronous. No create
+		// can be outstanding when we check for remaining objects.
+		job, pods, err = o.directList(identity.Name, selector)
+		if err != nil {
+			return err
+		}
+		observation = observeExecution(identity, job, pods)
+		observation.FromDirectList = true
+		action, err = o.sync.SyncTask(o.ctx, id, observation)
+		if job != nil || len(pods) != 0 {
+			// The cache may never see an object created and removed between watches.
+			o.queue.AddAfter(workItem{taskID: id}, time.Second)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if action.DeleteJob {
+		return o.deleteJob(identity, job)
+	}
+	if action.RemoveProtection {
+		return o.removeProtection(identity, job)
+	}
+	return nil
+}
+
+func observeExecution(identity jobmanifest.Identity, job *batchv1.Job, pods []*corev1.Pod) domain.TaskObservation {
+	var observation domain.TaskObservation
+	if job != nil {
+		observation.Job, observation.JobConflict = observeJob(identity, job)
 	}
 	// A replacement can share its predecessor's creation time. Prefer the
 	// active Pod in that case, but keep both for the first start event.
@@ -59,25 +103,7 @@ func (o *Observer) syncTask(id string) error {
 	for _, pod := range pods {
 		observation.Pods = append(observation.Pods, observePod(pod))
 	}
-	action, err := o.sync.SyncTask(o.ctx, id, observation)
-	if err != nil {
-		return err
-	}
-	if action.CreateJob != nil {
-		job, err = o.createOrRead(action.CreateJob, params)
-		if err != nil {
-			return err
-		}
-		observation.Job, observation.JobConflict = observeJob(identity, job)
-		action, err = o.sync.SyncTask(o.ctx, id, observation)
-		if err != nil {
-			return err
-		}
-	}
-	if action.RemoveProtection {
-		return o.removeProtection(identity, job)
-	}
-	return nil
+	return observation
 }
 
 func (o *Observer) createOrRead(task *domain.Task, params jobmanifest.Parameters) (*batchv1.Job, error) {

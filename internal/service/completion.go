@@ -42,12 +42,22 @@ func (s *Service) endTask(ctx context.Context, id string, target domain.TaskStat
 			return rejection
 		}
 		current := tasks[0]
-		// Only queued tasks can be canceled synchronously in Kubernetes mode.
-		if s.mode == domain.ModeK8s && current.Status == domain.Canceling {
-			rejection = &StateConflictError{ID: id, Status: current.Status, Operation: operation}
-			return rejection
-		}
 		result.Task = current
+		if s.mode == domain.ModeK8s && operation == OperationCancel {
+			switch current.Status {
+			case domain.Canceling:
+				return nil
+			case domain.Running:
+				if err := result.Task.TransitionTo(s.mode, domain.Canceling); err != nil {
+					return err
+				}
+				result.Changed = true
+				if s.enqueue != nil {
+					tx.AfterCommit(func() { s.enqueue(id) })
+				}
+				return tx.RequestCancellation(ctx, id, s.now().UTC())
+			}
+		}
 		result.Changed, err = result.Task.EndAs(s.mode, target)
 		if err != nil {
 			rejection = &StateConflictError{ID: id, Status: current.Status, Operation: operation}
@@ -66,7 +76,7 @@ func (s *Service) endTask(ctx context.Context, id string, target domain.TaskStat
 	if err != nil {
 		return TaskChange{}, taskWriteError(err, rejection)
 	}
-	if result.Changed {
+	if result.Changed && result.Task.Status.IsTerminal() {
 		s.scheduled = s.observed
 	}
 	return result, nil

@@ -24,6 +24,8 @@ type TaskObservation struct {
 	Job  *ObservedJob
 	// JobConflict distinguishes a rejected same-name Job from a cache miss.
 	JobConflict error
+	// FromDirectList means both namespaced lists succeeded after any create returned.
+	FromDirectList bool
 }
 
 // TaskAction is performed after the synchronization transaction commits.
@@ -31,4 +33,6 @@ type TaskObservation struct {
 type TaskAction struct {
 	CreateJob        *Task
 	RemoveProtection bool
+	DeleteJob        bool // Foreground deletion followed by removal of protection.
+	DirectList       bool // Confirm absence of both Job and Pods outside the cache.
 }

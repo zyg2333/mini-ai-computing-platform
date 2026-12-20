@@ -9,8 +9,8 @@ import (
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
-// SyncTask handles both informer snapshots and the result of a create request.
-// Re-read the task even for the latter: cancellation may have committed meanwhile.
+// SyncTask re-reads the task for each snapshot, create result and direct list.
+// A cancellation may have committed while the worker was contacting the cluster.
 func (s *Service) SyncTask(ctx context.Context, id string, observation domain.TaskObservation) (domain.TaskAction, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -43,21 +43,23 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 		}
 		job := observation.Job
 		if job != nil && (job.Round != task.Round || job.UID == "" || task.JobUID != "" && job.UID != task.JobUID) {
+			if task.Status == domain.Canceling {
+				return fmt.Errorf("unexpected Job %s round %d while canceling task %s (expected UID %s)", job.UID, job.Round, id, task.JobUID)
+			}
 			s.logger.WarnContext(ctx, "ignoring unexpected Job", "task", id, "round", job.Round, "uid", job.UID, "expectedUID", task.JobUID)
 			return nil
 		}
 		if task.Status.IsTerminal() {
-			action.RemoveProtection = task.Status.IsJobResult() && task.JobUID != "" && job != nil && job.Protected
+			if job != nil && task.Status == domain.Canceled {
+				s.logger.WarnContext(ctx, "deleting late Job for canceled task", "task", id, "uid", job.UID)
+				action.DeleteJob = true
+			} else {
+				action.RemoveProtection = task.Status.IsJobResult() && task.JobUID != "" && job != nil && job.Protected
+			}
 			return nil
 		}
 		at := s.now().UTC()
-		if task.JobUID == "" {
-			if job == nil {
-				if task.Status == domain.Running {
-					action.CreateJob = &task
-				}
-				return nil
-			}
+		if task.JobUID == "" && job != nil {
 			if job.Deleting {
 				return fmt.Errorf("cannot claim terminating Job %s for task %s", job.UID, id)
 			}
@@ -66,7 +68,15 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 			}
 			task.JobUID = job.UID
 		} else if job == nil && task.Status == domain.Running {
+			if task.JobUID == "" {
+				action.CreateJob = &task
+				return nil
+			}
 			s.logger.WarnContext(ctx, "recorded Job absent from cache", "task", id, "uid", task.JobUID)
+		}
+		if task.Status == domain.Canceling {
+			action, err = s.syncCancellation(ctx, tx, task, observation, at)
+			return err
 		}
 		finishing := task.Status == domain.Running && job != nil && job.Result.IsJobResult()
 		if finishing {
@@ -93,8 +103,33 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 	return action, nil
 }
 
-// SetTaskEnqueuer connects admissions to the worker. The callback must only
-// enqueue the ID, since the service still owns the write lock at commit.
+func (s *Service) syncCancellation(ctx context.Context, tx *store.Tx, task domain.Task, obs domain.TaskObservation, at time.Time) (domain.TaskAction, error) {
+	if task.JobUID != "" {
+		if err := s.recordPods(ctx, tx, task, obs.Pods, at); err != nil {
+			return domain.TaskAction{}, err
+		}
+	}
+	switch {
+	case obs.Job != nil:
+		return domain.TaskAction{DeleteJob: true}, nil
+	case len(obs.Pods) > 0:
+		return domain.TaskAction{}, nil
+	case !obs.FromDirectList:
+		return domain.TaskAction{DirectList: true}, nil
+	}
+	current := task
+	if err := task.TransitionTo(s.mode, domain.Canceled); err != nil {
+		return domain.TaskAction{}, err
+	}
+	if err := tx.EndTask(ctx, current, task.Status, at); err != nil {
+		return domain.TaskAction{}, err
+	}
+	tx.AfterCommit(func() { s.scheduled = s.observed })
+	return domain.TaskAction{}, s.schedule(ctx, tx, at, nil)
+}
+
+// SetTaskEnqueuer connects admissions and cancellation requests to the worker.
+// Only enqueue the ID, since the service still owns the write lock at commit.
 func (s *Service) SetTaskEnqueuer(enqueue func(string)) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()

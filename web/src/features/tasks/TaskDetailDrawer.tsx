@@ -20,6 +20,7 @@ const eventLabels: Record<TaskEvent["kind"], string> = {
   ADMITTED: "放行",
   JOB_CREATED: "Job 已创建",
   POD_STARTED: "Pod 开始运行",
+  CANCEL_REQUESTED: "取消请求",
   COMPLETED: "完成",
   FAILED: "失败",
   CANCELED: "取消",
@@ -37,6 +38,8 @@ function eventText(event: TaskEvent) {
       return `UID ${event.details.jobUid}`;
     case "POD_STARTED":
       return `节点 ${event.details.nodeName}`;
+    case "CANCEL_REQUESTED":
+      return "清理集群对象后归还额度";
     default: {
       const { released } = event.details;
       if (!released) return "未占用资源";

@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	batchclient "k8s.io/client-go/kubernetes/typed/batch/v1"
+	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
 	batchlisters "k8s.io/client-go/listers/batch/v1"
 	corelisters "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/tools/cache"
@@ -65,6 +66,7 @@ type Observer struct {
 	queue    workqueue.TypedRateLimitingInterface[workItem]
 	nodes    cache.SharedIndexInformer
 	jobs     batchclient.JobInterface
+	pods     coreclient.PodInterface
 	jobCache batchlisters.JobNamespaceLister
 	podCache corelisters.PodNamespaceLister
 	wg       sync.WaitGroup
@@ -96,8 +98,9 @@ func StartObserver(ctx context.Context, client kubernetes.Interface, sync TaskSy
 	jobs := cache.NewSharedIndexInformer(
 		scopedListWatch(client, o.jobs, jobScope.selector), &batchv1.Job{}, 0, cache.Indexers{})
 	o.jobCache = batchlisters.NewJobLister(jobs.GetIndexer()).Jobs(cfg.Namespace)
+	o.pods = client.CoreV1().Pods(podScope.namespace)
 	pods := cache.NewSharedIndexInformer(
-		scopedListWatch(client, client.CoreV1().Pods(podScope.namespace), podScope.selector), &corev1.Pod{}, 0,
+		scopedListWatch(client, o.pods, podScope.selector), &corev1.Pod{}, 0,
 		cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
 	o.podCache = corelisters.NewPodLister(pods.GetIndexer()).Pods(cfg.Namespace)
 	for _, informer := range []cache.SharedIndexInformer{jobs, pods} {

@@ -90,6 +90,13 @@ export function changeFeedback(
   const action = operationLabels[operation];
   if (result) {
     const { name, status } = result.task;
+    if (status === "CANCELING") {
+      return {
+        type: "info",
+        role: "status",
+        title: "已接受取消，正在清理集群对象",
+      };
+    }
     if (!result.changed) {
       return {
         type: "info",

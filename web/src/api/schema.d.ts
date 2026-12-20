@@ -111,8 +111,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * 取消排队中或运行中的任务
-         * @description 无需请求体，提供时忽略。
+         * 取消任务
+         * @description 无需请求体，提供时忽略。模拟模式和排队任务同步取消，返回 200。
+         *     Kubernetes 模式已放行任务返回 202，状态为 CANCELING，endedAt 为 null，清理完成前仍占用额度。
+         *     重复取消时 changed 为 false，取消中返回 202，已取消返回 200。已完成或失败返回 409。
          */
         post: operations["cancelTask"];
         delete?: never;
@@ -148,7 +150,7 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         TaskChange: {
-            /** @description 本次操作是否改变了任务状态。已处于目标终态时为 false */
+            /** @description 本次操作是否改变了任务状态。已处于目标终态或取消中时重复操作为 false */
             changed: boolean;
             task: components["schemas"]["Task"];
         };
@@ -313,7 +315,7 @@ export interface components {
             /** @description 按写入顺序排列，第一条总是 SUBMITTED。容器启动时间可能早于先写入的事件 */
             events: components["schemas"]["TaskEvent"][];
         };
-        TaskEvent: components["schemas"]["SubmittedEvent"] | components["schemas"]["AdmittedEvent"] | components["schemas"]["JobCreatedEvent"] | components["schemas"]["PodStartedEvent"] | components["schemas"]["EndedEvent"] | components["schemas"]["FailedEvent"];
+        TaskEvent: components["schemas"]["SubmittedEvent"] | components["schemas"]["AdmittedEvent"] | components["schemas"]["JobCreatedEvent"] | components["schemas"]["PodStartedEvent"] | components["schemas"]["CancelRequestedEvent"] | components["schemas"]["EndedEvent"] | components["schemas"]["FailedEvent"];
         SubmittedEvent: {
             /** @enum {string} */
             kind: "SUBMITTED";
@@ -362,6 +364,13 @@ export interface components {
             details: {
                 nodeName: string;
             };
+        };
+        CancelRequestedEvent: {
+            /** @enum {string} */
+            kind: "CANCEL_REQUESTED";
+            /** Format: date-time */
+            occurredAt: string;
+            details: Record<string, never>;
         };
         EndedEvent: {
             /** @enum {string} */
@@ -714,6 +723,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             200: components["responses"]["TaskChange"];
+            202: components["responses"]["TaskChange"];
             404: components["responses"]["TaskNotFound"];
             409: components["responses"]["StateConflict"];
             500: components["responses"]["500"];

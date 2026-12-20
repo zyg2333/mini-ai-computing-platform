@@ -22,13 +22,18 @@ func submitABC(t *testing.T, h http.Handler) (a, b, c taskView) {
 
 func changeTask(t *testing.T, h http.Handler, id, operation string, changed bool) taskView {
 	t.Helper()
+	return expectChange(t, h, id, operation, 200, changed)
+}
+
+func expectChange(t *testing.T, h http.Handler, id, operation string, want int, changed bool) taskView {
+	t.Helper()
 	req := httptest.NewRequest("POST", "/api/tasks/"+id+"/"+operation, nil)
 	var result struct {
 		Changed bool
 		Task    taskView
 	}
-	if status := serveContractJSON(t, h, req, &result); status != 200 || result.Changed != changed || result.Task.ID != id {
-		t.Fatalf("%s returned %d %+v, want 200 changed=%v", req.URL.Path, status, result, changed)
+	if status := serveContractJSON(t, h, req, &result); status != want || result.Changed != changed || result.Task.ID != id {
+		t.Fatalf("%s returned %d %+v, want %d changed=%v", req.URL.Path, status, result, want, changed)
 	}
 	return result.Task
 }

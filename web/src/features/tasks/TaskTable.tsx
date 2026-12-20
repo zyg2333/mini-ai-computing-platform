@@ -224,7 +224,8 @@ export function TaskTable({
         : {},
     render: (_, task) => {
       if (!kubernetes && !isActive(task)) return null;
-      const disabled = pending.includes(task.id);
+      const canceling = task.status === "CANCELING";
+      const disabled = canceling || pending.includes(task.id);
       return (
         <>
           {kubernetes ? (
@@ -255,7 +256,7 @@ export function TaskTable({
               </Button>
             )
           )}
-          {isActive(task) && (
+          {(isActive(task) || canceling) && (
             <Popconfirm
               disabled={disabled}
               destroyOnHidden
@@ -273,7 +274,7 @@ export function TaskTable({
                 autoInsertSpace={false}
                 disabled={disabled}
               >
-                取消
+                {canceling ? "取消中" : "取消"}
               </Button>
             </Popconfirm>
           )}
