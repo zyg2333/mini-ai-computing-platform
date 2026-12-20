@@ -36,3 +36,4 @@
 ## Comments
 
 - 来自 01：实验 1、3 直接使用 `internal/jobmanifest/testdata/S1.yaml`，只在提交副本上注入本轮标签。S1 申请 4 个 GPU，无托管者标签和 finalizer，与 S2 同名。清理时核对任务 ID、轮次、本轮标签和 UID。
+- 来自 02：证据行改为“06 kind 实测（运行编号）”的位置：`docs/k8s-design.md` 第 1 问（S1 的执行、截止时间、5 秒宽限）、第 3、4、5 问（截止时间与 `DeadlineExceeded`）、已知限制 3 和 10，第 0 节“06 kind 实测”一行的“目前尚未进行”，README“已知限制与后续工作”中的设计说明一条，以及架构 §6 的“这一点待规格中的实验 1 核实”。实验 1 不成立时改写第 3、5 问、已知限制 2、3 和架构 §6；实验 3 不成立时改写第 1 问的宽限说明和已知限制 10。保留 `<!-- jobmanifest-example: S1 -->` 标记和紧随的代码块，改完运行 `go test ./internal/jobmanifest`。第 3 问的 kubectl 命令只离线核对过模板，实验中顺带执行时可在证据中注明。

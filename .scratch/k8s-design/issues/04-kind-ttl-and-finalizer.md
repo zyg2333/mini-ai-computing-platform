@@ -26,3 +26,4 @@
 ## Comments
 
 - 来自 01：实验 2 直接使用 `internal/jobmanifest/testdata/S2.yaml`，只在提交副本上注入本轮标签。S2 申请 2 个 GPU，与 S1 同名。核对本轮标签、UID、托管者 `mini-ai-platform`、任务 ID 和轮次后，只移除本轮对象的 `mini-ai-platform.io/result-sync`。
+- 来自 02：实验完成后把 `docs/k8s-design.md` 第 1 问、第 4 问证据行中“待 04”的部分和已知限制 10 改为“06 kind 实测（运行编号）”，同步 README“已知限制与后续工作”中的设计说明一条。推迟到 08K 时，在已知限制 10 写明原因和“转交 08K”，并与第 0 节对推迟的说明保持一致。不成立时改写第 1 问“两种形态”表的清理一行和第 4 问的“资源释放与结果回写”。
