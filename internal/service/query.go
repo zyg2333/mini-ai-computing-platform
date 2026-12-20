@@ -200,6 +200,7 @@ func (s *Service) loadPlacementsAndQueueReasons(ctx context.Context, tx *store.T
 	}
 	var nodes []domain.NodeOccupancy
 	var reasons map[string]*domain.QueueReason
+	var running map[string]*domain.Task
 	if s.mode == domain.ModeK8s {
 		capacity, err := requireCapacity(s.scheduled)
 		if err != nil {
@@ -217,10 +218,10 @@ func (s *Service) loadPlacementsAndQueueReasons(ctx context.Context, tx *store.T
 			return err
 		}
 		reasons = scheduler.QueueReasons(nodes, tasks, s.policies.Queue)
+		running = make(map[string]*domain.Task)
 	}
-	running := make(map[string]*domain.Task)
 	for i, task := range tasks {
-		if task.Status == domain.Running {
+		if running != nil && task.Status == domain.Running {
 			running[task.ID] = &tasks[i]
 		}
 		tasks[i].QueueReason = reasons[task.ID]

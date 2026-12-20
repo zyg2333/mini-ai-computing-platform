@@ -82,10 +82,53 @@ func TestKubernetesModeWritesTheModeOnlyAfterCapacityIsObserved(t *testing.T) {
 	if resumed, err := restarted.Resume(t.Context(), domain.ModeK8s, nil); err != nil || !resumed {
 		t.Fatalf("Resume on a Kubernetes database returned %t, %v", resumed, err)
 	}
+	if err := restarted.Start(t.Context(), domain.ModeK8s, nil); err == nil {
+		t.Fatal("Start skipped the required observation on an existing database")
+	}
 	if err := restarted.Start(t.Context(), domain.ModeSim, domain.Topology{"x": 1}); !errors.Is(err, service.ErrModeMismatch) {
 		t.Fatalf("Start in sim mode returned %v, want mode mismatch", err)
 	}
 	servicetest.CheckQuotaInvariants(t, svc)
+}
+
+func TestQuotaStartRechecksQueueAfterAnotherStartup(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "platform.db")
+	svc := service.New(openStore(t, path))
+	if resumed, err := svc.Resume(ctx, domain.ModeK8s, nil); err != nil || resumed {
+		t.Fatalf("Resume = %t, %v, want fresh database", resumed, err)
+	}
+	if err := svc.UpdateCapacity(ctx, observedNodes); err != nil {
+		t.Fatal(err)
+	}
+	// Another startup initializes the database while the first binds its port.
+	other := startQuota(t, path, domain.RunnableFirst, domain.ClusterCapacity{})
+	task := submit(t, other, "waiting", 4)
+	if err := svc.Start(ctx, domain.ModeK8s, nil); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := svc.ListTasks(ctx)
+	if err != nil {
+		t.Fatalf("list after startup: %v (%v)", err, errors.Unwrap(err))
+	}
+	if len(tasks) != 1 || tasks[0].ID != task.ID || tasks[0].Status != domain.Running || tasks[0].Round != 1 {
+		t.Fatalf("tasks after startup = %+v, want waiting admitted once", tasks)
+	}
+}
+
+func TestRejectedCapacityDoesNotInitializeQuotaCluster(t *testing.T) {
+	ctx := t.Context()
+	db := openStore(t, filepath.Join(t.TempDir(), "platform.db"))
+	if err := service.New(db).Start(ctx, domain.ModeSim, domain.Topology{"n": 1}); err != nil {
+		t.Fatal(err)
+	}
+	svc := service.New(db)
+	if err := svc.UpdateCapacity(ctx, observedNodes); !errors.Is(err, service.ErrModeMismatch) {
+		t.Fatalf("UpdateCapacity = %v, want mode mismatch", err)
+	}
+	if cluster, err := svc.QuotaCluster(ctx); err == nil {
+		t.Fatalf("rejected observation became visible: %+v", cluster)
+	}
 }
 
 func TestQuotaClusterFollowsTheLatestNodeObservation(t *testing.T) {
@@ -179,10 +222,13 @@ func TestQuotaCapacityChangesRespectQueueOrder(t *testing.T) {
 			if policy == domain.StrictFIFO {
 				remaining = 6
 				requireQueued(t, getTask(t, svc, y.ID), domain.QueueReason{Kind: domain.BlockedByHead, TotalFree: 6, MaxNodeAllocatable: new(4)})
+			} else if got := getTask(t, svc, y.ID); got.Status != domain.Running || got.Round != 1 {
+				t.Fatalf("Y after capacity change = %+v, want admitted in round 1", got)
 			}
 			requireQueued(t, getTask(t, svc, x.ID), domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: remaining, MaxNodeAllocatable: new(4)})
-			if _, err := svc.Submit(ctx, "oversized", 5); err == nil {
-				t.Fatal("accepted request above current limit")
+			_, err := svc.Submit(ctx, "oversized", 5)
+			if limit, ok := errors.AsType[*service.LimitExceededError](err); !ok || limit.Limit != 4 {
+				t.Fatalf("oversized submission = %v, want limit 4", err)
 			}
 			if changed, err := svc.Cancel(ctx, x.ID); err != nil || !changed.Changed || changed.Task.Status != domain.Canceled {
 				t.Fatalf("cancel queued head = %+v, %v", changed, err)

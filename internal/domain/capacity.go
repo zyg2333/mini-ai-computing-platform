@@ -44,6 +44,11 @@ func (c ClusterCapacity) MaxNodeAllocatable() int {
 	return largest
 }
 
+func (c ClusterCapacity) SameQuotaLimits(other ClusterCapacity) bool {
+	return c.TotalAllocatable() == other.TotalAllocatable() &&
+		c.MaxNodeAllocatable() == other.MaxNodeAllocatable()
+}
+
 // Quota contains all the capacity information needed for admission without placement.
 type Quota struct {
 	TotalAllocatable   int

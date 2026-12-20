@@ -100,15 +100,17 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 		}
 		started = true
 		if mode == domain.ModeK8s {
-			// Kubernetes mode neither saves nor reconciles a topology. Capacity
-			// comes from the Node observation, which must precede the first write.
-			if stored != "" {
+			if !initialize { // Resume precedes the first Node observation.
 				return nil
 			}
 			if s.observed == nil {
 				return errors.New("集群容量尚未初始化")
 			}
-			return tx.Initialize(ctx, mode, nil)
+			if stored == "" {
+				return tx.Initialize(ctx, mode, nil)
+			}
+			// The database may have been initialized since the observation.
+			return s.scheduleQuota(ctx, tx, *s.observed, s.now().UTC(), nil)
 		}
 		if stored == "" {
 			err = tx.Initialize(ctx, mode, topology)
@@ -124,6 +126,9 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 		return false, err
 	}
 	s.mode = mode
+	if mode == domain.ModeK8s && initialize {
+		s.scheduled = s.observed
+	}
 	for _, change := range changes {
 		s.startupLog.InfoContext(ctx, "topology changed", "node", change.Name,
 			"from", loggedCapacity(change.Before), "to", loggedCapacity(change.After))
@@ -148,8 +153,7 @@ func (s *Service) UpdateCapacity(ctx context.Context, capacity domain.ClusterCap
 		return ErrModeMismatch
 	}
 	capacity.Nodes = slices.Clone(capacity.Nodes)
-	s.observed = &capacity
-	if s.scheduled == nil || s.scheduled.Quota(0) != capacity.Quota(0) {
+	if s.scheduled == nil || !s.scheduled.SameQuotaLimits(capacity) {
 		err := s.db.Write(ctx, func(tx *store.Tx) error {
 			mode, err := tx.ExecutionMode(ctx)
 			if err != nil {
@@ -164,9 +168,15 @@ func (s *Service) UpdateCapacity(ctx context.Context, capacity domain.ClusterCap
 			return s.scheduleQuota(ctx, tx, capacity, s.now().UTC(), nil)
 		})
 		if err != nil {
+			// Keep the latest limit for submissions even if scheduling failed,
+			// but never expose a rejected observation or assume an unknown mode.
+			if s.mode == domain.ModeK8s && !errors.Is(err, ErrModeMismatch) {
+				s.observed = &capacity
+			}
 			return err
 		}
 	}
+	s.observed = &capacity
 	s.scheduled = s.observed
 	return nil
 }
