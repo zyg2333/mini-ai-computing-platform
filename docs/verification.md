@@ -6,7 +6,7 @@
 
 - [植入缺陷实验](evidence/task-reliability.md#植入缺陷实测)和[调度基准报告](evidence/scheduling-benchmark.md)记录了实验条件、结果和限制。
 - kind 实测见 [Kubernetes 可行性验证](evidence/k8s-gate.md)和 [Job 集群实验](evidence/k8s-design.md)。
-- 人工验收见[控制台操作记录](../.scratch/task-lifecycle-console/issues/08-e2e-main-path-and-ci.md#comments)和[非默认拓扑截图](evidence/task-reliability.md#验收例-9--非默认拓扑)。发布时的复现与链接核对见[整体验收记录](../.scratch/baseline-release/issues/08-acceptance-merge-and-baseline-tag.md#comments)。
+- 人工验收见[控制台操作记录](../.scratch/task-lifecycle-console/issues/08-e2e-main-path-and-ci.md#comments)和[非默认拓扑截图](evidence/task-reliability.md#验收例-9--非默认拓扑)。
 
 **如何复跑**　按 [README 的测试方法](../README.md#测试方法)准备环境，从仓库根目录执行命令。表中“单元”也包含前端组件测试和使用临时 SQLite 数据库的服务集成测试。HTTP 用例各自准备初始状态，[六个必测场景](requirements.md#3-六个必测场景)按顺序演示时使用空库和默认配置，碎片示例另用空库。
 
