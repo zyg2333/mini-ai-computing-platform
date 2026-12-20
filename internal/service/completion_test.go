@@ -214,7 +214,7 @@ func TestCompleteRollsBackWhenAdmissionEventFails(t *testing.T) {
 	before := servicetest.ReadSnapshot(t, svc)
 
 	trigger := fmt.Sprintf("INSERT ON task_events WHEN NEW.task_id = '%s' AND NEW.kind = '%s'", c.ID, domain.Admitted)
-	injectWriteFailure(t, path, trigger, func() error {
+	servicetest.InjectWriteFailure(t, path, trigger, func() error {
 		result, err := svc.Complete(t.Context(), a.ID)
 		internal, ok := errors.AsType[*service.InternalError](err)
 		if !ok || result.Changed {

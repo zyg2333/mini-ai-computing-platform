@@ -2,13 +2,11 @@ package service_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
@@ -18,31 +16,6 @@ import (
 
 type writeFault struct {
 	name, trigger string
-}
-
-func injectWriteFailure(t *testing.T, path, trigger string, attempt func() error) {
-	t.Helper()
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	// ABORT fails only this statement. The service must roll back earlier writes.
-	marker := "injected failure: " + t.Name()
-	stmt := fmt.Sprintf("CREATE TRIGGER fail_write BEFORE %s BEGIN SELECT RAISE(ABORT, '%s'); END", trigger, marker)
-	if _, err := db.ExecContext(t.Context(), stmt); err != nil {
-		t.Fatal(err)
-	}
-	failure := attempt()
-	if _, err := db.ExecContext(t.Context(), "DROP TRIGGER fail_write"); err != nil {
-		t.Fatal(err)
-	}
-	for cause := failure; cause != nil; cause = errors.Unwrap(cause) {
-		if strings.Contains(cause.Error(), marker) {
-			return
-		}
-	}
-	t.Fatalf("expected %q in error chain, got %v", marker, failure)
 }
 
 // Each fixture uses distinct names, including for tasks inserted during the operation.
@@ -114,7 +87,7 @@ func TestSubmitRollsBackAndCanRetry(t *testing.T) {
 				path := filepath.Join(t.TempDir(), "platform.db")
 				svc := start(t, path)
 				before := servicetest.ReadSnapshot(t, svc)
-				injectWriteFailure(t, path, fault.trigger, func() error {
+				servicetest.InjectWriteFailure(t, path, fault.trigger, func() error {
 					_, err := svc.Submit(t.Context(), tc.task, int64(tc.gpus))
 					internal, ok := errors.AsType[*service.InternalError](err)
 					if !ok {
@@ -203,7 +176,7 @@ func TestEndTaskRollsBackAndCanRetry(t *testing.T) {
 				t.Run(fault.name, func(t *testing.T) {
 					path := filepath.Join(t.TempDir(), "platform.db")
 					p, before := tc.start(t, path)
-					injectWriteFailure(t, path, fault.trigger, func() error {
+					servicetest.InjectWriteFailure(t, path, fault.trigger, func() error {
 						result, err := tc.end(p.svc, t.Context(), id)
 						internal, ok := errors.AsType[*service.InternalError](err)
 						if !ok || result.Changed {

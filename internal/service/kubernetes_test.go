@@ -106,7 +106,7 @@ func TestQuotaStartRechecksQueueAfterAnotherStartup(t *testing.T) {
 	task := submit(t, other, "waiting", 4)
 	var queued []string
 	svc.SetTaskEnqueuer(func(id string) { queued = append(queued, id) })
-	injectWriteFailure(t, path, eventFault("waiting", domain.Admitted).trigger, func() error {
+	servicetest.InjectWriteFailure(t, path, eventFault("waiting", domain.Admitted).trigger, func() error {
 		return svc.Start(ctx, domain.ModeK8s, nil)
 	})
 	if len(queued) != 0 {
@@ -286,7 +286,7 @@ func TestQuotaAdmissionRollbackAndRetryAfterMaxNodeChange(t *testing.T) {
 	var queued []string
 	svc.SetTaskEnqueuer(func(id string) { queued = append(queued, id) })
 	before := servicetest.ReadSnapshot(t, svc)
-	injectWriteFailure(t, path, eventFault("B", domain.Admitted).trigger, func() error { return svc.UpdateCapacity(ctx, observedNodes) })
+	servicetest.InjectWriteFailure(t, path, eventFault("B", domain.Admitted).trigger, func() error { return svc.UpdateCapacity(ctx, observedNodes) })
 	if got := servicetest.ReadSnapshot(t, svc); len(queued) != 0 || !reflect.DeepEqual(got, before) {
 		t.Fatalf("rollback changed snapshot: %+v", got)
 	}
@@ -345,7 +345,7 @@ func TestQuotaSubmissionUsesLatestObservationDuringRetry(t *testing.T) {
 		{Name: "n1", Ready: true, Eligible: true, AllocatableGPUs: 3},
 		{Name: "n2", Ready: true, Eligible: true, AllocatableGPUs: 3},
 	}}
-	injectWriteFailure(t, path, eventFault("B", domain.Admitted).trigger, func() error { return svc.UpdateCapacity(ctx, resized) })
+	servicetest.InjectWriteFailure(t, path, eventFault("B", domain.Admitted).trigger, func() error { return svc.UpdateCapacity(ctx, resized) })
 	_, err := svc.Submit(ctx, "oversized", 4)
 	if limit, ok := errors.AsType[*service.LimitExceededError](err); !ok || limit.Limit != 3 {
 		t.Fatalf("submission during retry: %v, want limit 3", err)

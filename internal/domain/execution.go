@@ -17,7 +17,7 @@ type ObservedPod struct {
 }
 
 type TaskObservation struct {
-	Pods []ObservedPod
+	Pods []ObservedPod // Newest first, with stable ordering for ties.
 	Job  *ObservedJob
 }
 

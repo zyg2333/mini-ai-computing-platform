@@ -26,6 +26,7 @@ type Service struct {
 	mode       domain.ExecutionMode
 	policies   domain.SchedulingPolicies
 	startupLog *slog.Logger
+	logger     *slog.Logger
 	now        func() time.Time
 	newID      func() (string, error)
 	// A failed scheduling transaction leaves the queue at its last committed
@@ -43,6 +44,10 @@ func WithStartupLogger(logger *slog.Logger) Option {
 	return func(s *Service) { s.startupLog = logger }
 }
 
+func WithLogger(logger *slog.Logger) Option {
+	return func(s *Service) { s.logger = logger }
+}
+
 func WithClock(now func() time.Time) Option {
 	return func(s *Service) { s.now = now }
 }
@@ -52,7 +57,7 @@ func WithIDGenerator(newID func() (string, error)) Option {
 }
 
 func New(db *store.Store, options ...Option) *Service {
-	s := &Service{db: db, now: time.Now, newID: randomID, startupLog: slog.Default()}
+	s := &Service{db: db, now: time.Now, newID: randomID, startupLog: slog.Default(), logger: slog.Default()}
 	for _, opt := range options {
 		opt(s)
 	}

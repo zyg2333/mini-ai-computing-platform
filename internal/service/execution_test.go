@@ -1,13 +1,18 @@
 package service_test
 
 import (
+	"bytes"
 	"database/sql"
+	"log/slog"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/service/servicetest"
 )
 
 func TestDispatchRecoversFromRolledBackJobClaim(t *testing.T) {
@@ -21,7 +26,7 @@ func TestDispatchRecoversFromRolledBackJobClaim(t *testing.T) {
 	}
 
 	observed := domain.TaskObservation{Job: &domain.ObservedJob{UID: "job-1", Round: 1}}
-	injectWriteFailure(t, path, eventFault("short", domain.JobCreated).trigger, func() error {
+	servicetest.InjectWriteFailure(t, path, eventFault("short", domain.JobCreated).trigger, func() error {
 		_, err := svc.SyncTask(ctx, task.ID, observed)
 		return err
 	})
@@ -77,6 +82,16 @@ func TestPodObservationFollowsRecordedJobAndWritesOnlyChanges(t *testing.T) {
 	if events, err := svc.TaskEvents(ctx, task.ID); err != nil || len(events) != 3 {
 		t.Fatalf("premature start event: %+v, %v", events, err)
 	}
+	// Late container metadata adds an event without rewriting the Pod snapshot.
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `CREATE TRIGGER reject_unchanged BEFORE UPDATE OF pod_phase, pod_node ON tasks
+		BEGIN SELECT RAISE(ABORT, 'unexpected Pod rewrite'); END`); err != nil {
+		t.Fatal(err)
+	}
 	pod.StartedAt = started
 	sync(nil, foreign, pod)
 	initial, err := svc.TaskDetail(ctx, task.ID)
@@ -105,7 +120,7 @@ func TestQuotaEnqueuesOnlyCommittedAdmissions(t *testing.T) {
 	if err := svc.UpdateCapacity(ctx, observedNodes); err != nil {
 		t.Fatal(err)
 	}
-	injectWriteFailure(t, path, eventFault("B", domain.Admitted).trigger, func() error {
+	servicetest.InjectWriteFailure(t, path, eventFault("B", domain.Admitted).trigger, func() error {
 		_, err := svc.Cancel(ctx, head.ID)
 		return err
 	})
@@ -153,5 +168,55 @@ func TestActiveTaskScanAndDispatchDuringCancellation(t *testing.T) {
 	}
 	if got := getTask(t, svc, b.ID); got.Status != domain.Canceling || got.JobUID != "late" {
 		t.Fatalf("late result: %+v", got)
+	}
+}
+
+func TestExecutionWarningsUseTheServiceLogger(t *testing.T) {
+	ctx := t.Context()
+	var logs bytes.Buffer
+	svc := service.New(openStore(t, filepath.Join(t.TempDir(), "platform.db")),
+		service.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	if err := svc.UpdateCapacity(ctx, observedNodes); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Start(ctx, domain.ModeK8s, nil); err != nil {
+		t.Fatal(err)
+	}
+	task := submit(t, svc, "warning", 1)
+	if _, err := svc.SyncTask(ctx, task.ID, domain.TaskObservation{
+		Job: &domain.ObservedJob{UID: "job-A", Round: 1}, Pods: []domain.ObservedPod{{JobUID: "foreign", Phase: "Running"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"level=WARN", task.ID, "foreign", "job-A"} {
+		if !strings.Contains(logs.String(), field) {
+			t.Fatalf("warning missing %q: %s", field, logs.String())
+		}
+	}
+}
+
+func TestNewestPodAndFirstContainerStartCanComeFromDifferentPods(t *testing.T) {
+	ctx := t.Context()
+	svc := startQuota(t, filepath.Join(t.TempDir(), "platform.db"), domain.RunnableFirst, observedNodes)
+	task := submit(t, svc, "replacement", 1)
+	started := task.SubmittedAt.Add(1 * time.Second)
+	obs := domain.TaskObservation{
+		Job: &domain.ObservedJob{UID: "job-A", Round: 1},
+		Pods: []domain.ObservedPod{
+			{JobUID: "job-A", Phase: "Pending", Node: "new"},
+			{JobUID: "foreign", Phase: "Running", Node: "foreign", StartedAt: task.SubmittedAt},
+			{JobUID: "job-A", Phase: "Failed", Node: "retry", StartedAt: started.Add(time.Second)},
+			{JobUID: "job-A", Phase: "Failed", Node: "first", StartedAt: started},
+		},
+	}
+	for range 2 {
+		if _, err := svc.SyncTask(ctx, task.ID, obs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := svc.TaskDetail(ctx, task.ID)
+	if err != nil || d.Task.PodPhase != "Pending" || d.Task.PodNode != "new" || len(d.Events) != 4 ||
+		d.Events[3].Kind != domain.PodStarted || !d.Events[3].OccurredAt.Equal(started) || d.Events[3].Details.NodeName != "first" {
+		t.Fatalf("replacement Pod: %+v, %v", d, err)
 	}
 }

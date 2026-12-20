@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log/slog"
+	"time"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
@@ -29,7 +29,7 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 		}
 		job := observation.Job
 		if job != nil && (job.Round != task.Round || job.UID == "" || task.JobUID != "" && job.UID != task.JobUID) {
-			slog.WarnContext(ctx, "ignoring unexpected Job", "task", id, "round", job.Round, "uid", job.UID, "expectedUID", task.JobUID)
+			s.logger.WarnContext(ctx, "ignoring unexpected Job", "task", id, "round", job.Round, "uid", job.UID, "expectedUID", task.JobUID)
 			return nil
 		}
 		at := s.now().UTC()
@@ -48,16 +48,9 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 			}
 			task.JobUID = job.UID
 		} else if job == nil && task.Status == domain.Running {
-			slog.WarnContext(ctx, "recorded Job absent from cache", "task", id, "uid", task.JobUID)
+			s.logger.WarnContext(ctx, "recorded Job absent from cache", "task", id, "uid", task.JobUID)
 		}
-		for _, pod := range observation.Pods {
-			if pod.JobUID != task.JobUID {
-				slog.WarnContext(ctx, "ignoring Pod with different controller", "task", id, "owner", pod.JobUID, "expectedUID", task.JobUID)
-				continue
-			}
-			return tx.RecordPod(ctx, task, pod, at)
-		}
-		return nil
+		return s.recordPods(ctx, tx, task, observation.Pods, at)
 	})
 	if err != nil {
 		return domain.TaskAction{}, err
@@ -75,4 +68,32 @@ func (s *Service) SetTaskEnqueuer(enqueue func(string)) {
 
 func (s *Service) ActiveTaskIDs(ctx context.Context) ([]string, error) {
 	return s.db.ActiveTaskIDs(ctx)
+}
+
+// A replacement Pod can be Pending while its predecessor already ran.
+// Keep the latest phase, but use the earliest visible start and its own node.
+func (s *Service) recordPods(ctx context.Context, tx *store.Tx, task domain.Task, pods []domain.ObservedPod, at time.Time) error {
+	var latest, first *domain.ObservedPod
+	for i := range pods {
+		pod := &pods[i]
+		if pod.JobUID != task.JobUID {
+			s.logger.WarnContext(ctx, "ignoring Pod with different controller", "task", task.ID, "owner", pod.JobUID, "expectedUID", task.JobUID)
+			continue
+		}
+		if latest == nil {
+			latest = pod
+		}
+		if !pod.StartedAt.IsZero() && (first == nil || pod.StartedAt.Before(first.StartedAt)) {
+			first = pod
+		}
+	}
+	if latest != nil && (task.PodPhase != latest.Phase || task.PodNode != latest.Node) {
+		if err := tx.RecordPod(ctx, task.ID, *latest, at); err != nil {
+			return err
+		}
+	}
+	if first != nil {
+		return tx.RecordPodStart(ctx, task.ID, *first)
+	}
+	return nil
 }

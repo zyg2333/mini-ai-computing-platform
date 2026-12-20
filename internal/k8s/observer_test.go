@@ -17,6 +17,7 @@ import (
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -465,12 +466,13 @@ func (*capacitySink) ActiveTaskIDs(context.Context) ([]string, error) { return n
 
 type scanSink struct {
 	*capacitySink
+	active []string
 	synced chan string
 }
 
 const scanTaskID = "00000000-0000-4000-8000-000000000009"
 
-func (*scanSink) ActiveTaskIDs(context.Context) ([]string, error) { return []string{scanTaskID}, nil }
+func (s *scanSink) ActiveTaskIDs(context.Context) ([]string, error) { return s.active, nil }
 
 func (s *scanSink) SyncTask(_ context.Context, id string, _ domain.TaskObservation) (domain.TaskAction, error) {
 	s.synced <- id
@@ -479,7 +481,7 @@ func (s *scanSink) SyncTask(_ context.Context, id string, _ domain.TaskObservati
 
 func TestObserverScansAtStartupAndEveryMinute(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		sink := &scanSink{capacitySink: newCapacitySink(), synced: make(chan string, 4)}
+		sink := &scanSink{capacitySink: newCapacitySink(), active: []string{scanTaskID}, synced: make(chan string, 4)}
 		o, err := startObserver(t, platformCluster(), sink, time.Second)
 		if err != nil {
 			t.Fatal(err)
@@ -500,5 +502,48 @@ func TestObserverScansAtStartupAndEveryMinute(t *testing.T) {
 		if len(sink.synced) != 1 || <-sink.synced != scanTaskID {
 			t.Fatal("missing periodic sync")
 		}
+	})
+}
+
+func TestJobWatchEnqueuesOnAddUpdateAndDelete(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sink := &scanSink{capacitySink: newCapacitySink(), synced: make(chan string, 4)}
+		client := platformCluster()
+		o, err := startObserver(t, client, sink, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer o.Stop()
+		ctx := t.Context()
+		jobs := client.BatchV1().Jobs(platformNamespace)
+		job, err := jobs.Create(ctx, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+			Name: "mini-ai-t" + scanTaskID + "-r1", Namespace: platformNamespace, UID: "watched",
+			Labels: map[string]string{managedByLabel: "mini-ai-platform", taskIDLabel: scanTaskID, roundLabel: "1"},
+		}}, metav1.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if len(sink.synced) != 0 {
+			t.Fatal("informer called service before worker started")
+		}
+		requireSync := func(event string) {
+			t.Helper()
+			synctest.Wait()
+			if len(sink.synced) != 1 || <-sink.synced != scanTaskID {
+				t.Fatalf("expected one sync after %s", event)
+			}
+		}
+		o.RunWorker()
+		requireSync("add")
+		job.Status.Active = 1
+		if _, err := jobs.UpdateStatus(ctx, job, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		requireSync("update")
+		if err := jobs.Delete(ctx, job.Name, metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		requireSync("delete")
 	})
 }

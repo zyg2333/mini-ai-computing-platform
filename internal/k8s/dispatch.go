@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
@@ -49,7 +50,7 @@ func (o *Observer) syncTask(id string) error {
 	}
 	// Prefer the newest matching Pod if an old one is still in the cache.
 	slices.SortFunc(pods, func(a, b *corev1.Pod) int {
-		return b.CreationTimestamp.Time.Compare(a.CreationTimestamp.Time)
+		return cmp.Or(b.CreationTimestamp.Time.Compare(a.CreationTimestamp.Time), cmp.Compare(a.Name, b.Name))
 	})
 	for _, pod := range pods {
 		observation.Pods = append(observation.Pods, observePod(pod))

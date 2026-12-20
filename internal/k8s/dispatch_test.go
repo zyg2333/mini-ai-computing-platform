@@ -2,7 +2,6 @@ package k8s_test
 
 import (
 	"context"
-	"database/sql"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -250,23 +249,12 @@ func TestObserverRecoversClaimFromCacheWithoutAnotherCreate(t *testing.T) {
 	if _, err := client.BatchV1().Jobs(namespace).Create(ctx, job, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.ExecContext(ctx, `CREATE TRIGGER fail_claim BEFORE INSERT ON task_events WHEN NEW.kind='JOB_CREATED'
-		BEGIN SELECT RAISE(ABORT,'claim fault'); END`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.SyncTask(ctx, taskID, domain.TaskObservation{Job: &domain.ObservedJob{Round: 1, UID: "job-A"}}); err == nil {
-		t.Fatal("expected claim failure")
-	}
+	servicetest.InjectWriteFailure(t, path, "INSERT ON task_events WHEN NEW.kind='JOB_CREATED'", func() error {
+		_, err := svc.SyncTask(ctx, taskID, domain.TaskObservation{Job: &domain.ObservedJob{Round: 1, UID: "job-A"}})
+		return err
+	})
 	if task, err := svc.GetTask(ctx, taskID); err != nil || task.JobUID != "" {
 		t.Fatalf("claim persisted after rollback: %+v %v", task, err)
-	}
-	if _, err := db.ExecContext(ctx, "DROP TRIGGER fail_claim"); err != nil {
-		t.Fatal(err)
 	}
 	client.ClearActions()
 	resumed := observe(t, svc, client)

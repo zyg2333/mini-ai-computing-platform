@@ -175,7 +175,7 @@ func testScaleUpRollback(t *testing.T, nodes string, faults []writeFault) {
 		t.Run(fault.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "platform.db")
 			before := seedFullCluster(t, path)
-			injectWriteFailure(t, path, fault.trigger, func() error {
+			servicetest.InjectWriteFailure(t, path, fault.trigger, func() error {
 				return requireRejectedRestart(t, path, before, domain.RunnableFirst, arg)
 			})
 			requireRetryMatchesCleanRun(t, restart(t, path), clean)

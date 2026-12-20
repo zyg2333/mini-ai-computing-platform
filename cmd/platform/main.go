@@ -132,7 +132,7 @@ func runWith(ctx context.Context, args []string, kube cluster) (err error) {
 	}
 	startupLog := newLogger(slog.LevelInfo).With(startupAttrs...)
 	logger := newLogger(cfg.LogLevel)
-	tasks := service.New(db, service.WithPolicies(cfg.Policies), service.WithStartupLogger(startupLog))
+	tasks := service.New(db, service.WithPolicies(cfg.Policies), service.WithStartupLogger(startupLog), service.WithLogger(logger))
 	resumed, err := tasks.Resume(ctx, cfg.Mode, cfg.Topology)
 	if err != nil {
 		return taskStartupError(cfg.DBPath, err)

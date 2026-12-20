@@ -18,31 +18,25 @@ func (t *Tx) RecordJob(ctx context.Context, id, uid string, at time.Time) error 
 	return t.appendEvent(ctx, id, domain.JobCreated, at, domain.EventDetails{JobUID: uid})
 }
 
-// RecordPod keeps the last known observation when a Pod disappears. A start
-// time may first appear after the phase and node were already persisted.
-func (t *Tx) RecordPod(ctx context.Context, task domain.Task, pod domain.ObservedPod, at time.Time) error {
-	started := false
-	if !pod.StartedAt.IsZero() {
-		err := t.tx.QueryRowContext(ctx, `
-			SELECT NOT EXISTS(SELECT 1 FROM task_events WHERE task_id = ? AND kind = ?)`,
-			task.ID, domain.PodStarted).Scan(&started)
-		if err != nil {
-			return err
-		}
-	}
-	if !started && task.PodPhase == pod.Phase && task.PodNode == pod.Node {
-		return nil
-	}
+func (t *Tx) RecordPod(ctx context.Context, id string, pod domain.ObservedPod, at time.Time) error {
 	result, err := t.tx.ExecContext(ctx, `
 		UPDATE tasks SET pod_phase = NULLIF(?, ''), pod_node = NULLIF(?, ''), observed_at = ? WHERE id = ?`,
-		pod.Phase, pod.Node, at.Format(time.RFC3339Nano), task.ID)
+		pod.Phase, pod.Node, at.Format(time.RFC3339Nano), id)
 	if err := requireOneRow(result, err); err != nil {
-		return fmt.Errorf("record Pod for task %s: %w", task.ID, err)
-	}
-	if started {
-		return t.appendEvent(ctx, task.ID, domain.PodStarted, pod.StartedAt.UTC(), domain.EventDetails{NodeName: pod.Node})
+		return fmt.Errorf("record Pod for task %s: %w", id, err)
 	}
 	return nil
+}
+
+func (t *Tx) RecordPodStart(ctx context.Context, id string, pod domain.ObservedPod) error {
+	var recorded bool
+	err := t.tx.QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM task_events WHERE task_id = ? AND kind = ?)`,
+		id, domain.PodStarted).Scan(&recorded)
+	if err != nil || recorded {
+		return err
+	}
+	return t.appendEvent(ctx, id, domain.PodStarted, pod.StartedAt.UTC(), domain.EventDetails{NodeName: pod.Node})
 }
 
 func (s *Store) ActiveTaskIDs(ctx context.Context) ([]string, error) {
