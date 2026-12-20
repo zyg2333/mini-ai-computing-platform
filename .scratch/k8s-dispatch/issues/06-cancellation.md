@@ -81,3 +81,15 @@ MINI_AI_K8S_PREVIEW=1 .local/bin/platform --mode=k8s --kube-context=kind-mini-ai
 ### 后续工单
 
 - 留给 07：正式验收例 7 请独立采集。按任务 ID 和托管者跟踪 Job 与 Pod，分别记录消失时刻，同时轮询详情和 `/api/cluster`。用 202 的 `changed=true`、`endedAt=null` 和唯一的 `CANCEL_REQUESTED` 核对受理，取消中仍占额度，重试为 202 且 `changed=false`。按事件类型核对唯一的 `CANCELED` 及 `details.released.round`、`gpus`，清理后重试为 200 且 `changed=false`。06 自测中对象消失和已取消落在同一轮采样，无法据此证明先后。正式证据应保留各自观测时间，分辨不出顺序时如实说明。保留 README 中未记 UID 的同名 Job 已在删除中时可能持续占用额度的限制。
+
+### 外部审查与复核
+
+沿用 04、05 的记法，A 为原实现者，B 代表用户转交的独立审查。
+
+- 实现者 A，发现者 B（写响应时钟）。`changeTask` 额外读取了系统时钟，违反控制台规格中的写响应约定。`WaitSeconds` 优先使用已保存的放行或结束时间，原响应数值正确。移除额外读取后，排队 3 秒才放行的任务在首次取消、重复取消和清理后重试时均返回 3 秒。
+- 实现者 A，发现者 B（Pod 归属，合并规范与规格审查的同一发现）。直接列举只剩 Pod、任务未记录 Job UID 时，原测试加上日志断言后未发现告警。现以 WARN 记录任务 ID、Pod 数量及无法核验归属的原因。仍为 CANCELING，保留额度，不写入 Pod 阶段或节点，不修改集群对象。
+- 实现者 A，发现者 B（重复取消契约）。用临时 Go 覆盖文件让认领 Job 后的第二次 202 返回 `waitSeconds=-1`，原用例仍通过。现与路由测试共用 OpenAPI 校验，能在 `/task/waitSeconds` 拒绝该响应。正常情况下两次均为 202、`endedAt=null`，`changed` 从 true 变为 false，`jobUid` 从 null 变为已认领的 UID。
+- 实现者 A，发现者 B（组件测试事件历史）。两种 `changed` 取值下，新增的时间线断言都只看到取消请求。已补齐模拟详情的提交和放行事件，按顺序核对提交、放行、取消请求。页面代码未改动。
+- 实现者 A，发现者 B（调度快照，判断项）。原两条路径均在事务成功后更新快照，未发现行为差异。现共用 `scheduleAfterEnd`，名称覆盖不归还资源的排队取消。同步调整跳过重调度的故障补丁，临时植入后，取消运行任务和严格先来队头取消用例均检出故障。
+
+本轮 `make check`、`make smoke`、`make e2e` 通过，四个故障补丁均通过 `git apply --check`。未重跑 kind。
