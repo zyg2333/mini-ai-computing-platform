@@ -118,6 +118,6 @@ make e2e
 - 静态资源的打包方式尚未确定，容器构建留到交付阶段。目前需要本地工具链构建，运行时要保留 `web/dist/`。
 - 可靠性验证未覆盖进程强杀、断电和并发提交，也未覆盖 HTTP 层和页面层的并发。轮询与写入并发时的读延迟留到基线发布阶段测量。详见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)。
 - 离线调度基准使用固定负载参数和 5 个种子，节点保护仅供离线比较。复现方式和验证范围见[离线调度基准证据](docs/evidence/scheduling-benchmark.md)。
-- Kubernetes 设计说明与 YAML 示例尚未完成。
+- [Kubernetes 设计说明](docs/k8s-design.md)已回答 REQ-008 的五个问题，并附可直接执行的 Job YAML。截止时间计入 Pending、TTL 与删除保护、5 秒终止宽限三项 kind 实验尚未进行，相关说法标为未验证。
 
 更多背景见[需求与验收标准](docs/requirements.md)、[系统架构](docs/architecture.md)和[目录规划](docs/project-structure.md)。
