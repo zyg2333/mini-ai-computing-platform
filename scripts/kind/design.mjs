@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { watchEvents } from "./watch-events.mjs";
+import { resultSync, resultSyncPatch } from "./job-patch.mjs";
 import { beforeDeadline, observeDeadline, waitForHold } from "./design-deadline.mjs";
 import { blockerStartedAt, controlledBy, createPodTracker, runningContainer, runKey, worker } from "./design-pod.mjs";
 
@@ -13,7 +14,6 @@ const namespace = "mini-ai-platform";
 const prefix = "mini-ai-platform.io/";
 const managedByKey = prefix + "managed-by";
 const platformManager = "mini-ai-platform";
-const resultSync = prefix + "result-sync";
 const context = ["--context", "kind-mini-ai-gate"];
 const abort = new AbortController();
 const { signal } = abort;
@@ -96,18 +96,11 @@ async function submit(target, file, interrupt = false) {
 
 function release(target, current, file) {
     checkIdentity(target, current);
-    const { uid, labels, finalizers } = current.metadata;
+    const { uid, labels } = current.metadata;
     assert.equal(uid, target.uid);
     assert.equal(labels[managedByKey], platformManager);
-    const index = finalizers.indexOf(resultSync);
-    assert.ok(index >= 0);
-    const path = "/metadata/finalizers/" + index;
-    const patch = [
-        { op: "test", path: "/metadata/uid", value: uid },
-        { op: "test", path: "/metadata/labels", value: labels },
-        { op: "test", path, value: resultSync },
-        { op: "remove", path },
-    ];
+    const patch = resultSyncPatch(current.metadata);
+    assert.ok(patch);
     const requestedAt = now();
     console.log(requestedAt, "patch", target.name, "uid=" + uid, JSON.stringify(patch));
     const updated = JSON.parse(kubectl(["-n", namespace, "patch", "job", target.name,

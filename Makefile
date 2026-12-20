@@ -52,7 +52,7 @@ lint: ## 检查前后端代码、格式和类型
 test: ## 运行 Go 竞态测试、前端测试和脚本测试
 	go test -race ./...
 	npm --prefix web test
-	node --test scripts/task-reliability.test.mjs scripts/kind/design-deadline.test.mjs scripts/kind/check-design.test.mjs
+	node --test scripts/task-reliability.test.mjs scripts/kind/design-deadline.test.mjs scripts/kind/check-design.test.mjs scripts/kind/dispatch-cleanup.test.mjs
 	./scripts/test-e2e-interrupt.sh
 
 check: lint test ## 运行静态检查、Go 和前端测试，核对生成的前端类型

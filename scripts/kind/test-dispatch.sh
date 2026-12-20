@@ -17,9 +17,7 @@ cleanup() {
     if [[ -n $platform ]]; then
         kill -TERM "$platform" || result=1
         wait "$platform" || result=1
-    fi
-    if [[ -s $run/targets.json ]]; then
-        node scripts/kind/dispatch.mjs "$run" --cleanup || result=1
+        node scripts/kind/dispatch.mjs "$run" --cleanup "$gate_tmp/platform.db" || result=1
     fi
     scripts/kind/verify.sh || result=1
     if (( result == 0 )); then
@@ -37,7 +35,7 @@ gate_kubectl version
 node --version
 go version
 go build -buildvcs=false -o "$gate_tmp/platform" ./cmd/platform
-sha256sum "$gate_tmp/platform" scripts/kind/{gate.bash,verify.sh,test-dispatch.sh,dispatch.mjs,watch-events.mjs,design-pod.mjs,check-dispatch.mjs} \
+sha256sum "$gate_tmp/platform" scripts/kind/{gate.bash,verify.sh,test-dispatch.sh,dispatch.mjs,watch-events.mjs,design-pod.mjs,job-patch.mjs,check-dispatch.mjs} \
     deploy/kind/manifests/gpu-4.yaml web/dist/index.html web/dist/assets/*
 gate_kubectl get nodes -o json > "$run/nodes.json"
 resources=$(gate_kubectl api-resources --namespaced --verbs=list -o name | paste -sd,)
@@ -48,7 +46,7 @@ if [[ -s $run/preflight.txt ]]; then
     exit 1
 fi
 
-# Keep the server alive while the driver cleans up after an interrupt.
+# Stop the driver and server in order before inspecting the run's database.
 set -m
 "$gate_tmp/platform" --mode=k8s --kube-context="$context" --namespace="$cluster" --run-seconds=60 \
     --addr=127.0.0.1:0 --db="$gate_tmp/platform.db" --web-dir=web/dist > "$run/platform.log" 2>&1 &

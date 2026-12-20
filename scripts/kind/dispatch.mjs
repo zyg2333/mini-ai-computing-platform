@@ -2,10 +2,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { blockerStartedAt, controlledBy, worker } from "./design-pod.mjs";
 import { watchEvents } from "./watch-events.mjs";
+import { resultSync, resultSyncPatch } from "./job-patch.mjs";
 
 const [, , report, url] = process.argv;
 const namespace = "mini-ai-gate";
@@ -15,7 +16,6 @@ const taskKey = prefix + "task-id";
 const now = () => new Date().toISOString();
 const log = (...args) => console.log(now(), ...args);
 const save = (file, data) => writeFileSync(report + "/" + file + ".json", JSON.stringify(data, null, 2) + "\n");
-const tasks = [];
 const watches = [];
 const abort = new AbortController();
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => abort.abort(new Error(sig)));
@@ -56,8 +56,6 @@ async function api(path, file, method = "GET", payload) {
 async function submit(name, requestedGpus) {
     abort.signal.throwIfAborted();
     const task = await api("tasks", name, "POST", { name, requestedGpus });
-    tasks.push(task.id);
-    save("targets", { tasks, blockerID });
     log(name, task.id, task.status);
     return task.id;
 }
@@ -132,6 +130,7 @@ async function failure() {
     for (const meta of [job.metadata, job.spec.template.metadata ??= {}]) {
         (meta.labels ??= {})[blockerKey] = blockerID;
     }
+    save("blocker.input", job);
     const created = JSON.parse(kubectl(["create", "-f", "-", "-o", "json"], JSON.stringify(job)));
     save("blocker", created);
     const running = () => objects("pods", blockerSelector).items.find(pod =>
@@ -166,23 +165,18 @@ async function cancellation(jobs, pods) {
     save("cancel.empty", objects("jobs,pods", manager + "," + taskKey + "=" + id));
     await detail(id, "CANCELED");
     await cancel(id, "again");
+    await detail(id);
     await quota("cancel.after");
 }
 
 // Run after the server has stopped, including on HTTP failure. Never remove
 // a replacement Job by name, or a finalizer owned by another controller.
-function removeJob({ metadata }) {
-    const { name, uid, labels, finalizers = [] } = metadata;
-    const index = finalizers.indexOf(prefix + "result-sync");
-    if (index >= 0) {
-        const path = "/metadata/finalizers/" + index;
-        kubectl(["patch", "job", name, "--type=json", "-p", JSON.stringify([
-            { op: "test", path: "/metadata/uid", value: uid },
-            { op: "test", path: "/metadata/labels", value: labels },
-            { op: "test", path, value: prefix + "result-sync" },
-            { op: "remove", path },
-        ])]);
-    }
+function removeJob({ metadata }, recorded, observed) {
+    const { name, uid } = metadata;
+    assert.ok(uid && (!recorded || uid === recorded) && (!observed || uid === observed),
+        "refusing to remove " + name + " with unexpected UID " + uid);
+    const patch = resultSyncPatch(metadata);
+    if (patch) kubectl(["patch", "job", name, "--type=json", "-p", JSON.stringify(patch)]);
     if (!metadata.deletionTimestamp) {
         log("cleanup", name, uid);
         kubectl(["delete", "--raw", "/apis/batch/v1/namespaces/" + namespace + "/jobs/" + name, "-f", "-"],
@@ -190,18 +184,45 @@ function removeJob({ metadata }) {
     }
 }
 
-async function cleanup() {
-    const targets = JSON.parse(readFileSync(report + "/targets.json", "utf8"));
+async function cleanup(path) {
+    // A POST may commit even when the caller never receives the task ID.
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(path, { readOnly: true });
+    const tasks = new Map(db.prepare("SELECT id, job_uid FROM tasks WHERE execution_round = 1")
+        .all().map(row => [row.id, row.job_uid]));
+    db.close();
     const errors = [];
-    const selectors = [blockerKey + "=" + targets.blockerID, manager];
+    // The watch can see a Job before the worker persists its UID.
+    const first = new Map();
+    if (existsSync(report + "/jobs.jsonl")) {
+        for (const line of readFileSync(report + "/jobs.jsonl", "utf8").trim().split("\n")) {
+            const { name, uid } = JSON.parse(line).object.metadata;
+            if (!first.has(name)) first.set(name, uid);
+        }
+    }
+    const selectors = [manager];
+    let blocker;
+    if (existsSync(report + "/blocker.input.json")) {
+        const input = JSON.parse(readFileSync(report + "/blocker.input.json", "utf8"));
+        selectors.unshift(blockerKey + "=" + input.metadata.labels[blockerKey]);
+        if (existsSync(report + "/blocker.json")) {
+            blocker = JSON.parse(readFileSync(report + "/blocker.json", "utf8")).metadata;
+        }
+    }
     for (const selector of selectors) {
         try {
             for (const job of objects("jobs", selector).items) {
                 const { name, labels } = job.metadata;
                 const id = labels[taskKey];
-                if (selector === manager && !(targets.tasks.includes(id) && labels[prefix + "round"] === "1" &&
-                    name === "mini-ai-t" + id + "-r1")) continue;
-                try { removeJob(job); } catch (error) { errors.push(error); }
+                try {
+                    if (selector === manager) {
+                        if (!tasks.has(id) || labels[prefix + "round"] !== "1" || name !== "mini-ai-t" + id + "-r1") continue;
+                        removeJob(job, tasks.get(id), first.get(name));
+                    } else {
+                        if (blocker) assert.equal(name, blocker.name);
+                        removeJob(job, blocker?.uid);
+                    }
+                } catch (error) { errors.push(error); }
             }
         } catch (error) { errors.push(error); }
     }
@@ -222,7 +243,7 @@ async function run() {
     await finish(success, "COMPLETED", Date.now() + 120000);
     const completed = await wait("unprotected completed Job", Date.now() + 15000, () => {
         const job = jobs.get(success)?.object;
-        if (job?.status?.completionTime && !job.metadata.finalizers?.includes(prefix + "result-sync")) return job;
+        if (job?.status?.completionTime && !job.metadata.finalizers?.includes(resultSync)) return job;
     });
     save("unprotected", completed);
     log("waiting for TTL while exercising deadline and cancellation");
@@ -234,7 +255,7 @@ async function run() {
     await detail(success, "success.final");
 }
 
-if (url === "--cleanup") await cleanup();
+if (url === "--cleanup") await cleanup(process.argv[4]);
 else await run().finally(() => {
     for (const watch of watches) watch.stop();
 });

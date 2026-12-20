@@ -103,8 +103,7 @@ function execution(name, phase, gpus) {
 
 const success = execution("success", "Running", 2);
 
-function ended(status, id, gpus, file = status) {
-    const task = response(file);
+function ended(status, id, gpus, task = response(status)) {
     assert.equal(task.id, id);
     assert.equal(task.status, status);
     const end = single(task.events.filter(e => ["COMPLETED", "FAILED", "CANCELED"].includes(e.kind)));
@@ -122,17 +121,22 @@ function deleted(events) {
 
 function checkSuccess({ id, jobs, pods }) {
     const task = ended("COMPLETED", id, 2);
-    assert.equal(ended("COMPLETED", id, 2, "success.final").endedAt, task.endedAt);
+    assert.equal(ended("COMPLETED", id, 2, response("success.final")).endedAt, task.endedAt);
     quota("COMPLETED.quota", 0);
     const job = json("unprotected");
     assert.equal(job.metadata.uid, jobs[0].object.metadata.uid);
     assert.ok(!job.metadata.finalizers?.includes(protection) && !job.metadata.deletionTimestamp);
     assert.equal(job.spec.ttlSecondsAfterFinished, 300);
-    const completed = job.status.conditions.find(c => c.type === "Complete" && c.status === "True");
-    const pod = pods.find(e => e.object.status.phase === "Succeeded").object;
-    const end = pod.status.containerStatuses.find(c => c.name === "task").state.terminated;
-    assert.ok(time(end.finishedAt) <= time(completed.lastTransitionTime));
-    const complete = jobs.find(e => e.object.status?.conditions?.some(c => c.type === "Complete" && c.status === "True"));
+    const completed = c => c.type === "Complete" && c.status === "True";
+    const complete = jobs.find(e => e.object.status?.conditions?.some(completed));
+    const transition = complete.object.status.conditions.find(completed).lastTransitionTime;
+    assert.equal(job.status.conditions.find(completed).lastTransitionTime, transition);
+    assert.ok(time(task.endedAt) >= time(transition), "completion recorded before Job Complete");
+    const succeeded = pods.find(e => e.object.status.phase === "Succeeded");
+    const end = succeeded.object.status.containerStatuses.find(c => c.name === "task").state.terminated;
+    assert.ok(time(end.finishedAt) <= time(transition));
+    assert.ok(time(succeeded.time) < time(complete.time),
+        "insufficient evidence: Pod Succeeded not observed before Job Complete");
     assert.ok(complete.object.metadata.finalizers?.includes(protection));
     const released = jobs.find(e => !e.object.metadata.finalizers?.includes(protection));
     assert.ok(time(task.endedAt) <= time(released.time), "protection removed before recorded completion");
@@ -145,7 +149,7 @@ function checkSuccess({ id, jobs, pods }) {
     const gone = deleted(jobs);
     assert.ok(gone >= expiry && gone <= expiry + 60000);
     assert.deepEqual(json("ttl.empty").items, []);
-    console.log("PASS success", end.finishedAt, completed.lastTransitionTime, "TTL +", gone - expiry, "ms");
+    console.log("PASS success", end.finishedAt, succeeded.time, complete.time, transition, "TTL +", gone - expiry, "ms");
 }
 checkSuccess(success);
 
@@ -219,16 +223,29 @@ function checkCancellation({ id, jobs, pods }) {
     assert.ok(time(json("cancel.during").time) <= time(json("repeated").start));
     const task = ended("CANCELED", id, 2);
     event(task, "CANCEL_REQUESTED");
+    const retry = json("again");
+    assert.ok(time(json("CANCELED").time) <= time(retry.start));
+    assert.equal(retry.body.task.endedAt, task.endedAt);
+    const after = polls.filter(e => e.method === "GET" && e.path === "tasks/" + id && time(e.start) >= time(retry.time));
+    assert.ok(after.length, "missing task detail after final cancellation retry");
+    for (const { code, body } of after) {
+        assert.equal(code, 200);
+        assert.equal(ended("CANCELED", id, 2, body).endedAt, task.endedAt);
+        event(body, "CANCEL_REQUESTED");
+    }
     const canceled = polls.find(e => e.body.id === id && e.body.status === "CANCELED");
     assert.equal(canceled.body.endedAt, task.endedAt);
-    // A quota request can straddle the transition. Only judge responses
-    // bracketed by two observations of CANCELING.
+    // The server and driver share a host clock. A response in the same
+    // millisecond as endedAt is ambiguous unless followed by CANCELING.
     const canceling = polls.filter(e => e.body.id === id && e.body.status === "CANCELING");
     assert.ok(canceling.length, "no CANCELING detail sample");
-    assert.ok(time(task.endedAt) >= time(canceling.at(-1).start), "ended before last CANCELING request");
+    const lastRequest = time(canceling.at(-1).start);
+    const endedAt = time(task.endedAt);
+    assert.ok(endedAt >= lastRequest, "ended before last CANCELING request");
     for (const entry of polls) {
-        if (entry.path === "cluster" && time(entry.start) >= acceptedAt &&
-            time(entry.time) <= time(canceling.at(-1).start)) quota(entry.time, 2, entry.body);
+        if (entry.path !== "cluster" || time(entry.start) < acceptedAt) continue;
+        const received = time(entry.time);
+        if (received <= lastRequest || received < endedAt) quota(entry.time, 2, entry.body);
     }
     const start = time(json("accepted").start);
     for (const events of [jobs, pods]) {
