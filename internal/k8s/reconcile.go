@@ -145,17 +145,23 @@ func (r *ReconcileReport) compare(byName map[string]expectation, jobs []batchv1.
 	}
 }
 
-func jobState(job *batchv1.Job) JobState {
-	for _, condition := range job.Status.Conditions {
-		if condition.Status != corev1.ConditionTrue {
-			continue
+// Intermediate success or failure conditions may precede Pod termination.
+func terminalCondition(job *batchv1.Job) *batchv1.JobCondition {
+	for i := range job.Status.Conditions {
+		c := &job.Status.Conditions[i]
+		if c.Status == corev1.ConditionTrue && (c.Type == batchv1.JobComplete || c.Type == batchv1.JobFailed) {
+			return c
 		}
-		switch condition.Type {
-		case batchv1.JobComplete:
-			return jobSucceeded
-		case batchv1.JobFailed:
+	}
+	return nil
+}
+
+func jobState(job *batchv1.Job) JobState {
+	if condition := terminalCondition(job); condition != nil {
+		if condition.Type == batchv1.JobFailed {
 			return jobFailed
 		}
+		return jobSucceeded
 	}
 	if job.DeletionTimestamp != nil {
 		return jobDeleting

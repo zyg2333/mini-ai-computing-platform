@@ -111,15 +111,11 @@ func observeJob(identity jobmanifest.Identity, job *batchv1.Job) (*domain.Observ
 		Round: dispatchRound, UID: string(job.UID), Deleting: job.DeletionTimestamp != nil,
 		Protected: slices.Contains(job.Finalizers, jobmanifest.ResultFinalizer),
 	}
-	for _, condition := range job.Status.Conditions {
-		if condition.Status != corev1.ConditionTrue {
-			continue
-		}
-		switch condition.Type {
-		case batchv1.JobComplete:
-			observed.Result = domain.Completed
-		case batchv1.JobFailed:
+	if condition := terminalCondition(job); condition != nil {
+		if condition.Type == batchv1.JobFailed {
 			observed.Result, observed.FailureReason = domain.Failed, condition.Reason
+		} else {
+			observed.Result = domain.Completed
 		}
 	}
 	return observed, nil

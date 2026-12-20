@@ -28,7 +28,7 @@ func (o *Observer) removeProtection(identity jobmanifest.Identity, job *batchv1.
 		Value string `json:"value,omitempty"`
 	}
 	ops := []operation{{"test", "/metadata/uid", string(job.UID)}}
-	for _, key := range []string{managedByLabel, taskIDLabel, roundLabel} {
+	for _, key := range ownershipLabels {
 		path := "/metadata/labels/" + strings.ReplaceAll(key, "/", "~1")
 		ops = append(ops, operation{"test", path, identity.Labels[key]})
 	}

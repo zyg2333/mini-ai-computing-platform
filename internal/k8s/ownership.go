@@ -24,9 +24,12 @@ func observedScopes(namespace, managedBy string) (nodes, jobs, pods observedScop
 	return observedScope{"", GPUNodeLabel + "=true"}, managed, managed
 }
 
+// Claim checks and conditional patches must agree on every ownership label.
+var ownershipLabels = [...]string{managedByLabel, taskIDLabel, roundLabel}
+
 // Ignore extra labels added by Kubernetes, but require all three ownership labels.
 func matchesOwnership(want, actual map[string]string) bool {
-	for _, key := range []string{managedByLabel, taskIDLabel, roundLabel} {
+	for _, key := range ownershipLabels {
 		if want[key] == "" || actual[key] != want[key] {
 			return false
 		}

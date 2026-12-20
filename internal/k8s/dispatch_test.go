@@ -240,9 +240,9 @@ func TestObserverClaimsOnlyMatchingLiveJobsAfterCreateError(t *testing.T) {
 }
 
 // Start with the informer cache populated, before the worker processes any item.
-func cachedDispatch(t *testing.T, logger *slog.Logger, objects ...runtime.Object) (*service.Service, *fake.Clientset, *k8s.Observer) {
+func cachedDispatch(t *testing.T, logger *slog.Logger, objects ...runtime.Object) (*service.Service, *fake.Clientset, *k8s.Observer, string) {
 	t.Helper()
-	svc, client, _ := dispatchFixture(t, service.WithLogger(logger))
+	svc, client, path := dispatchFixture(t, service.WithLogger(logger))
 	for _, obj := range objects {
 		if err := client.Tracker().Add(obj); err != nil {
 			t.Fatal(err)
@@ -260,7 +260,7 @@ func cachedDispatch(t *testing.T, logger *slog.Logger, objects ...runtime.Object
 	if _, err := svc.Submit(ctx, "demo", 2); err != nil {
 		t.Fatal(err)
 	}
-	return svc, client, o
+	return svc, client, o, path
 }
 
 func TestObserverRetriesCachedIdentityConflictOnlyBeforeClaim(t *testing.T) {
@@ -271,7 +271,7 @@ func TestObserverRetriesCachedIdentityConflictOnlyBeforeClaim(t *testing.T) {
 				logger := slog.New(slog.NewTextHandler(&logs, nil))
 				job := managedJob()
 				job.Labels["mini-ai-platform.io/round"] = "2"
-				svc, client, o := cachedDispatch(t, logger, job)
+				svc, client, o, _ := cachedDispatch(t, logger, job)
 				if uid != "" {
 					claim := domain.TaskObservation{Job: &domain.ObservedJob{Round: 1, UID: uid}}
 					if _, err := svc.SyncTask(t.Context(), taskID, claim); err != nil {
@@ -328,7 +328,7 @@ func TestObserverPrefersActivePodWhenCreationTimesTie(t *testing.T) {
 			} else {
 				predecessor.Status.Phase = corev1.PodFailed
 			}
-			svc, _, o := cachedDispatch(t, slog.Default(), job, predecessor, replacement)
+			svc, _, o, _ := cachedDispatch(t, slog.Default(), job, predecessor, replacement)
 			o.RunWorker()
 			detail := awaitTask(t, svc, func(task domain.Task) bool { return task.PodPhase != "" })
 			if detail.Task.PodPhase != "Running" || detail.Task.PodNode != "new-node" ||
