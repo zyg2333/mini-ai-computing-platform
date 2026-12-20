@@ -45,11 +45,16 @@ func render(t *testing.T, task jobmanifest.Task, form jobmanifest.Form) []byte {
 }
 
 func TestGoldenJobs(t *testing.T) {
+	checkGoldenJobs(t, *update)
+}
+
+func checkGoldenJobs(t *testing.T, rewrite bool) {
+	t.Helper()
 	for _, sample := range samples {
 		t.Run(sample.id, func(t *testing.T) {
 			data := render(t, sample.task, sample.form)
 			path := "testdata/" + sample.id + ".yaml"
-			if *update {
+			if rewrite {
 				if err := os.WriteFile(path, data, 0644); err != nil {
 					t.Fatal(err)
 				}
@@ -63,6 +68,7 @@ func TestGoldenJobs(t *testing.T) {
 
 func TestGoldenJobsInFreshProcess(t *testing.T) {
 	// Comparing both runs to the same files also checks cross-process determinism.
+	checkGoldenJobs(t, false)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestGoldenJobs$")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("golden comparison in fresh process: %v\n%s", err, output)
@@ -85,9 +91,9 @@ func TestJobForms(t *testing.T) {
 				return obj
 			}
 			managed, standalone := decode(jobmanifest.Managed), decode(jobmanifest.Standalone)
-			const owner = "mini-ai-platform.io/managed-by"
+			const managedByKey = "mini-ai-platform.io/managed-by"
 			for _, path := range [][]string{{"metadata", "labels"}, {"spec", "template", "metadata", "labels"}} {
-				key := append(path, owner)
+				key := append(path, managedByKey)
 				if value, _, err := unstructured.NestedString(managed, key...); err != nil || value != "mini-ai-platform" {
 					t.Fatalf("unexpected owner at %v: %q, %v", path, value, err)
 				}

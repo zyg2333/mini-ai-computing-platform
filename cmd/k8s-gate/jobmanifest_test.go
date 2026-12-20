@@ -21,12 +21,12 @@ func TestGateAndPlatformJobIdentity(t *testing.T) {
 	if name != platform.Name {
 		t.Errorf("gate name %q, platform name %q", name, platform.Name)
 	}
-	const owner = "mini-ai-platform.io/managed-by"
+	const managedByKey = "mini-ai-platform.io/managed-by"
 	labels := gate.Labels()
-	if len(labels) != 3 || labels[owner] != "mini-ai-gate" || platform.Labels[owner] != "mini-ai-platform" {
+	if len(labels) != 3 || labels[managedByKey] != "mini-ai-gate" || platform.Labels[managedByKey] != "mini-ai-platform" {
 		t.Fatalf("unexpected ownership: gate %v, platform %v", labels, platform.Labels)
 	}
-	labels[owner] = platform.Labels[owner]
+	labels[managedByKey] = platform.Labels[managedByKey]
 	if !maps.Equal(labels, platform.Labels) {
 		t.Errorf("identity differs after normalizing owner: gate %v, platform %v", labels, platform.Labels)
 	}
