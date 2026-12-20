@@ -51,15 +51,15 @@ func (o *Observer) syncTask(id string) error {
 	if err != nil {
 		return err
 	}
-	switch {
-	case action.CreateJob != nil:
-		job, err = o.createOrRead(action.CreateJob, params)
+	switch action.Kind {
+	case domain.CreateJob:
+		job, err = o.createOrRead(action.Task, params)
 		if err != nil {
 			return err
 		}
 		observation.Job, observation.JobConflict = observeJob(identity, job)
 		action, err = o.sync.SyncTask(o.ctx, id, observation)
-	case action.DirectList:
+	case domain.DirectList:
 		// This is the only worker and createOrRead is synchronous. No create
 		// can be outstanding when we check for remaining objects.
 		job, pods, err = o.directList(identity.Name, selector)
@@ -69,19 +69,22 @@ func (o *Observer) syncTask(id string) error {
 		observation = observeExecution(identity, job, pods)
 		observation.FromDirectList = true
 		action, err = o.sync.SyncTask(o.ctx, id, observation)
-		if job != nil || len(pods) != 0 {
-			// The cache may never see an object created and removed between watches.
-			o.queue.AddAfter(workItem{taskID: id}, time.Second)
-		}
 	}
 	if err != nil {
 		return err
 	}
-	if action.DeleteJob {
-		return o.deleteJob(identity, job)
-	}
-	if action.RemoveProtection {
+	switch action.Kind {
+	case domain.DeleteJob:
+		if err := o.deleteJob(identity, job); err != nil {
+			return err
+		}
+	case domain.RemoveProtection:
 		return o.removeProtection(identity, job)
+	}
+	// The cache may never see an object created and removed between watches.
+	// On failure leave retries entirely to the queue's exponential backoff.
+	if observation.FromDirectList && (job != nil || len(pods) != 0) {
+		o.queue.AddAfter(workItem{taskID: id}, time.Second)
 	}
 	return nil
 }
@@ -122,11 +125,15 @@ func (o *Observer) createOrRead(task *domain.Task, params jobmanifest.Parameters
 	if apierrors.IsAlreadyExists(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || utilnet.IsTimeout(err) {
 		// Creation may have succeeded. A direct read gets its own deadline,
 		// including when the create context has already expired.
-		readCtx, stop := context.WithTimeout(o.ctx, requestTimeout)
-		job, err = o.jobs.Get(readCtx, desired.Name, metav1.GetOptions{})
-		stop()
+		return o.getJob(desired.Name)
 	}
 	return job, err
+}
+
+func (o *Observer) getJob(name string) (*batchv1.Job, error) {
+	ctx, cancel := context.WithTimeout(o.ctx, requestTimeout)
+	defer cancel()
+	return o.jobs.Get(ctx, name, metav1.GetOptions{})
 }
 
 func observeJob(identity jobmanifest.Identity, job *batchv1.Job) (*domain.ObservedJob, error) {

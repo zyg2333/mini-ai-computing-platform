@@ -28,11 +28,19 @@ type TaskObservation struct {
 	FromDirectList bool
 }
 
+type TaskActionKind uint8
+
+const (
+	NoAction TaskActionKind = iota
+	CreateJob
+	RemoveProtection
+	DeleteJob  // Foreground deletion followed by removal of protection.
+	DirectList // Confirm absence of both Job and Pods outside the cache.
+)
+
 // TaskAction is performed after the synchronization transaction commits.
 // The zero value requires no cluster request.
 type TaskAction struct {
-	CreateJob        *Task
-	RemoveProtection bool
-	DeleteJob        bool // Foreground deletion followed by removal of protection.
-	DirectList       bool // Confirm absence of both Job and Pods outside the cache.
+	Kind TaskActionKind
+	Task *Task // Input for CreateJob only.
 }

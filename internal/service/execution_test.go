@@ -21,7 +21,7 @@ func TestDispatchRecoversFromRolledBackJobClaim(t *testing.T) {
 	svc := startQuota(t, path, domain.RunnableFirst, observedNodes)
 	task := submit(t, svc, "short", 2)
 	action, err := svc.SyncTask(ctx, task.ID, domain.TaskObservation{})
-	if err != nil || !reflect.DeepEqual(action.CreateJob, &task) {
+	if err != nil || action.Kind != domain.CreateJob || !reflect.DeepEqual(action.Task, &task) {
 		t.Fatalf("dispatch = %+v, %v", action, err)
 	}
 
@@ -35,7 +35,7 @@ func TestDispatchRecoversFromRolledBackJobClaim(t *testing.T) {
 	}
 	// A cache hit recovers the UID. Neither a repeat nor a later cache miss may recreate it.
 	for _, snapshot := range []domain.TaskObservation{observed, observed, {}} {
-		if action, err := svc.SyncTask(ctx, task.ID, snapshot); err != nil || action.CreateJob != nil {
+		if action, err := svc.SyncTask(ctx, task.ID, snapshot); err != nil || action.Kind != domain.NoAction {
 			t.Fatalf("resync = %+v, %v", action, err)
 		}
 	}
@@ -58,7 +58,7 @@ func TestPodObservationFollowsRecordedJobAndWritesOnlyChanges(t *testing.T) {
 	sync := func(job *domain.ObservedJob, pods ...domain.ObservedPod) {
 		t.Helper()
 		action, err := svc.SyncTask(ctx, task.ID, domain.TaskObservation{Job: job, Pods: pods})
-		if err != nil || action.CreateJob != nil {
+		if err != nil || action.Kind != domain.NoAction {
 			t.Fatalf("sync = %+v, %v", action, err)
 		}
 	}
@@ -166,12 +166,16 @@ func TestActiveTaskScanAndDispatchDuringCancellation(t *testing.T) {
 	}
 	for _, task := range []domain.Task{b, c, d} {
 		action, err := svc.SyncTask(ctx, task.ID, domain.TaskObservation{})
-		if err != nil || action.CreateJob != nil || action.DirectList != (task.ID == b.ID) {
+		want := domain.NoAction
+		if task.ID == b.ID {
+			want = domain.DirectList
+		}
+		if err != nil || action.Kind != want {
 			t.Fatalf("dispatched %s: %+v, %v", task.Name, action, err)
 		}
 	}
 	job := &domain.ObservedJob{UID: "late", Round: 1, Result: domain.Completed, Protected: true}
-	if action, err := svc.SyncTask(ctx, b.ID, domain.TaskObservation{Job: job}); err != nil || action != (domain.TaskAction{DeleteJob: true}) {
+	if action, err := svc.SyncTask(ctx, b.ID, domain.TaskObservation{Job: job}); err != nil || action.Kind != domain.DeleteJob {
 		t.Fatalf("late Complete: %+v, %v", action, err)
 	}
 	if got := getTask(t, svc, b.ID); got.Status != domain.Canceling || got.JobUID != "late" {

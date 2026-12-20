@@ -22,7 +22,7 @@ func TestTerminalJobObservationOnlyRemovesMatchingProtection(t *testing.T) {
 	svc := startQuota(t, path, domain.RunnableFirst, observedNodes)
 	task := submit(t, svc, "failed", 2)
 	job := &domain.ObservedJob{Round: 1, UID: "job-A", Result: domain.Failed, FailureReason: "Other Reason / 1", Protected: true}
-	if action, err := svc.SyncTask(ctx, task.ID, domain.TaskObservation{Job: job}); err != nil || !action.RemoveProtection {
+	if action, err := svc.SyncTask(ctx, task.ID, domain.TaskObservation{Job: job}); err != nil || action.Kind != domain.RemoveProtection {
 		t.Fatalf("first result: %+v, %v", action, err)
 	}
 	before := servicetest.ReadSnapshot(t, svc)
@@ -47,7 +47,11 @@ func TestTerminalJobObservationOnlyRemovesMatchingProtection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			logs.Reset()
 			action, err := restarted.SyncTask(ctx, task.ID, tc.obs)
-			if err != nil || action != (domain.TaskAction{RemoveProtection: tc.remove}) || strings.Contains(logs.String(), task.ID) != tc.warn {
+			want := domain.NoAction
+			if tc.remove {
+				want = domain.RemoveProtection
+			}
+			if err != nil || action.Kind != want || strings.Contains(logs.String(), task.ID) != tc.warn {
 				t.Fatalf("action %+v, %v, logs %s", action, err, logs.String())
 			}
 			if got := servicetest.ReadSnapshot(t, restarted); !reflect.DeepEqual(got, before) || got.Tasks[0].FailureReason != "Other Reason / 1" {

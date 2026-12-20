@@ -52,9 +52,9 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 		if task.Status.IsTerminal() {
 			if job != nil && task.Status == domain.Canceled {
 				s.logger.WarnContext(ctx, "deleting late Job for canceled task", "task", id, "uid", job.UID)
-				action.DeleteJob = true
-			} else {
-				action.RemoveProtection = task.Status.IsJobResult() && task.JobUID != "" && job != nil && job.Protected
+				action.Kind = domain.DeleteJob
+			} else if task.Status.IsJobResult() && task.JobUID != "" && job != nil && job.Protected {
+				action.Kind = domain.RemoveProtection
 			}
 			return nil
 		}
@@ -69,7 +69,7 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 			task.JobUID = job.UID
 		} else if job == nil && task.Status == domain.Running {
 			if task.JobUID == "" {
-				action.CreateJob = &task
+				action = domain.TaskAction{Kind: domain.CreateJob, Task: &task}
 				return nil
 			}
 			s.logger.WarnContext(ctx, "recorded Job absent from cache", "task", id, "uid", task.JobUID)
@@ -93,9 +93,10 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 		if err := tx.RecordJobResult(ctx, task, at); err != nil {
 			return err
 		}
-		action.RemoveProtection = job.Protected
-		tx.AfterCommit(func() { s.scheduled = s.observed })
-		return s.schedule(ctx, tx, at, nil)
+		if job.Protected {
+			action.Kind = domain.RemoveProtection
+		}
+		return s.scheduleAfterRelease(ctx, tx, at)
 	})
 	if err != nil {
 		return domain.TaskAction{}, err
@@ -111,11 +112,11 @@ func (s *Service) syncCancellation(ctx context.Context, tx *store.Tx, task domai
 	}
 	switch {
 	case obs.Job != nil:
-		return domain.TaskAction{DeleteJob: true}, nil
+		return domain.TaskAction{Kind: domain.DeleteJob}, nil
 	case len(obs.Pods) > 0:
 		return domain.TaskAction{}, nil
 	case !obs.FromDirectList:
-		return domain.TaskAction{DirectList: true}, nil
+		return domain.TaskAction{Kind: domain.DirectList}, nil
 	}
 	current := task
 	if err := task.TransitionTo(s.mode, domain.Canceled); err != nil {
@@ -124,8 +125,12 @@ func (s *Service) syncCancellation(ctx context.Context, tx *store.Tx, task domai
 	if err := tx.EndTask(ctx, current, task.Status, at); err != nil {
 		return domain.TaskAction{}, err
 	}
+	return domain.TaskAction{}, s.scheduleAfterRelease(ctx, tx, at)
+}
+
+func (s *Service) scheduleAfterRelease(ctx context.Context, tx *store.Tx, at time.Time) error {
 	tx.AfterCommit(func() { s.scheduled = s.observed })
-	return domain.TaskAction{}, s.schedule(ctx, tx, at, nil)
+	return s.schedule(ctx, tx, at, nil)
 }
 
 // SetTaskEnqueuer connects admissions and cancellation requests to the worker.

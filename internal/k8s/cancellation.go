@@ -13,10 +13,16 @@ import (
 )
 
 func (o *Observer) deleteJob(identity jobmanifest.Identity, job *batchv1.Job) error {
+	// The same UID can be relabeled after observation. Bind the delete to
+	// the version whose ownership passed validation, just like the patch.
+	preconditions := &metav1.Preconditions{UID: &job.UID}
+	if job.ResourceVersion != "" {
+		preconditions.ResourceVersion = &job.ResourceVersion
+	}
 	ctx, cancel := context.WithTimeout(o.ctx, requestTimeout)
 	err := o.jobs.Delete(ctx, identity.Name, metav1.DeleteOptions{
 		PropagationPolicy: new(metav1.DeletePropagationForeground),
-		Preconditions:     &metav1.Preconditions{UID: &job.UID},
+		Preconditions:     preconditions,
 	})
 	cancel()
 	if apierrors.IsNotFound(err) {
@@ -37,10 +43,19 @@ func (o *Observer) directList(name string, selector labels.Selector) (*batchv1.J
 		return nil, nil, err
 	}
 	ctx, cancel = context.WithTimeout(o.ctx, requestTimeout)
-	defer cancel()
 	pods, err := o.pods.List(ctx, opts)
+	cancel()
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(jobs.Items) == 0 && len(pods.Items) == 0 {
+		// A changed manager or task label hides the Job from both the
+		// informer and the lists. Check its name before releasing quota.
+		job, err := o.getJob(name)
+		if apierrors.IsNotFound(err) {
+			return nil, nil, nil
+		}
+		return job, nil, err
 	}
 	var job *batchv1.Job
 	for i := range jobs.Items {

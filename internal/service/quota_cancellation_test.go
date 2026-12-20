@@ -125,3 +125,57 @@ func TestConcurrentFailureAndCancellationCleanup(t *testing.T) {
 	}
 	servicetest.CheckQuotaInvariants(t, svc)
 }
+
+func TestCancellationKeepsQuotaUntilAdmissionCommits(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "platform.db")
+	svc := startQuota(t, path, domain.RunnableFirst, observedNodes)
+	a, b := submit(t, svc, "A", 4), submit(t, svc, "B", 4)
+	if _, err := svc.Cancel(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	job := &domain.ObservedJob{UID: "job-A", Round: 1, Protected: true, Deleting: true}
+	// The claim rules still apply when cancellation is pending.
+	if action, err := svc.SyncTask(ctx, a.ID, domain.TaskObservation{Job: job}); err == nil || action != (domain.TaskAction{}) {
+		t.Fatalf("unclaimed terminating Job: %+v, %v", action, err)
+	}
+	if task := getTask(t, svc, a.ID); task.JobUID != "" || task.Status != domain.Canceling {
+		t.Fatalf("claimed a terminating Job: %+v", task)
+	}
+	job = &domain.ObservedJob{UID: "job-B", Round: 1, Protected: true}
+	if action, err := svc.SyncTask(ctx, a.ID, domain.TaskObservation{Job: job}); err != nil || action.Kind != domain.DeleteJob {
+		t.Fatalf("claim during cancellation: %+v, %v", action, err)
+	}
+	job.Deleting = true
+	if action, err := svc.SyncTask(ctx, a.ID, domain.TaskObservation{Job: job}); err != nil || action.Kind != domain.DeleteJob {
+		t.Fatalf("known terminating Job: %+v, %v", action, err)
+	}
+	var queued []string
+	svc.SetTaskEnqueuer(func(id string) { queued = append(queued, id) })
+	before := servicetest.ReadSnapshot(t, svc)
+	cleared := domain.TaskObservation{FromDirectList: true}
+	servicetest.InjectWriteFailure(t, path, eventFault("B", domain.Admitted).trigger, func() error {
+		_, err := svc.SyncTask(ctx, a.ID, cleared)
+		return err
+	})
+	if len(queued) != 0 || !reflect.DeepEqual(before, servicetest.ReadSnapshot(t, svc)) {
+		t.Fatal("failed admission left a partial cancellation")
+	}
+	servicetest.CheckQuotaInvariants(t, svc)
+	if _, err := svc.SyncTask(ctx, a.ID, cleared); err != nil {
+		t.Fatal(err)
+	}
+	late := domain.TaskObservation{Pods: []domain.ObservedPod{{JobUID: job.UID, Node: "gpu-4", Phase: "Failed", StartedAt: a.SubmittedAt}}}
+	for range 2 {
+		if _, err := svc.SyncTask(ctx, a.ID, late); err != nil {
+			t.Fatal(err)
+		}
+	}
+	detail, err := svc.TaskDetail(ctx, a.ID)
+	if err != nil || detail.Task.Status != domain.Canceled || detail.Task.PodPhase != "Failed" ||
+		len(detail.Events) != 6 || detail.Events[4].Kind != domain.TaskCanceled || detail.Events[5].Kind != domain.PodStarted ||
+		!reflect.DeepEqual(queued, []string{b.ID}) {
+		t.Fatalf("after retry and late Pod: %+v, %v, queue %v", detail, err, queued)
+	}
+	servicetest.CheckQuotaInvariants(t, svc)
+}

@@ -124,6 +124,62 @@ func TestCancellationRetriesWithoutDeletingReplacement(t *testing.T) {
 	}
 }
 
+func TestCancellationRejectsStaleOwnershipSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		job := completedJob()
+		job.ResourceVersion = "7"
+		f := cachedDispatch(t, slog.New(slog.DiscardHandler), job)
+		// Between the watch event and DELETE the same UID was relabeled.
+		// The fake client does not enforce the API server's preconditions.
+		var rejected bool
+		f.client.PrependReactor("delete", "jobs", func(a ktesting.Action) (bool, runtime.Object, error) {
+			pre := a.(ktesting.DeleteAction).GetDeleteOptions().Preconditions
+			if pre != nil && pre.UID != nil && *pre.UID == job.UID &&
+				pre.ResourceVersion != nil && *pre.ResourceVersion == "7" {
+				rejected = true
+				return true, nil, apierrors.NewConflict(batchv1.Resource("jobs"), jobName, nil)
+			}
+			return false, nil, nil
+		})
+		cancelBeforeWorker(t, f)
+		f.observer.Stop()
+		if !rejected {
+			t.Fatal("delete was not bound to the observed ownership labels")
+		}
+		for _, a := range f.client.Actions() {
+			if a.GetVerb() == "patch" {
+				t.Fatal("patched a changed Job after delete conflict")
+			}
+		}
+		servicetest.CheckQuotaInvariants(t, f.svc)
+	})
+}
+
+func TestCancellationDoesNotReleaseQuotaWhenManagerLabelChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		job := completedJob()
+		job.Labels["mini-ai-platform.io/managed-by"] = "other"
+		f := cachedDispatch(t, slog.New(slog.NewTextHandler(&logs, nil)), job)
+		original := domain.TaskObservation{Job: &domain.ObservedJob{UID: "job-A", Round: 1}}
+		if _, err := f.svc.SyncTask(t.Context(), taskID, original); err != nil {
+			t.Fatal(err)
+		}
+		cancelBeforeWorker(t, f)
+		f.observer.Stop()
+		task, err := f.svc.GetTask(t.Context(), taskID)
+		if err != nil || task.Status != domain.Canceling || !bytes.Contains(logs.Bytes(), []byte(taskID)) {
+			t.Fatalf("same Job no longer matches either label selector: %+v, %v, %s", task, err, logs.String())
+		}
+		for _, a := range f.client.Actions() {
+			if a.GetVerb() == "delete" || a.GetVerb() == "patch" {
+				t.Fatalf("modified relabeled Job: %v", a)
+			}
+		}
+		servicetest.CheckQuotaInvariants(t, f.svc)
+	})
+}
+
 func requireForegroundCleanup(t *testing.T, actions []ktesting.Action) {
 	t.Helper()
 	deleted, patched := false, false
@@ -249,6 +305,10 @@ func TestCancellationRequiresEmptyDirectListsBeforeReleasingQuota(t *testing.T) 
 						listed[a.GetResource().Resource] = true
 					case "delete":
 						deleted = true
+					case "get":
+						if a.GetResource().Resource != "jobs" || a.(ktesting.GetAction).GetName() != jobName {
+							t.Fatalf("unexpected direct read: %v", a)
+						}
 					default:
 						t.Fatalf("unexpected request: %v", a)
 					}
@@ -260,4 +320,36 @@ func TestCancellationRequiresEmptyDirectListsBeforeReleasingQuota(t *testing.T) 
 			})
 		})
 	}
+}
+
+// A persistent delete failure for an uncached Job must not keep cancellation
+// polling every second once the work queue's backoff exceeds that interval.
+func TestDirectListDeleteFailuresRespectQueueBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := cachedDispatch(t, slog.New(slog.DiscardHandler))
+		f.client.PrependReactor("list", "jobs", func(ktesting.Action) (bool, runtime.Object, error) {
+			return true, &batchv1.JobList{Items: []batchv1.Job{*completedJob()}}, nil
+		})
+		var attempts []time.Time
+		f.client.PrependReactor("delete", "jobs", func(ktesting.Action) (bool, runtime.Object, error) {
+			attempts = append(attempts, time.Now())
+			return true, nil, apierrors.NewServiceUnavailable("delete failed")
+		})
+		cancelBeforeWorker(t, f)
+		time.Sleep(9 * time.Second)
+		synctest.Wait()
+		f.observer.Stop()
+		if n := len(attempts); n < 2 || attempts[n-1].Sub(attempts[n-2]) <= time.Second {
+			t.Fatalf("no backoff beyond one second: %v", attempts)
+		}
+		for _, a := range f.client.Actions() {
+			if a.GetVerb() == "patch" {
+				t.Fatal("removed protection despite failed delete")
+			}
+		}
+		if task, err := f.svc.GetTask(t.Context(), taskID); err != nil || task.Status != domain.Canceling {
+			t.Fatalf("after failed deletes: %+v, %v", task, err)
+		}
+		servicetest.CheckQuotaInvariants(t, f.svc)
+	})
 }

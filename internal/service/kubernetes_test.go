@@ -288,7 +288,7 @@ func TestQuotaDropAndRecoveryDoNotInterruptAdmittedTasks(t *testing.T) {
 		t.Fatal("failed admission of C did not roll back completion of A")
 	}
 	for range 2 {
-		if action, err := svc.SyncTask(ctx, a.ID, done); err != nil || !action.RemoveProtection {
+		if action, err := svc.SyncTask(ctx, a.ID, done); err != nil || action.Kind != domain.RemoveProtection {
 			t.Fatalf("after commit: %+v, %v", action, err)
 		}
 		servicetest.CheckQuotaInvariants(t, svc)
