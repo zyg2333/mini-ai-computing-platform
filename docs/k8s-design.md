@@ -1,6 +1,6 @@
 # Kubernetes 设计说明
 
-本文回答 [REQ-008](requirements.md#2-题目要求--must) 的五个问题，并给出一份可以直接执行的独立 Job YAML（S1，见第 1 问）。Job 映射已在 `internal/jobmanifest` 实现。平台的 Kubernetes 执行模式（REQ-021）尚未实现，派发、监听、回写和对账属于后续阶段 08K、09K，本文中相关内容只是设计。约束性规则见[架构 §6](architecture.md#6-kubernetes-执行模式)，选择该模式的理由见 [ADR-0001](adr/0001-kubernetes-execution-mode.md)，实测记录见[门禁证据](evidence/k8s-gate.md)和[06 kind 实测](evidence/k8s-design.md)。
+本文回答 [REQ-008](requirements.md#2-题目要求--must) 的五个问题，并给出一份可以直接执行的独立 Job YAML（S1，见第 1 问）。Job 映射已在 `internal/jobmanifest` 实现。平台的 Kubernetes 执行模式（REQ-021）正在开发，派发、状态监听、结果回写和对账尚未接入平台，本文中相关内容只是设计。约束性规则见[架构 §6](architecture.md#6-kubernetes-执行模式)，选择该模式的理由见 [ADR-0001](adr/0001-kubernetes-execution-mode.md)，实测记录见[Kubernetes 可行性验证证据](evidence/k8s-gate.md)和[Job 集群实验证据](evidence/k8s-design.md)。
 
 ## 摘要
 
@@ -30,6 +30,8 @@ flowchart TD
 ```
 
 ## 0. 读法与环境
+
+**编号。** 摘要之后的正文是设计与实验记录，保留开发阶段编号和实验运行编号。“门禁”指 Kubernetes 可行性验证，06 是 Job 映射设计阶段，08K 和 09K 分别是平台派发与回写、取消与重启对账的开发阶段。运行编号对应证据文档中的实验运行。
 
 **环境。** 所有实测都在门禁的专用 kind 集群上完成：kind v0.33.0，节点镜像 `kindest/node:v1.37.0`，kubectl v1.37.4。集群有一个带 NoSchedule 污点的控制面节点，以及两个带 `mini-ai-platform.io/gpu-node=true` 标签的工作节点。两个工作节点通过 Node 的 `status` 子资源分别登记 4 个和 2 个 `nvidia.com/gpu`，等 kubelet 同步到 `allocatable`。
 
