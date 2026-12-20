@@ -34,3 +34,4 @@
 ## Comments
 
 - 来自 01：068 说明 Pod 进入终态后 GPU 即可被重新调度。取消仍要在缓存清空后按任务 ID 和托管者直接列举 Job 与 Pod，二者均为空且无未返回的创建请求，才可在锁内复核状态并完成取消。门禁 `Reconcile` 将空列表归为 Unknown，仅用于只读分类。
+- 来自 03：`service.endTask` 当前只允许 K 模式排队任务同步取消，RUNNING 由转换表拒绝直接转 CANCELED，CANCELING 有临时冲突分支。接入异步取消时替换这两处处理，保留额度直到确认清理完成。`httpapi.changeTask` 目前解引用 `EndedAt`，202 必须允许为空。排队取消仍为 200、`released` 为 null，清理完成后用 `TaskQuota` 归还。控制台补齐取消中按钮及 202 反馈。修改终态读取后核对 `scripts/task-reliability/` 中各补丁仍可应用。
