@@ -23,7 +23,8 @@ function report(t, stage) {
     save(stage + ".before", { metadata: { resourceVersion: "1" }, items: [] });
     return {
         save,
-        replay(events) {
+        replay(events, jobs) {
+            if (jobs) writeFileSync(dir + "/ttl.jobs.jsonl", jobs.map(e => JSON.stringify(e)).join("\n"));
             const lines = events.map(([type, object, time = startTime]) => JSON.stringify({ type, object, time }));
             writeFileSync(dir + "/" + stage + ".pods.jsonl", lines.join("\n"));
             return spawnSync(process.execPath, ["scripts/kind/check-design.mjs", dir, stage], { encoding: "utf8" });
@@ -91,4 +92,61 @@ test("a task first seen running with a deletion mark does not prove it ran befor
     events.splice(1, 0, ["MODIFIED", running]);
     const complete = replay(events);
     assert.equal(complete.status, 0, complete.stderr);
+});
+
+const sync = "mini-ai-platform.io/result-sync";
+function ttl(t, { hold = 30000, delay = 60000, remaining = [sync], pods = [], ttlSeconds = 300,
+    deletedUID = "ttl", patchUID = "ttl", completeStatus = "True" } = {}) {
+    const { save, replay } = report(t, "ttl");
+    const at = ms => new Date(Date.parse(startTime) + ms).toISOString();
+    const metadata = { uid: "ttl", labels: { ...labels, "mini-ai-platform.io/managed-by": "mini-ai-platform",
+        "mini-ai-platform.io/task-id": "task", "mini-ai-platform.io/round": "1" }, finalizers: [sync] };
+    const job = { metadata, spec: { ttlSecondsAfterFinished: 300 } };
+    save("ttl.created", job);
+    const status = { completionTime: at(60000), conditions: [{ type: "Complete", status: completeStatus }] };
+    const complete = { ...job, status };
+    const marked = { ...metadata, deletionTimestamp: at(60000 + ttlSeconds * 1000) };
+    const held = { ...complete, metadata: { ...marked, finalizers: remaining } };
+    const updated = { ...complete, metadata: { ...marked, finalizers: [] } };
+    const request = 361000 + hold;
+    const patch = [
+        { op: "test", path: "/metadata/uid", value: patchUID },
+        { op: "test", path: "/metadata/labels", value: metadata.labels },
+        { op: "test", path: "/metadata/finalizers/0", value: sync },
+        { op: "remove", path: "/metadata/finalizers/0" },
+    ];
+    save("ttl.hold", { time: at(361000), job: held, pods });
+    save("ttl.confirm", { time: at(request), job: held, pods: [] });
+    save("ttl.patch", { requestedAt: at(request), patch, updated });
+    save("ttl.gone", { time: at(request + delay), jobs: [], pods: [] });
+    const task = pod("ttl", "Succeeded");
+    task.spec.containers[0].resources.requests["nvidia.com/gpu"] = "2";
+    return replay([["ADDED", task], ["DELETED", task, at(360500)]], [
+        { type: "MODIFIED", time: at(60000), object: complete },
+        { type: "MODIFIED", time: at(360600), object: held },
+        { type: "DELETED", time: at(request + delay),
+            object: { ...updated, metadata: { ...updated.metadata, uid: deletedUID } } },
+    ]);
+}
+
+test("a managed Job held for 30s after Pod removal can disappear up to 60s after patch", t => {
+    const result = ttl(t);
+    assert.equal(result.status, 0, result.stderr);
+});
+
+test("TTL replay excludes foreground deletion, remaining Pods and missed time limits", t => {
+    for (const [options, reason] of [
+        [{ remaining: [sync, "foregroundDeletion"] }, /only finalizer/],
+        [{ pods: [pod("ttl", "Succeeded")] }, /associated Pods remain/],
+        [{ ttlSeconds: 299 }, /before TTL/],
+        [{ hold: 29999 }, /30s hold/],
+        [{ delay: 60001 }, /outside 60s/],
+        [{ deletedUID: "replacement" }, /unexpected Job UID/],
+        [{ patchUID: "replacement" }, /replacement/],
+        [{ completeStatus: "False" }, /Complete/],
+    ]) {
+        const result = ttl(t, options);
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, reason);
+    }
 });

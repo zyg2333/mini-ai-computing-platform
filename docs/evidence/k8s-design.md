@@ -1,17 +1,18 @@
-# 06 kind 实测 · Job 截止时间与终止宽限
+# 06 kind 实测 · Job 截止时间、终止宽限与删除保护
 
-[工单 03](../../.scratch/k8s-design/issues/03-kind-deadline-and-grace.md)使用[规格](../../.scratch/k8s-design/spec.md)审定的独立 [S1](../../internal/jobmanifest/testdata/S1.yaml)。结论适用于这份 Job 和下述集群，平台未参与实验。
+[工单 03](../../.scratch/k8s-design/issues/03-kind-deadline-and-grace.md)使用独立 [S1](../../internal/jobmanifest/testdata/S1.yaml)，[工单 04](../../.scratch/k8s-design/issues/04-kind-ttl-and-finalizer.md)使用托管 [S2](../../internal/jobmanifest/testdata/S2.yaml)。两份 Job 均来自[规格](../../.scratch/k8s-design/spec.md)审定的金标准。结论限于这些清单和下述集群，平台未参与实验。
 
 ## 环境与复跑
 
 2026-12-20，WSL2，Docker 29.10.2，kind v0.33.0，节点镜像 `kindest/node:v1.37.0`，kubectl v1.37.4，Node.js v24.14.1。专用 `mini-ai-gate` 集群的控制面带 NoSchedule 污点，两个工作节点的模拟 GPU 容量和可分配量分别为 4/4、2/2。三个节点均预装 S1 指定的 BusyBox digest。没有 device plugin 或真实 GPU。
 
-在仓库根目录用 Bash 执行。若还没有专用集群，先按[门禁的从零复跑](k8s-gate.md#从零复跑)建群并保留。已有集群可直接执行下面的命令。第一条脚本运行实验 1、3，第二条单独演练中断。
+在仓库根目录用 Bash 执行。若还没有专用集群，先按[门禁的从零复跑](k8s-gate.md#从零复跑)建群并保留。已有集群可直接执行下面的命令。默认依次运行实验 1、3、2，约需 9 分钟。后两条分别演练 S1 和 S2 在记录 UID 前中断的清理。
 
 ```bash
 export KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig"
 scripts/kind/test-design.sh "$(date +%Y%m%d%H%M%S)"
 scripts/kind/test-design.sh "$(date +%Y%m%d%H%M%S)" --interrupt
+scripts/kind/test-design.sh "$(date +%Y%m%d%H%M%S)" --interrupt-ttl
 ```
 
 [入口](../../scripts/kind/test-design.sh)核对当前 context，并向 kind 重新获取专用凭据。运行编号至少三位且不重复。原始输出在本地 `.local/reports/k8s-design/<运行编号>/`，含 `run.log`、`nodes.json`、提交副本、API 响应、带接收时间的 Pod watch 事件和清理快照。以下时刻均为 UTC。
@@ -77,17 +78,51 @@ scripts/kind/test-design.sh "$(date +%Y%m%d%H%M%S)" --interrupt
 - 实验 3 在 08:38:19.909 发起删除，08:38:20.030 首次观察到删除标记，宽限为 5 秒。`deletionTimestamp` 与 `finishedAt` 均为 08:38:25，退出码 137。08:38:26.082 观察到 Pod 消失，耗时 6.173 秒，仅作观察。
 - 两项清理快照均为空，节点校验通过。确认命名空间没有 Job 或 Pod 后，用 `scripts/kind/clean.sh` 删除了专用集群，原有的 `kind` 集群保留。
 
+## 托管 Job 中断清理（018、020）
+
+2026-12-20，运行 `scripts/kind/test-design.sh 018 --interrupt-ttl`。08:44:46.781，S2 创建成功，脚本在记录 UID 前向自身发送 SIGINT。按名称和本轮标签找回 UID `3d26a559-748c-4ba1-b089-4727ebf553ad` 后，脚本重新读取同名 Job，核对命名空间、名称、UID、本轮标签、任务 ID、轮次与托管者。
+
+08:44:47.131 发起 JSON Patch，先用 `test` 校验 UID、标签和待删位置的值，再只移除 `mini-ai-platform.io/result-sync`。请求与响应见 `cleanup.patch.json`。08:44:47.285 发起带 UID 前置条件的后台级联删除。08:44:53.158 确认本轮 Job 和 Pod 均已消失。
+
+`control.created.json` 与 `control.survivor.json` 中对照 Job 的 UID 均为 `1b0e4a61-add5-4736-bae2-1bd9755e6cad`，中断后仍无删除标记。脚本随后单独清理对照 Job。`interrupt.cleanup.json` 和 `control.cleanup.json` 两份列表均为空，两次节点校验通过。
+
+接入完整实验后，运行 `scripts/kind/test-design.sh 020 --interrupt-ttl` 复测通过。脚本找回本轮 S2 的 UID 并清理，对照 Job 的 UID 未变。两份清理列表均为空，节点校验通过。019 与 020 的 `run.log` 记录了相同的 7 个脚本和 4 份清单的 SHA-256，含 S1、S2。
+
+## 实验 2 · TTL 与删除保护（019）
+
+2026-12-20，运行 `scripts/kind/test-design.sh 019`。脚本先复跑两项 S1 实验。一直 Pending 的 Job 在第 120、121 秒分别出现 `FailureTarget=True` 和 `Failed=True`，原因均为 `DeadlineExceeded`。删除运行中的 S1 时宽限为 5 秒，退出码为 137，`finishedAt` 与首次记录的宽限截止时刻均为 08:49:20。两项清理后均无残留，节点校验通过。
+
+08:49:24.268 再次确认命名空间内没有同名 Job 和平台托管对象，随后创建申请 2 个模拟 GPU 的 S2。Job UID 为 `9c1e8ad4-e5a2-4188-83bd-5730483aa396`。Pod 从创建前空列表的资源版本 1352 开始监听，Job 从创建响应的版本 1353 开始监听。见 `ttl.before.json`、`ttl.created.json`、`ttl.pods.jsonl` 和 `ttl.jobs.jsonl`。
+
+TTL 控制器发起前台级联删除时，`foregroundDeletion` 也能暂时保留 Job。脚本等到 Pod 的 DELETED 事件、Job 只剩 `result-sync` 后，再按 Job UID 检查命名空间内的 Pod 归属并读取 Job。第一次查询结束后开始计时，30 秒后再次查询。两次均须确认没有关联 Pod、同一 Job 带删除时间戳且只有这一项保护。只移除 `result-sync` 后，须在发起 patch 后 60 秒内收到同一 Job 的 DELETED 事件，并复查同名 Job 与关联 Pod 列表。
+
+**通过。** Pod 在 `mini-ai-gate-worker2` 上运行，容器退出码为 0。以下时间取自 API 字段或脚本收到事件、发起请求的本机时钟。
+
+| UTC | 观察 |
+|---|---|
+| 08:50:25.484 | Pod 变为 Succeeded |
+| 08:50:26 | Job 的 `completionTime`，`Complete=True` |
+| 08:55:26.010 | 首次观察到 Job 的 `deletionTimestamp=08:55:26`，距完成 300 秒。finalizer 有 `result-sync` 和 `foregroundDeletion` |
+| 08:55:26.021 | Pod DELETED |
+| 08:55:26.027 | Job 只剩 `result-sync` |
+| 08:55:26.284 至 08:55:56.287 | 两次查询间隔 30.003 秒。Job 仍在且带相同删除时间戳，关联 Pod 均为空，只有 `result-sync` |
+| 08:55:56.490 | 核对 UID 和归属后发起 JSON Patch，只移除 `result-sync` |
+| 08:55:56.605 | Job DELETED，距发起 patch 115 毫秒 |
+
+两次查询见 `ttl.hold.json`、`ttl.confirm.json`。patch 响应已无 finalizer，DELETED 事件携带的旧对象仍列出 `result-sync`。以 `ttl.patch.json` 核实修改内容，以 watch 和 `ttl.gone.json` 的空列表核实对象消失。Pod 先于 patch 消失。退出时 `ttl.cleanup.json` 为空列表，节点校验通过。
+
 ## 离线核对与未验证项
 
 运行 `node --test scripts/kind/design-deadline.test.mjs scripts/kind/check-design.test.mjs` 可离线核对判据。`make test` 已包含这些测试。300 秒未出现失败条件的情形用模拟时钟验证。Job 查询和 Pending 排查共用观察时限，耗尽时间时保留最近一次成功查询的 Job。此时脚本在清理前停止 watch，离线核对先报告缺少失败条件。判定通过仍要求完整的 Pod 事件和原因一致的最终失败条件。
 
 若宿主机校时导致 Pod 观察时间回退，核对器会拒绝这组证据。请在时钟稳定后用新编号复跑。010 的回退发生在中断演练的对照清理阶段，未用于实验 1、3 的计时。
 
-保留本地原始输出时，可用[核对脚本](../../scripts/kind/check-design.mjs)重算两个判据。下例使用 017，也可换成 011、013 或新一轮的编号。
+保留本地原始输出时，可用[核对脚本](../../scripts/kind/check-design.mjs)重算三个判据。下例使用 019，也可换成新一轮的编号。011、013、017 只含前两项。
 
 ```bash
-node scripts/kind/check-design.mjs .local/reports/k8s-design/017 deadline
-node scripts/kind/check-design.mjs .local/reports/k8s-design/017 grace
+node scripts/kind/check-design.mjs .local/reports/k8s-design/019 deadline
+node scripts/kind/check-design.mjs .local/reports/k8s-design/019 grace
+node scripts/kind/check-design.mjs .local/reports/k8s-design/019 ttl
 ```
 
-两个实验都用独立 S1。未等待独立 Job 自行完成或 TTL 清理，也未模拟 Pending 后才开始运行的任务。托管 Job 的 TTL 与删除保护待[工单 04](../../.scratch/k8s-design/issues/04-kind-ttl-and-finalizer.md)实测。平台的失败回写、额度归还、取消耗时待 08K 集成验证。
+实验 1、3 未等待独立 S1 自行完成或 TTL 清理，也未模拟 Pending 较久后才开始运行的任务。实验 2 由脚本移除托管 S2 的删除保护。平台持久化结果、归还额度、移除保护的顺序和取消耗时待 08K 集成验证。

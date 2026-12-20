@@ -91,8 +91,66 @@ function grace(job) {
     console.log("PASS grace: 5s, exit 137, finished within 3s of the grace deadline");
 }
 
+function ttl(job) {
+    const history = podHistory(job, "2");
+    const held = json("ttl.hold");
+    const confirmed = json("ttl.confirm");
+    const { requestedAt, patch, updated } = json("ttl.patch");
+    const gone = json("ttl.gone");
+    const { uid, labels } = job.metadata;
+    const sync = "mini-ai-platform.io/result-sync";
+    assert.equal(labels["mini-ai-platform.io/managed-by"], "mini-ai-platform");
+    assert.deepEqual(job.metadata.finalizers, [sync]);
+    assert.equal(job.spec.ttlSecondsAfterFinished, 300);
+    const { completionTime } = held.job.status;
+    const { deletionTimestamp } = held.job.metadata;
+    for (const { job: current, pods } of [held, confirmed]) {
+        assert.equal(current.metadata.uid, uid);
+        assert.deepEqual(current.metadata.labels, labels);
+        assert.equal(current.status.completionTime, completionTime);
+        assert.ok(current.status.conditions.some(c => c.type === "Complete" && c.status === "True"));
+        assert.equal(current.metadata.deletionTimestamp, deletionTimestamp);
+        assert.deepEqual(current.metadata.finalizers, [sync], "result-sync must be the only finalizer");
+        assert.deepEqual(pods, [], "associated Pods remain");
+    }
+    assert.ok(Date.parse(deletionTimestamp) - Date.parse(completionTime) >= 300000, "deletion before TTL");
+    const podDeleted = history.at(-1).time;
+    assert.ok(Date.parse(held.time) >= Date.parse(podDeleted), "hold began before Pod deletion");
+    const heldMs = Date.parse(confirmed.time) - Date.parse(held.time);
+    assert.ok(heldMs >= 30000, "FAIL ttl: insufficient 30s hold");
+    assert.ok(Date.parse(requestedAt) >= Date.parse(confirmed.time), "early patch");
+    assert.deepEqual(patch, [
+        { op: "test", path: "/metadata/uid", value: uid },
+        { op: "test", path: "/metadata/labels", value: labels },
+        { op: "test", path: "/metadata/finalizers/0", value: sync },
+        { op: "remove", path: "/metadata/finalizers/0" },
+    ]);
+    assert.equal(updated.metadata.uid, uid);
+    assert.deepEqual(updated.metadata.finalizers ?? [], []);
+    assert.deepEqual(gone.jobs, []);
+    assert.deepEqual(gone.pods, []);
+    const events = read("ttl.jobs.jsonl").split("\n").map(line => JSON.parse(line));
+    let previous = 0;
+    for (const event of events) {
+        assert.equal(event.object.metadata.uid, uid, "unexpected Job UID");
+        assert.equal(event.type, event === events.at(-1) ? "DELETED" : "MODIFIED");
+        assert.ok(Date.parse(event.time) >= previous, "out-of-order Job observation time");
+        previous = Date.parse(event.time);
+    }
+    const marked = events.find(e => e.object.metadata.deletionTimestamp);
+    assert.equal(marked?.object.metadata.deletionTimestamp, deletionTimestamp);
+    assert.ok(Date.parse(marked.time) <= Date.parse(held.time), "hold began before deletion mark");
+    const jobDeleted = events.at(-1).time;
+    assert.ok(Date.parse(gone.time) >= Date.parse(jobDeleted));
+    const elapsedMs = Date.parse(jobDeleted) - Date.parse(requestedAt);
+    assert.ok(elapsedMs >= 0 && elapsedMs <= 60000, "FAIL ttl: deletion outside 60s");
+    console.log({ completionTime, deletionTimestamp, podDeleted, heldMs, requestedAt, jobDeleted, elapsedMs });
+    console.log("PASS ttl: only result-sync held the Job after Pod deletion");
+}
+
 const job = json(stage + ".created");
 assert.ok(job.metadata.labels[runKey]);
 if (stage === "deadline") deadline(job);
 else if (stage === "grace") grace(job);
+else if (stage === "ttl") ttl(job);
 else assert.fail("unknown experiment " + stage);

@@ -13,6 +13,7 @@ const namespace = "mini-ai-platform";
 const prefix = "mini-ai-platform.io/";
 const managedByKey = prefix + "managed-by";
 const platformManager = "mini-ai-platform";
+const resultSync = prefix + "result-sync";
 const context = ["--context", "kind-mini-ai-gate"];
 const abort = new AbortController();
 const { signal } = abort;
@@ -35,14 +36,19 @@ function manifest(path) {
 }
 
 const sample = manifest("internal/jobmanifest/testdata/S1.yaml");
+const managed = manifest("internal/jobmanifest/testdata/S2.yaml");
 assert.equal(sample.metadata.namespace, namespace);
+assert.equal(managed.metadata.namespace, namespace);
+assert.equal(managed.metadata.name, sample.metadata.name);
+assert.equal(managed.metadata.labels[managedByKey], platformManager);
+assert.deepEqual(managed.metadata.finalizers, [resultSync]);
 const resources = kubectl(["api-resources", "--verbs=list", "--namespaced", "-o", "name"]).split("\n");
 
 function preflight(stage) {
     signal.throwIfAborted();
     assert.equal(get(["job", sample.metadata.name, "--ignore-not-found", "-o", "name"]), "", "same-name Job exists");
-    const managed = get([resources.join(","), "-l", managedByKey + "=" + platformManager, "-o", "name"]);
-    assert.equal(managed, "", "platform-managed objects exist");
+    const existing = get([resources.join(","), "-l", managedByKey + "=" + platformManager, "-o", "name"]);
+    assert.equal(existing, "", "platform-managed objects exist");
     console.log(now(), stage, "no same-name Job or platform-managed objects");
 }
 
@@ -85,6 +91,31 @@ async function submit(target, file, interrupt = false) {
     target.uid = created.metadata.uid;
     save(file + ".created", created);
     console.log(now(), target.name, "uid=" + target.uid);
+    return created;
+}
+
+function release(target, current, file) {
+    checkIdentity(target, current);
+    const { uid, labels, finalizers } = current.metadata;
+    assert.equal(uid, target.uid);
+    assert.equal(labels[managedByKey], platformManager);
+    const index = finalizers.indexOf(resultSync);
+    assert.ok(index >= 0);
+    const path = "/metadata/finalizers/" + index;
+    const patch = [
+        { op: "test", path: "/metadata/uid", value: uid },
+        { op: "test", path: "/metadata/labels", value: labels },
+        { op: "test", path, value: resultSync },
+        { op: "remove", path },
+    ];
+    const requestedAt = now();
+    console.log(requestedAt, "patch", target.name, "uid=" + uid, JSON.stringify(patch));
+    const updated = JSON.parse(kubectl(["-n", namespace, "patch", "job", target.name,
+        "--type=json", "-p", JSON.stringify(patch), "-o", "json"]));
+    save(file, { requestedAt, patch, updated });
+    checkIdentity(target, updated);
+    assert.ok(!updated.metadata.finalizers?.includes(resultSync));
+    return requestedAt;
 }
 
 async function remove(target) {
@@ -109,6 +140,9 @@ async function remove(target) {
     if (!observed) return;
     const current = JSON.parse(observed);
     checkIdentity(target, current);
+    if (target.job.metadata.finalizers?.includes(resultSync) && current.metadata.finalizers?.includes(resultSync)) {
+        release(target, current, "cleanup.patch");
+    }
     if (current.metadata.deletionTimestamp) return;
     // kubectl delete by name alone cannot guard against replacement after GET.
     const options = { propagationPolicy: "Background", preconditions: { uid: target.uid } };
@@ -143,11 +177,11 @@ async function cleanup(stage, ...targets) {
     execFileSync("scripts/kind/verify.sh", { stdio: "inherit" });
 }
 
-async function drill() {
+async function drill(source) {
     preflight("interrupt");
     const control = prepareJob(manifest("deploy/kind/manifests/control.yaml"), prefix + "design-control", randomUUID());
     control.job.spec.suspend = true;
-    const target = prepareJob(sample, runKey, randomUUID());
+    const target = prepareJob(source, runKey, randomUUID());
     try {
         await submit(control, "control");
         try {
@@ -204,10 +238,18 @@ function watchPods(stage, target) {
     save(stage + ".before", before);
     assert.deepEqual(before.items, []);
     assert.ok(before.metadata.resourceVersion, "missing pre-create resourceVersion");
-    params.set("watch", "true");
     params.set("resourceVersion", before.metadata.resourceVersion);
-    params.set("timeoutSeconds", "420");
-    const child = spawn("kubectl", [...context, "--request-timeout=430s", "get", "--raw", path + params],
+    return watchEvents(stage + ".pods", path, params, ({ time, type, object: pod }) => {
+        assert.ok(controlledBy(pod, target.uid));
+        console.log(time, type, pod.metadata.name, pod.status.phase, pod.spec.nodeName ?? "unbound",
+            "deletionTimestamp=" + (pod.metadata.deletionTimestamp ?? "-"));
+    });
+}
+
+function watchEvents(file, path, params, inspect) {
+    params.set("watch", "true");
+    params.set("timeoutSeconds", "660");
+    const child = spawn("kubectl", [...context, "--request-timeout=670s", "get", "--raw", path + params],
         { stdio: ["ignore", "pipe", "inherit"] });
     const lines = createInterface({ input: child.stdout });
     let latest, error;
@@ -215,19 +257,16 @@ function watchPods(stage, target) {
     lines.on("line", line => {
         try {
             const event = { time: now(), ...JSON.parse(line) };
-            appendFileSync(report + "/" + stage + ".pods.jsonl", JSON.stringify(event) + "\n");
+            appendFileSync(report + "/" + file + ".jsonl", JSON.stringify(event) + "\n");
             assert.ok(["ADDED", "MODIFIED", "DELETED"].includes(event.type), "watch gap or error");
-            const pod = event.object;
-            assert.ok(controlledBy(pod, target.uid));
-            console.log(event.time, event.type, pod.metadata.name, pod.status.phase, pod.spec.nodeName ?? "unbound",
-                "deletionTimestamp=" + (pod.metadata.deletionTimestamp ?? "-"));
+            inspect(event);
             latest = event;
         } catch (err) { error = err; }
     });
     return {
         latest() {
             if (error) throw error;
-            if (child.exitCode !== null || child.signalCode) throw new Error("Pod watch ended prematurely");
+            if (child.exitCode !== null || child.signalCode) throw new Error(file + " watch ended prematurely");
             return latest;
         },
         stop() { child.kill(); },
@@ -293,10 +332,71 @@ async function grace(target, watch) {
     await waitFor("Pod deletion", Date.now() + 90000, () => watch.latest()?.type === "DELETED");
 }
 
-async function experiment(stage, observe) {
+function associatedPods(target) {
+    return getJSON(["pods"]).items.filter(p => controlledBy(p, target.uid));
+}
+
+function heldJob(target, file) {
+    const before = now();
+    const pods = associatedPods(target);
+    const job = getJSON(["job", target.name]);
+    // Count neither the initial reads nor the confirming reads towards the hold.
+    const time = file === "ttl.hold" ? now() : before;
+    save(file, { time, job, pods });
+    checkIdentity(target, job);
+    assert.deepEqual(pods, [], "associated Pods remain");
+    assert.ok(job.metadata.deletionTimestamp);
+    assert.deepEqual(job.metadata.finalizers, [resultSync]);
+    console.log(time, file, "only result-sync remains, no Pods");
+    return job;
+}
+
+async function ttl(target, pods, created) {
+    const path = "/apis/batch/v1/namespaces/" + namespace + "/jobs?";
+    const params = new URLSearchParams({
+        fieldSelector: "metadata.name=" + target.name, resourceVersion: created.metadata.resourceVersion,
+    });
+    const jobs = watchEvents("ttl.jobs", path, params, ({ time, type, object: job }) => {
+        checkIdentity(target, job);
+        console.log(time, type, target.name, "completionTime=" + (job.status?.completionTime ?? "-"),
+            "deletionTimestamp=" + (job.metadata.deletionTimestamp ?? "-"), job.metadata.finalizers ?? []);
+    });
+    try {
+        const complete = await waitFor("S2 Complete", Date.now() + 150000, () => {
+            const job = jobs.latest()?.object;
+            if (job?.status?.conditions?.some(c => c.type === "Complete" && c.status === "True")) return job;
+        });
+        assert.equal(complete.spec.ttlSecondsAfterFinished, 300);
+        const expiry = Date.parse(complete.status.completionTime) + 300000;
+        assert.ok(Number.isFinite(expiry));
+        await waitFor("TTL deletion and foreground cleanup", expiry + 90000, () => {
+            const { type, object: job } = jobs.latest();
+            assert.notEqual(type, "DELETED", "FAIL ttl: Job disappeared before patch");
+            const { deletionTimestamp, finalizers } = job.metadata;
+            if (!deletionTimestamp) return;
+            assert.ok(Date.parse(deletionTimestamp) >= expiry, "deletion before TTL");
+            return finalizers?.length === 1 && finalizers[0] === resultSync && pods.latest()?.type === "DELETED";
+        });
+        heldJob(target, "ttl.hold");
+        await sleep(30000, null, { signal });
+        const current = heldJob(target, "ttl.confirm");
+        jobs.latest();
+        pods.latest();
+        const requestedAt = release(target, current, "ttl.patch");
+        const limit = Date.parse(requestedAt) + 60000;
+        await waitFor("S2 deletion", limit, () => jobs.latest()?.type === "DELETED");
+        const remaining = getJSON(["jobs", "--field-selector", "metadata.name=" + target.name]).items;
+        save("ttl.gone", { time: now(), jobs: remaining, pods: associatedPods(target) });
+        pods.latest();
+    } finally {
+        jobs.stop();
+    }
+}
+
+async function experiment(stage, observe, source = sample) {
     preflight(stage);
     const id = randomUUID();
-    const target = prepareJob(sample, runKey, id);
+    const target = prepareJob(source, runKey, id);
     const targets = [target];
     let watch;
     try {
@@ -306,8 +406,8 @@ async function experiment(stage, observe) {
             await occupyWorker(blocker);
         }
         watch = watchPods(stage, target);
-        await submit(target, stage);
-        await observe(target, watch);
+        const created = await submit(target, stage);
+        await observe(target, watch, created);
         execFileSync(process.execPath, ["scripts/kind/check-design.mjs", report, stage], { stdio: "inherit" });
     } catch (error) {
         // A negative result in one experiment shouldn't suppress the other.
@@ -321,8 +421,10 @@ async function experiment(stage, observe) {
     }
 }
 
-if (mode === "--interrupt") await drill();
+if (mode === "--interrupt") await drill(sample);
+else if (mode === "--interrupt-ttl") await drill(managed);
 else {
     await experiment("deadline", deadline);
     await experiment("grace", grace);
+    await experiment("ttl", ttl, managed);
 }

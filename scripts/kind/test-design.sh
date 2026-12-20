@@ -3,15 +3,15 @@
 set -euo pipefail
 source "$(dirname "$0")/gate.bash"
 
-usage="Usage: $0 RUN_NUMBER [--interrupt]"
-if [[ $# != 1 && ! ( $# == 2 && $2 == --interrupt ) ]]; then
+usage="Usage: $0 RUN_NUMBER [--interrupt|--interrupt-ttl]"
+if [[ $# != 1 && ! ( $# == 2 && ( $2 == --interrupt || $2 == --interrupt-ttl ) ) ]]; then
     echo "$usage" >&2
     exit 1
 fi
 open_kind_report k8s-design "$usage" "$1"
 echo "mode=${2:-experiments}"
 sha256sum scripts/kind/{gate.bash,verify.sh,test-design.sh,design.mjs,design-deadline.mjs,design-pod.mjs,check-design.mjs} \
-    internal/jobmanifest/testdata/S1.yaml deploy/kind/manifests/{gpu-4,control}.yaml
+    internal/jobmanifest/testdata/{S1,S2}.yaml deploy/kind/manifests/{gpu-4,control}.yaml
 scripts/kind/verify.sh
 gate_tmp=$(mktemp -d)
 trap 'rm -rf "$gate_tmp"' EXIT
