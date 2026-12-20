@@ -161,9 +161,16 @@ function checkSlots(nodes, tasks, ids) {
   }
 }
 
-async function observe(url) {
+async function observe(url, includeDetails) {
   const { data: list } = await request(url, "tasks?order=asc");
   const { data: cluster } = await request(url, "cluster");
+  const details = [];
+  if (includeDetails) {
+    for (const { id } of list.items) {
+      const { data } = await request(url, `tasks/${id}`);
+      details.push(data);
+    }
+  }
   const actual = {
     totalFree: cluster.totalFree,
     maxNodeFree: cluster.maxNodeFree,
@@ -171,7 +178,7 @@ async function observe(url) {
     tasks: Object.fromEntries(list.items.map((task) => [task.name, taskState(task)])),
     total: list.total,
   };
-  return { list, cluster, actual };
+  return { list, cluster, details, actual };
 }
 
 async function run(url, scenario) {
@@ -182,10 +189,14 @@ async function run(url, scenario) {
 
   async function step(label, path, body, expected, expectedState) {
     const prefix = `${label} | 预期 ${display(expected, expectedState)} | 实际`;
-    let response, snapshot;
+    // AC-05 重复操作和 AC-06 非法请求前后都没有排队任务，等待时长已固定。
+    // 比较完整快照，连同结束时间和事件历史一起核对。
+    const unchanged = expected.changed === false || expected.status >= 400;
+    let before, response, snapshot;
     try {
+      if (unchanged) before = await observe(url, true);
       response = await request(url, path, "POST", body);
-      snapshot = await observe(url);
+      snapshot = await observe(url, unchanged);
     } catch (cause) {
       const status = response ? `status=${response.status} 查询失败` : "请求失败";
       throw new Error(`${prefix} ${status}`, { cause });
@@ -193,26 +204,33 @@ async function run(url, scenario) {
     const { status, data } = response;
     const { list, cluster, actual } = snapshot;
     const result = { status };
-    if (status === 201) ids.set(data.name, data.id);
-    if (status === 200) {
+    let task;
+    if (status === 201) {
+      task = data;
+      ids.set(task.name, task.id);
+    } else if (status === 200) {
+      task = data.task;
       result.changed = data.changed;
-      result.name = data.task?.name;
+    } else if (status >= 400) {
+      result.code = data.code;
+      if (status === 400) result.field = data.details?.field;
     }
-    if (status >= 400) result.code = data.code;
-    if (status === 400) result.field = data.details?.field;
+    if (task) result.name = task.name;
 
     console.log(prefix, display(result, actual));
     assert.deepEqual(result, expected);
     assert.deepEqual(actual, expectedState);
+    if (before) assert.deepEqual(snapshot, before);
     assert.deepEqual(
       list.items.map(({ name, id }) => [name, id]),
       [...ids],
     );
-    if (status === 200 || status === 201) {
-      const task = status === 201 ? data : data.task;
-      if (status === 201) assert.equal(task.name, body.name);
+    if (task) {
       assert.equal(task.id, ids.get(task.name));
       assert.deepEqual(taskState(task), expectedState.tasks[task.name]);
+      if (expected.changed !== undefined) {
+        assert.deepEqual(task, list.items.find((item) => item.id === task.id));
+      }
     }
     checkSlots(cluster.nodes, expectedState.tasks, ids);
   }
@@ -222,7 +240,7 @@ async function run(url, scenario) {
       `${label} 提交 ${name} (${requestedGpus} GPU)`,
       "tasks",
       { name, requestedGpus },
-      { status: 201 },
+      { status: 201, name },
       after,
     );
   }
