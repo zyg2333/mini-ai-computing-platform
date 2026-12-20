@@ -56,3 +56,11 @@
 - 留给 04：`k8s.CreateOrClaim` 接收调用方构造的 Job，门禁只在 AlreadyExists 后读取，同名对象正在删除时优先报告 Terminating。平台用 `jobmanifest.NewJob` 的 Managed 形态，还须处理创建超时后的直接读取和缓存命中认领，核对名称、三个归属标签及删除时间戳。保留门禁超时返回 Unknown 的行为。
 - 留给 05：`k8s.ReleaseHold` 仅清理正在删除的门禁夹具，使用 Update 移除 `gate-hold`。平台须先提交终态，再用带 UID、归属标签和目标位置校验的 JSON Patch 移除 `result-sync`，无需等到 Job 开始删除。
 - 留给 06：068 说明 Pod 进入终态后 GPU 即可被重新调度。取消仍要在缓存清空后按任务 ID 和托管者直接列举 Job 与 Pod，二者均为空且无未返回的创建请求，才可在锁内复核状态并完成取消。门禁 `Reconcile` 将空列表归为 Unknown，仅用于只读分类。
+
+### 外部审查与复核
+
+- 实现者 A，发现者 B（共享测试夹具）。用临时 Go overlay 排除 `reconcile_test.go` 后，认领测试因找不到 `testIdentity`、`testPrefix` 和 `namespace` 编译失败。已将共享定义原样移到 `internal/k8s/gate_fixtures_test.go`。相同条件下认领、解除保护和观测测试通过。
+- 实现者 A，发现者 B（本地章程 M0）。核对 CI、Makefile 和依赖测试后，确认“尚未落地”与正文矛盾。小标题已改为“当前检查与复现入口”，原先失败的 M0 一致性检查通过。章程由 Git 忽略，仅在本地更新。
+- 实现者 A，提出者 B（标签键）。两个包确实各自写出四个键。按规格保留门禁只复用映射身份构造的边界，未新增映射导出常量。临时逐个改动 `internal/k8s` 的三个归属键和 GPU 节点键，前三次均由 `TestJobOwnership` 检出，最后一次由 `TestWatchJobIdentity` 检出。
+- 实现者 A，提出者 B（工单流程）。按本次任务明确约定，在内部审查和修复后更新状态，并将交接要求同步到目标工单。保留 `resolved`。复核 02、04、05、06 的差异，均只在 Comments 追加一条交接说明，未修改状态或验收范围。
+- 回归通过。执行了 `KUBECONFIG=/dev/null go test -race -count=1 ./internal/jobmanifest ./internal/k8s ./cmd/k8s-gate ./internal/scheduler` 和 `make check`。
