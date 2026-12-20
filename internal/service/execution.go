@@ -96,7 +96,7 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 		if job.Protected {
 			action.Kind = domain.RemoveProtection
 		}
-		return s.scheduleAfterRelease(ctx, tx, at)
+		return s.scheduleAfterEnd(ctx, tx, at)
 	})
 	if err != nil {
 		return domain.TaskAction{}, err
@@ -128,10 +128,10 @@ func (s *Service) syncCancellation(ctx context.Context, tx *store.Tx, task domai
 	if err := tx.EndTask(ctx, current, task.Status, at); err != nil {
 		return domain.TaskAction{}, err
 	}
-	return domain.TaskAction{}, s.scheduleAfterRelease(ctx, tx, at)
+	return domain.TaskAction{}, s.scheduleAfterEnd(ctx, tx, at)
 }
 
-func (s *Service) scheduleAfterRelease(ctx context.Context, tx *store.Tx, at time.Time) error {
+func (s *Service) scheduleAfterEnd(ctx context.Context, tx *store.Tx, at time.Time) error {
 	tx.AfterCommit(func() { s.scheduled = s.observed })
 	return s.schedule(ctx, tx, at, nil)
 }

@@ -71,13 +71,10 @@ func (s *Service) endTask(ctx context.Context, id string, target domain.TaskStat
 			return err
 		}
 		result.Task.EndedAt = &at
-		return s.schedule(ctx, tx, at, nil)
+		return s.scheduleAfterEnd(ctx, tx, at)
 	})
 	if err != nil {
 		return TaskChange{}, taskWriteError(err, rejection)
-	}
-	if result.Changed && result.Task.Status.IsTerminal() {
-		s.scheduled = s.observed
 	}
 	return result, nil
 }
