@@ -168,13 +168,12 @@ func requireUnchangedStartupState(t *testing.T, path string, before servicetest.
 	}
 }
 
-func TestRunRejectsUnreleasedModeWithoutInitializingDatabase(t *testing.T) {
-	t.Setenv(previewEnv, "")
+func TestRunRequiresKubeContextWithoutInitializingDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
-	err := run(t.Context(), []string{"--addr=invalid", "--db", path, "--mode=k8s", "--kube-context=kind-a"})
-	if err == nil || !strings.Contains(err.Error(), "k8s") || !strings.Contains(err.Error(), "尚未就绪") ||
+	err := run(t.Context(), []string{"--addr=invalid", "--db", path, "--mode=k8s"})
+	if err == nil || !strings.Contains(err.Error(), "--kube-context") ||
 		!strings.Contains(err.Error(), path) {
-		t.Fatalf("run returned %v, want k8s mode not ready for %s", err, path)
+		t.Fatalf("run returned %v, want missing kube context for %s", err, path)
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("expected the rejection after opening the database: %v", err)
@@ -191,15 +190,14 @@ func TestRunRejectsUnreleasedModeWithoutInitializingDatabase(t *testing.T) {
 	}
 }
 
-func TestRunRejectsModeChangeBeforeCheckingImplementation(t *testing.T) {
-	t.Setenv(previewEnv, "")
+func TestRunRejectsModeChangeBeforeCheckingKubeContext(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
 	requireStartup(t, path, "--mode=sim")
 	before := checkInvariantsAndReadSnapshot(t, path)
 	output := requireStartupFailure(t, path, "--mode=k8s")
 	if !strings.Contains(output, `level=ERROR msg="platform failed" error=`) || !strings.Contains(output, path) ||
 		!strings.Contains(output, "另一个 --db") || !strings.Contains(output, "sim") ||
-		!strings.Contains(output, "k8s") || strings.Contains(output, "尚未就绪") {
+		!strings.Contains(output, "k8s") || strings.Contains(output, "--kube-context") {
 		t.Fatalf("expected logged mode mismatch for %q with a suggestion to change --db, stderr: %s", path, output)
 	}
 	requireUnchangedStartupState(t, path, before)

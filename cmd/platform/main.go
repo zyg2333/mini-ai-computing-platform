@@ -73,9 +73,6 @@ func newLogger(level slog.Level) *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 }
 
-// previewEnv lets developers start Kubernetes mode before it is released.
-const previewEnv = "MINI_AI_K8S_PREVIEW"
-
 // cluster holds what Kubernetes mode needs from outside the process.
 type cluster struct {
 	newClient   func(kubeContext string) (kubernetes.Interface, error)
@@ -187,9 +184,6 @@ func runWith(ctx context.Context, args []string, kube cluster) (err error) {
 // observeCluster connects to the cluster and returns once capacity is
 // initialized from the first complete Node snapshot.
 func observeCluster(ctx context.Context, cfg config.Config, kube cluster, tasks *service.Service, startupLog, logger *slog.Logger) (*k8s.Observer, error) {
-	if os.Getenv(previewEnv) != "1" {
-		return nil, fmt.Errorf("执行模式 %q 尚未就绪", cfg.Mode)
-	}
 	for _, name := range []string{"nodes", "placement"} {
 		if cfg.Explicit[name] {
 			startupLog.InfoContext(ctx, "flag ignored in k8s mode", "flag", "--"+name)

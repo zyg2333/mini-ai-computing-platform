@@ -98,10 +98,6 @@ func TestHelpListsOnlineQueuePolicies(t *testing.T) {
 			t.Errorf("expected %s in --help:\n%s", flag, output)
 		}
 	}
-	// The developer preview switch stays out of user-facing help.
-	if strings.Contains(usage, previewEnv) || strings.Contains(strings.ToLower(usage), "preview") {
-		t.Errorf("--help mentions the preview switch:\n%s", output)
-	}
 }
 
 func TestRunRejectsInvalidTopologyBeforeOpeningDatabase(t *testing.T) {
@@ -197,11 +193,10 @@ func TestRunReturnsListenErrorForOccupiedPort(t *testing.T) {
 	if got := checkInvariantsAndReadSnapshot(t, path).Nodes; len(got) != 0 {
 		t.Errorf("failed listen saved nodes: %+v", got)
 	}
-	// With no committed mode, k8s must still report that the mode is not ready.
-	t.Setenv(previewEnv, "")
+	// With no committed mode, Kubernetes startup must reach context validation.
 	err = run(t.Context(), []string{"--addr", listener.Addr().String(), "--db", path, "--mode=k8s"})
-	if err == nil || !strings.Contains(err.Error(), "尚未就绪") {
-		t.Errorf("run returned %v, want k8s mode not ready on a fresh database", err)
+	if err == nil || !strings.Contains(err.Error(), "--kube-context") {
+		t.Errorf("run returned %v, want missing kube context on a fresh database", err)
 	}
 	requireStartup(t, path)
 }

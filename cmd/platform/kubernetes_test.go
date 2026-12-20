@@ -117,7 +117,6 @@ func getQuotaCluster(ctx context.Context, addr string) (quotaCluster, error) {
 }
 
 func TestRunKubernetesModeServesTheQuotaViewAndFollowsNodes(t *testing.T) {
-	t.Setenv(previewEnv, "1")
 	client := fakeCluster(gpuNode("gpu-4", true, 4), gpuNode("gpu-2", true, 2), gpuNode("gpu-down", false, 1))
 	path := filepath.Join(t.TempDir(), "platform.db")
 	check := func(ctx context.Context, addr string) error {
@@ -187,7 +186,6 @@ func captureStderr(t *testing.T, fn func()) string {
 // Acceptance example 1: every rejected startup leaves the database without a
 // mode, so the same database can start in sim mode afterwards.
 func TestRunRejectsKubernetesStartupWithoutSavingTheMode(t *testing.T) {
-	t.Setenv(previewEnv, "1")
 	occupied, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +226,6 @@ func TestRunRejectsKubernetesStartupWithoutSavingTheMode(t *testing.T) {
 }
 
 func TestRunLogsIgnoredSimulationFlagsInKubernetesMode(t *testing.T) {
-	t.Setenv(previewEnv, "1")
 	occupied, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +293,6 @@ func readKubernetesSnapshot(t *testing.T, path string) servicetest.Snapshot {
 }
 
 func TestRunRejectsUnsyncedClusterWithQueuedTasks(t *testing.T) {
-	t.Setenv(previewEnv, "1")
 	path := filepath.Join(t.TempDir(), "platform.db")
 	before := seedKubernetesDatabase(t, path, 1, 2)
 	err := runWith(t.Context(), k8sFlags("--db", path, "--addr=invalid"), connect(unsyncedCluster()))
@@ -316,7 +312,6 @@ func TestRunRejectsUnsyncedClusterWithQueuedTasks(t *testing.T) {
 
 // User story 10: neither mode can reuse the other's database.
 func TestRunRejectsReusingADatabaseAcrossModes(t *testing.T) {
-	t.Setenv(previewEnv, "1")
 	t.Run("k8s database in sim mode", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "platform.db")
 		before := seedKubernetesDatabase(t, path, 1)
@@ -349,7 +344,6 @@ func TestRunRejectsReusingADatabaseAcrossModes(t *testing.T) {
 
 // Observer shutdown itself is covered by TestObserverStopWaitsForTheWorker in internal/k8s.
 func TestRunReturnsCleanlyOnSignalInKubernetesMode(t *testing.T) {
-	t.Setenv(previewEnv, "1")
 	path := filepath.Join(t.TempDir(), "platform.db")
 	// requireStartupWith cancels run once the server is ready and expects a clean return.
 	requireStartupWith(t, connect(fakeCluster(gpuNode("gpu-4", true, 4))), nil, path, k8sFlags()...)
@@ -359,7 +353,6 @@ func TestRunReturnsCleanlyOnSignalInKubernetesMode(t *testing.T) {
 }
 
 func TestKubernetesStartupSchedulesBeforeListen(t *testing.T) {
-	t.Setenv(previewEnv, "1")
 	path := filepath.Join(t.TempDir(), "platform.db")
 	seedKubernetesDatabase(t, path, 4, 2, 1)
 	occupied, err := net.Listen("tcp", "127.0.0.1:0")
@@ -381,7 +374,6 @@ func TestKubernetesStartupSchedulesBeforeListen(t *testing.T) {
 }
 
 func TestKubernetesFirstSubmissionUsesInitialNodeLimit(t *testing.T) {
-	t.Setenv(previewEnv, "1")
 	client := fakeCluster(gpuNode("gpu-4", true, 4), gpuNode("gpu-2", true, 2))
 	check := func(ctx context.Context, addr string) error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/api/tasks", strings.NewReader(`{"name":"X","requestedGpus":5}`))
