@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,7 +84,7 @@ func TestKubernetesModeWritesTheModeOnlyAfterCapacityIsObserved(t *testing.T) {
 	if err := restarted.Start(t.Context(), domain.ModeSim, domain.Topology{"x": 1}); !errors.Is(err, service.ErrModeMismatch) {
 		t.Fatalf("Start in sim mode returned %v, want mode mismatch", err)
 	}
-	servicetest.CheckInvariants(t, restarted, domain.RunnableFirst)
+	servicetest.CheckQuotaInvariants(t, svc)
 }
 
 func TestQuotaClusterFollowsTheLatestNodeObservation(t *testing.T) {
@@ -121,27 +122,151 @@ func TestQuotaClusterFollowsTheLatestNodeObservation(t *testing.T) {
 	}
 }
 
-func TestQuotaClusterCountsRunningTasksAndNeverGoesNegative(t *testing.T) {
-	p := startPlatform(t, "", nil)
-	defer p.checkAndClose()
-	for _, request := range []struct {
+func startQuota(t *testing.T, path string, policy domain.QueuePolicy, capacity domain.ClusterCapacity) *service.Service {
+	t.Helper()
+	svc := service.New(openStore(t, path), service.WithPolicies(domain.SchedulingPolicies{Queue: policy}))
+	if err := svc.UpdateCapacity(t.Context(), capacity); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Start(t.Context(), domain.ModeK8s, nil); err != nil {
+		t.Fatal(err)
+	}
+	return svc
+}
+
+func TestQuotaAdmissionAndHistory(t *testing.T) {
+	svc := startQuota(t, filepath.Join(t.TempDir(), "platform.db"), domain.RunnableFirst, observedNodes)
+	for _, r := range []struct {
 		name string
-		gpus int
-	}{{"A", 4}, {"B", 2}, {"C", 1}} {
-		if _, err := p.svc.Submit(t.Context(), request.name, request.gpus); err != nil {
-			t.Fatal(err)
+		n    int
+	}{{"A", 4}, {"B", 2}} {
+		task := submit(t, svc, r.name, r.n)
+		if task.Status != domain.Running || task.AdmittedAt == nil || task.Placement != nil || task.Round != 1 {
+			t.Fatalf("quota admission = %+v", task)
+		}
+		detail, err := svc.TaskDetail(t.Context(), task.ID)
+		if err != nil || !reflect.DeepEqual(detail.Task, task) || len(detail.Events) != 2 ||
+			detail.Events[1].Kind != domain.Admitted || !reflect.DeepEqual(detail.Events[1].Details, domain.EventDetails{Round: 1, GPUs: r.n}) {
+			t.Fatalf("admission history = %+v, %v", detail, err)
 		}
 	}
-	small := domain.ClusterCapacity{Nodes: []domain.ObservedNode{{Name: "n", Ready: true, AllocatableGPUs: 2, Eligible: true}}}
-	if err := p.svc.UpdateCapacity(t.Context(), small); err != nil {
+	c := submit(t, svc, "C", 1)
+	requireQueued(t, c, domain.QueueReason{Kind: domain.InsufficientTotal, MaxNodeAllocatable: new(4)})
+	if got := getTask(t, svc, c.ID); !reflect.DeepEqual(got, c) {
+		t.Fatalf("queued task = %+v, want %+v", got, c)
+	}
+	got, err := svc.QuotaCluster(t.Context())
+	if err != nil || got.Admitted != 6 || got.Remaining() != 0 {
+		t.Fatalf("quota = %+v, %v", got, err)
+	}
+}
+
+func TestQuotaCapacityChangesRespectQueueOrder(t *testing.T) {
+	for _, policy := range []domain.QueuePolicy{domain.RunnableFirst, domain.StrictFIFO} {
+		t.Run(string(policy), func(t *testing.T) {
+			ctx := t.Context()
+			svc := startQuota(t, filepath.Join(t.TempDir(), "platform.db"), policy, domain.ClusterCapacity{})
+			x := submit(t, svc, "X", 5)
+			y := submit(t, svc, "Y", 1)
+			for _, task := range []domain.Task{x, y} {
+				requireQueued(t, task, domain.QueueReason{Kind: domain.InsufficientTotal, MaxNodeAllocatable: new(0)})
+			}
+			if err := svc.UpdateCapacity(ctx, observedNodes); err != nil {
+				t.Fatal(err)
+			}
+			remaining := 5
+			if policy == domain.StrictFIFO {
+				remaining = 6
+				requireQueued(t, getTask(t, svc, y.ID), domain.QueueReason{Kind: domain.BlockedByHead, TotalFree: 6, MaxNodeAllocatable: new(4)})
+			}
+			requireQueued(t, getTask(t, svc, x.ID), domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: remaining, MaxNodeAllocatable: new(4)})
+			if _, err := svc.Submit(ctx, "oversized", 5); err == nil {
+				t.Fatal("accepted request above current limit")
+			}
+			if changed, err := svc.Cancel(ctx, x.ID); err != nil || !changed.Changed || changed.Task.Status != domain.Canceled {
+				t.Fatalf("cancel queued head = %+v, %v", changed, err)
+			}
+			if got := getTask(t, svc, y.ID); got.Status != domain.Running || got.Round != 1 {
+				t.Fatalf("Y = %+v", got)
+			}
+		})
+	}
+}
+
+func TestQuotaDropAndRecoveryDoNotInterruptAdmittedTasks(t *testing.T) {
+	ctx := t.Context()
+	svc := startQuota(t, filepath.Join(t.TempDir(), "platform.db"), domain.RunnableFirst, observedNodes)
+	a, b, c := submit(t, svc, "A", 4), submit(t, svc, "B", 2), submit(t, svc, "C", 4)
+	for _, capacity := range []domain.ClusterCapacity{{Nodes: observedNodes.Nodes[:1]}, observedNodes} {
+		if err := svc.UpdateCapacity(ctx, capacity); err != nil {
+			t.Fatal(err)
+		}
+		got, err := svc.QuotaCluster(ctx)
+		if err != nil || got.Admitted != 6 || got.Remaining() != 0 {
+			t.Fatalf("quota=%+v, %v", got, err)
+		}
+		for _, task := range []domain.Task{a, b} {
+			if after := getTask(t, svc, task.ID); !reflect.DeepEqual(after, task) {
+				t.Fatalf("changed %+v to %+v", task, after)
+			}
+		}
+		requireQueued(t, getTask(t, svc, c.ID), domain.QueueReason{Kind: domain.InsufficientTotal, MaxNodeAllocatable: new(capacity.MaxNodeAllocatable())})
+		servicetest.CheckQuotaInvariants(t, svc)
+	}
+}
+
+func TestQuotaAdmissionRollbackAndRetryAfterMaxNodeChange(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "platform.db")
+	svc := startQuota(t, path, domain.RunnableFirst, domain.ClusterCapacity{})
+	submit(t, svc, "A", 3)
+	submit(t, svc, "B", 3)
+	small := observedNodes.Nodes[0]
+	if err := svc.UpdateCapacity(ctx, domain.ClusterCapacity{Nodes: []domain.ObservedNode{small, small, small}}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := p.svc.QuotaCluster(t.Context())
-	if err != nil {
+	before := servicetest.ReadSnapshot(t, svc)
+	injectWriteFailure(t, path, eventFault("B", domain.Admitted).trigger, func() error { return svc.UpdateCapacity(ctx, observedNodes) })
+	if got := servicetest.ReadSnapshot(t, svc); !reflect.DeepEqual(got, before) {
+		t.Fatalf("rollback changed snapshot: %+v", got)
+	}
+	servicetest.CheckQuotaInvariants(t, svc)
+	if err := svc.UpdateCapacity(ctx, observedNodes); err != nil {
 		t.Fatal(err)
 	}
-	// A and B are running, C is queued.
-	if got.Admitted != 6 || got.Remaining() != 0 {
-		t.Fatalf("admitted %d, remaining %d, want 6 and 0", got.Admitted, got.Remaining())
+	for _, task := range listTasks(t, svc) {
+		events, err := svc.TaskEvents(ctx, task.ID)
+		if err != nil || len(events) != 2 || task.Round != 1 || task.Status != domain.Running {
+			t.Fatalf("retry = %+v, events %+v, %v", task, events, err)
+		}
 	}
+	servicetest.CheckQuotaInvariants(t, svc)
+}
+
+func TestConcurrentQuotaSubmissionsDuringCapacityChange(t *testing.T) {
+	ctx := t.Context()
+	svc := startQuota(t, filepath.Join(t.TempDir(), "platform.db"), domain.RunnableFirst, domain.ClusterCapacity{})
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	wg.Go(func() {
+		<-start
+		if err := svc.UpdateCapacity(ctx, observedNodes); err != nil {
+			t.Error(err)
+		}
+	})
+	for range 20 {
+		wg.Go(func() {
+			<-start
+			if _, err := svc.Submit(ctx, "task", 1); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	close(start)
+	wg.Wait()
+	page, err := svc.TaskPage(ctx, domain.TaskQuery{Page: 1, PageSize: 20, Sort: domain.SortSubmitted})
+	if err != nil || page.StatusCounts[domain.Running] != 6 || page.StatusCounts[domain.Queued] != 14 {
+		t.Fatalf("concurrent admissions: %v, %v", page.StatusCounts, err)
+	}
+	servicetest.CheckQuotaInvariants(t, svc)
 }

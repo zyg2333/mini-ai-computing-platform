@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,13 +21,14 @@ var ErrModeMismatch = errors.New("执行模式与数据库记录不一致")
 
 type Service struct {
 	db         *store.Store
-	writeMu    sync.Mutex
+	writeMu    sync.RWMutex
+	mode       domain.ExecutionMode
 	policies   domain.SchedulingPolicies
 	startupLog *slog.Logger
 	now        func() time.Time
 	newID      func() (string, error)
 	// capacity is the latest Node observation in Kubernetes mode.
-	capacity atomic.Pointer[domain.ClusterCapacity]
+	capacity *domain.ClusterCapacity
 }
 
 type Option func(*Service)
@@ -104,7 +104,7 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 			if stored != "" {
 				return nil
 			}
-			if s.capacity.Load() == nil {
+			if s.capacity == nil {
 				return errors.New("集群容量尚未初始化")
 			}
 			return tx.Initialize(ctx, mode, nil)
@@ -122,6 +122,7 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 	if err != nil {
 		return false, err
 	}
+	s.mode = mode
 	for _, change := range changes {
 		s.startupLog.InfoContext(ctx, "topology changed", "node", change.Name,
 			"from", loggedCapacity(change.Before), "to", loggedCapacity(change.After))
@@ -136,12 +137,35 @@ func loggedCapacity(capacity int) string {
 	return strconv.Itoa(capacity)
 }
 
-// UpdateCapacity replaces the capacity with one computed from a complete Node snapshot.
+// UpdateCapacity schedules on the first complete observation (startup) and
+// whenever the quota limits change. Readers see the new snapshot only after
+// admission commits, so a failed observation can be retried unchanged.
 func (s *Service) UpdateCapacity(ctx context.Context, capacity domain.ClusterCapacity) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if s.mode == domain.ModeSim {
+		return ErrModeMismatch
+	}
 	capacity.Nodes = slices.Clone(capacity.Nodes)
-	s.capacity.Store(&capacity)
+	if s.capacity == nil || s.capacity.Quota(0) != capacity.Quota(0) {
+		err := s.db.Write(ctx, func(tx *store.Tx) error {
+			mode, err := tx.ExecutionMode(ctx)
+			if err != nil {
+				return err
+			}
+			if mode == "" {
+				return nil // A new database is initialized only after listen succeeds.
+			}
+			if mode != domain.ModeK8s {
+				return ErrModeMismatch
+			}
+			return s.scheduleQuota(ctx, tx, capacity, s.now().UTC(), nil)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	s.capacity = &capacity
 	return nil
 }
 
@@ -157,15 +181,24 @@ func (c QuotaCluster) Remaining() int {
 }
 
 func (s *Service) QuotaCluster(ctx context.Context) (QuotaCluster, error) {
-	capacity := s.capacity.Load()
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
+	capacity := s.capacity
 	if capacity == nil {
 		return QuotaCluster{}, &InternalError{cause: errors.New("cluster capacity is not initialized")}
 	}
-	admitted, err := s.db.AdmittedGPUs(ctx)
+	var admitted int
+	err := s.db.Read(ctx, func(tx *store.Tx) error {
+		var err error
+		admitted, err = tx.AdmittedGPUs(ctx)
+		return err
+	})
 	if err != nil {
 		return QuotaCluster{}, &InternalError{cause: err}
 	}
-	return QuotaCluster{Capacity: *capacity, Admitted: admitted}, nil
+	snapshot := *capacity
+	snapshot.Nodes = slices.Clone(capacity.Nodes)
+	return QuotaCluster{Capacity: snapshot, Admitted: admitted}, nil
 }
 
 func (s *Service) NodeOccupancy(ctx context.Context) ([]domain.NodeOccupancy, error) {

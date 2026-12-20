@@ -21,6 +21,7 @@ const rejectionCodes = new Set<components["schemas"]["ErrorCode"]>([
   "INVALID_ARGUMENT",
   "GPU_REQUEST_EXCEEDS_LIMIT",
   "STATE_CONFLICT",
+  "COMPLETE_NOT_SUPPORTED",
   "TASK_NOT_FOUND",
 ]);
 
@@ -49,7 +50,9 @@ export function submissionFeedback(
       ? {
           role: "status",
           type: "success",
-          title: `已放行 ${task.name} 到 ${taskLocation(task)}`,
+          title: task.placement
+            ? `已放行 ${task.name} 到 ${taskLocation(task)}`
+            : `已放行 ${task.name} · ${taskLocation(task)}`,
         }
       : {
           role: "status",

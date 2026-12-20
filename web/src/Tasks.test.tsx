@@ -73,7 +73,12 @@ test("任务表格显示结构化的排队原因、位置、等待时长和本�
     total: 23,
     page: 1,
     pageSize: 20,
-    statusCounts: { QUEUED: 2, RUNNING: 3, COMPLETED: 18, CANCELED: 0 },
+    statusCounts: {
+      ...emptyList.statusCounts,
+      QUEUED: 2,
+      RUNNING: 3,
+      COMPLETED: 18,
+    },
   };
   renderApp({ tasks: async () => Response.json(page) });
   const table = within(screen.getByRole("region", { name: "任务" }));

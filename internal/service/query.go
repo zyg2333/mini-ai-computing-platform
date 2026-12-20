@@ -52,6 +52,8 @@ func (s *Service) TaskDetail(ctx context.Context, id string) (TaskDetail, error)
 	if !canonicalID(id) {
 		return TaskDetail{}, &TaskNotFoundError{ID: id}
 	}
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
 	var detail TaskDetail
 	var found bool
 	err := s.db.Read(ctx, func(tx *store.Tx) error {
@@ -93,6 +95,8 @@ type TaskPage struct {
 }
 
 func (s *Service) TaskPage(ctx context.Context, query domain.TaskQuery) (TaskPage, error) {
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
 	page := TaskPage{Number: query.Page, PageSize: query.PageSize}
 	err := s.db.Read(ctx, func(tx *store.Tx) error {
 		page.ObservedAt = s.now().UTC()
@@ -173,6 +177,8 @@ func (s *Service) Cluster(ctx context.Context) (Cluster, error) {
 }
 
 func (s *Service) readTasks(ctx context.Context, id *string) ([]domain.Task, error) {
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
 	var tasks []domain.Task
 	err := s.db.Read(ctx, func(tx *store.Tx) error {
 		var err error
@@ -192,15 +198,26 @@ func (s *Service) loadPlacementsAndQueueReasons(ctx context.Context, tx *store.T
 	if len(tasks) == 0 {
 		return nil
 	}
-	nodes, err := tx.NodeOccupancy(ctx)
-	if err != nil {
-		return err
+	var nodes []domain.NodeOccupancy
+	var reasons map[string]*domain.QueueReason
+	if s.mode == domain.ModeK8s {
+		capacity := s.capacity
+		if capacity == nil {
+			return fmt.Errorf("cluster capacity is not initialized")
+		}
+		admitted, err := tx.AdmittedGPUs(ctx)
+		if err != nil {
+			return err
+		}
+		reasons = scheduler.QuotaReasons(capacity.Quota(admitted), tasks, s.policies.Queue)
+	} else {
+		var err error
+		nodes, err = tx.NodeOccupancy(ctx)
+		if err != nil {
+			return err
+		}
+		reasons = scheduler.QueueReasons(nodes, tasks, s.policies.Queue)
 	}
-	return attachPlacementsAndQueueReasons(tasks, nodes, s.policies.Queue)
-}
-
-func attachPlacementsAndQueueReasons(tasks []domain.Task, nodes []domain.NodeOccupancy, policy domain.QueuePolicy) error {
-	reasons := scheduler.QueueReasons(nodes, tasks, policy)
 	running := make(map[string]*domain.Task)
 	for i, task := range tasks {
 		if task.Status == domain.Running {
@@ -208,7 +225,7 @@ func attachPlacementsAndQueueReasons(tasks []domain.Task, nodes []domain.NodeOcc
 		}
 		tasks[i].QueueReason = reasons[task.ID]
 		if task.Status == domain.Queued && tasks[i].QueueReason == nil {
-			return fmt.Errorf("queued task %s fits under queue policy %q, check startup scheduling", task.ID, policy)
+			return fmt.Errorf("queued task %s fits under queue policy %q, check startup scheduling", task.ID, s.policies.Queue)
 		}
 	}
 	for _, node := range nodes {

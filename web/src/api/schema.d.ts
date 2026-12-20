@@ -53,7 +53,10 @@ export interface paths {
          */
         get: operations["listTasks"];
         put?: never;
-        /** 提交任务，返回放行位置或排队原因 */
+        /**
+         * 提交任务，返回放行结果或排队原因
+         * @description Kubernetes 模式下按最近观测的最大单节点可分配量校验上限，没有合格节点时接受请求并排队。
+         */
         post: operations["submitTask"];
         delete?: never;
         options?: never;
@@ -166,7 +169,7 @@ export interface components {
         QuotaCluster: {
             /** @description 合格节点的可分配 GPU 总量 */
             totalAllocatable: number;
-            /** @description 已放行额度，即 RUNNING 任务的申请量之和 */
+            /** @description 已放行额度，即 RUNNING 和 CANCELING 任务的申请量之和 */
             admitted: number;
             /** @description 合格节点可分配总量减已放行额度。容量下降到已放行额度以下时为 0 */
             remaining: number;
@@ -217,6 +220,8 @@ export interface components {
             statusCounts: {
                 QUEUED: number;
                 RUNNING: number;
+                CANCELING: number;
+                FAILED: number;
                 COMPLETED: number;
                 CANCELED: number;
             };
@@ -228,8 +233,11 @@ export interface components {
         };
         /** Format: uuid */
         TaskId: string;
-        /** @enum {string} */
-        TaskStatus: "QUEUED" | "RUNNING" | "COMPLETED" | "CANCELED";
+        /**
+         * @description Kubernetes 模式的 RUNNING 表示已放行并取得额度，Pod 运行情况需另行观测
+         * @enum {string}
+         */
+        TaskStatus: "QUEUED" | "RUNNING" | "CANCELING" | "COMPLETED" | "CANCELED" | "FAILED";
         /** @enum {string} */
         TaskOperation: "complete" | "cancel";
         Task: {
@@ -244,10 +252,18 @@ export interface components {
             /** Format: date-time */
             endedAt: string | null;
             placement: components["schemas"]["NullablePlacement"];
+            /**
+             * @description Kubernetes 模式下仅有 INSUFFICIENT_TOTAL 和 BLOCKED_BY_HEAD。
+             *     申请量超过剩余额度或最大单节点可分配量时均为 INSUFFICIENT_TOTAL。
+             */
             queueReason: {
                 /** @enum {string} */
                 kind: "INSUFFICIENT_TOTAL" | "FRAGMENTED" | "BLOCKED_BY_HEAD";
+                /** @description Kubernetes 模式为剩余额度。模拟模式为全局空闲量，被队头阻塞时为 null */
                 totalFree: number | null;
+                /** @description 仅 Kubernetes 模式返回，表示当前最大单节点可分配量，没有合格节点时为 0 */
+                maxNodeAllocatable?: number;
+                /** @description 仅模拟模式资源碎片时为单节点最大空闲量，其他情况为 null */
                 maxNodeFree: number | null;
             } | null;
             waitSeconds: number;
@@ -257,7 +273,7 @@ export interface components {
             /** @description 按槽位编号升序排列 */
             slots: number[];
         };
-        /** @description 与 Placement 相同，不适用时为 null。任务视图中只有 RUNNING 任务有值 */
+        /** @description 与 Placement 相同，不适用时为 null。任务视图中只有模拟模式的 RUNNING 任务有值 */
         NullablePlacement: {
             nodeName: components["schemas"]["Placement"]["nodeName"];
             slots: components["schemas"]["Placement"]["slots"];
@@ -293,7 +309,17 @@ export interface components {
             kind: "ADMITTED";
             /** Format: date-time */
             occurredAt: string;
-            details: components["schemas"]["Placement"];
+            /** @description 模拟模式为槽位放置，Kubernetes 模式为执行轮次与取得的 GPU 额度 */
+            details: components["schemas"]["Placement"] | components["schemas"]["TaskQuota"];
+        };
+        TaskQuota: {
+            /**
+             * Format: int64
+             * @description 执行轮次
+             */
+            round: number;
+            /** @description 本轮任务的 GPU 额度 */
+            gpus: number;
         };
         EndedEvent: {
             /** @enum {string} */
@@ -348,6 +374,10 @@ export interface components {
             /** @enum {string} */
             code: "TASK_NOT_FOUND";
         };
+        CompleteNotSupported: components["schemas"]["Error"] & {
+            /** @enum {string} */
+            code: "COMPLETE_NOT_SUPPORTED";
+        };
         StateConflict: components["schemas"]["Error"] & {
             /** @enum {string} */
             code: "STATE_CONFLICT";
@@ -358,7 +388,7 @@ export interface components {
             };
         };
         /** @enum {string} */
-        ErrorCode: "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "INTERNAL" | "INVALID_ARGUMENT" | "GPU_REQUEST_EXCEEDS_LIMIT" | "TASK_NOT_FOUND" | "STATE_CONFLICT";
+        ErrorCode: "NOT_FOUND" | "METHOD_NOT_ALLOWED" | "INTERNAL" | "INVALID_ARGUMENT" | "GPU_REQUEST_EXCEEDS_LIMIT" | "TASK_NOT_FOUND" | "STATE_CONFLICT" | "COMPLETE_NOT_SUPPORTED";
         Error: {
             code: components["schemas"]["ErrorCode"];
             /** @description 供人阅读的提示，调用方按 code 判断错误类型 */
@@ -502,7 +532,7 @@ export interface operations {
                 /** @description 按提交序号、申请 GPU 数或响应中的等待时长（秒）排序 */
                 sort?: "submitted" | "requestedGpus" | "waitSeconds";
                 order?: "asc" | "desc";
-                /** @description 选择一种或多种状态，省略时返回全部状态的任务 */
+                /** @description 选择一种或多种状态，省略时返回全部状态的任务。模拟模式也接受 CANCELING 和 FAILED，这两种状态没有匹配项 */
                 status?: components["schemas"]["TaskStatus"][];
             };
             header?: never;
@@ -605,7 +635,15 @@ export interface operations {
         responses: {
             200: components["responses"]["TaskChange"];
             404: components["responses"]["TaskNotFound"];
-            409: components["responses"]["StateConflict"];
+            /** @description 模拟模式下任务状态冲突。Kubernetes 模式下所有已存在的任务均返回 COMPLETE_NOT_SUPPORTED */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StateConflict"] | components["schemas"]["CompleteNotSupported"];
+                };
+            };
             500: components["responses"]["500"];
         };
     };

@@ -6,12 +6,18 @@ type Placement = components["schemas"]["Placement"];
 export const statusLabels: Record<Task["status"], string> = {
   QUEUED: "排队",
   RUNNING: "运行",
+  CANCELING: "取消中",
+  FAILED: "失败",
   COMPLETED: "已完成",
   CANCELED: "已取消",
 };
 
+export const quotaStatusLabels = { ...statusLabels, RUNNING: "已放行" };
+
 export const statusColors = {
   RUNNING: "success",
+  CANCELING: "warning",
+  FAILED: "error",
   QUEUED: "processing",
   COMPLETED: "default",
   CANCELED: "default",
@@ -28,12 +34,16 @@ export function slotsText({ nodeName, slots }: Placement) {
   return `${nodeName} 槽位 ${numbers}`;
 }
 
-export function taskLocation({ placement, queueReason }: Task) {
+export function taskLocation({ status, placement, queueReason }: Task) {
+  if (status === "RUNNING" && !placement) return "Job 尚未确认";
   if (placement) return slotsText(placement);
   if (!queueReason) return "—";
-  const { kind, totalFree, maxNodeFree } = queueReason;
+  const { kind, totalFree, maxNodeFree, maxNodeAllocatable } = queueReason;
   switch (kind) {
     case "INSUFFICIENT_TOTAL":
+      if (maxNodeAllocatable !== undefined) {
+        return `总量不足，剩余额度 ${totalFree} 个 GPU，最大单节点可分配量 ${maxNodeAllocatable} 个 GPU`;
+      }
       return `总量不足，全局空闲 ${totalFree} 个`;
     case "FRAGMENTED":
       return `资源碎片，全局空闲 ${totalFree} 个，单节点最多空闲 ${maxNodeFree} 个`;

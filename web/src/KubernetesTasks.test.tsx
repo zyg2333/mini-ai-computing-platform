@@ -1,0 +1,160 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { expect, test } from "vitest";
+import type { components } from "./api/schema";
+import {
+  overviewValue,
+  quotaCluster,
+  queryTaskPage,
+  renderApp,
+  systemInfo,
+  taskPage,
+  taskRow,
+} from "./testApp";
+
+type Task = components["schemas"]["Task"];
+
+const admitted: Task = {
+  id: "a0123456-8910-4000-8000-000000000001",
+  name: "A",
+  requestedGpus: 4,
+  status: "RUNNING",
+  submittedAt: "2026-01-01T10:00:00Z",
+  admittedAt: "2026-01-01T10:00:00Z",
+  endedAt: null,
+  placement: null,
+  queueReason: null,
+  waitSeconds: 0,
+};
+const queued: Task = {
+  ...admitted,
+  id: "b0123456-8910-4000-8000-000000000002",
+  name: "B",
+  status: "QUEUED",
+  requestedGpus: 5,
+  admittedAt: null,
+  queueReason: {
+    kind: "INSUFFICIENT_TOTAL",
+    totalFree: 6,
+    maxNodeFree: null,
+    maxNodeAllocatable: 4,
+  },
+};
+
+const system = async () => Response.json(systemInfo({ mode: "k8s" }));
+const cluster = async () =>
+  Response.json(
+    quotaCluster(
+      [
+        ["n1", 4, true],
+        ["n2", 4, true],
+        ["n3", 2, true],
+      ],
+      { admitted: 4 },
+    ),
+  );
+
+test("放行后显示任务数和额度，区分放行与 Job 确认，详情按轮次说明额度", async () => {
+  renderApp({
+    system,
+    cluster,
+    tasks: async (req) =>
+      Response.json(
+        req.url.endsWith(admitted.id)
+          ? {
+              ...admitted,
+              events: [
+                {
+                  kind: "SUBMITTED",
+                  occurredAt: admitted.submittedAt,
+                  details: { name: "A", requestedGpus: 4 },
+                },
+                {
+                  kind: "ADMITTED",
+                  occurredAt: admitted.admittedAt,
+                  details: { round: 1, gpus: 4 },
+                },
+              ],
+            }
+          : taskPage(admitted, queued),
+      ),
+  });
+  await screen.findByText("A · a0123456");
+  expect(overviewValue("已放行任务").textContent).toBe("1");
+  expect(overviewValue("已放行额度").textContent).toBe("4");
+  const a = taskRow("A · a0123456");
+  expect(a.getByText("已放行")).toBeTruthy();
+  expect(a.getByText("Job 尚未确认")).toBeTruthy();
+  expect(
+    taskRow("B · b0123456").getByText(
+      "总量不足，剩余额度 6 个 GPU，最大单节点可分配量 4 个 GPU",
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText(/全局空闲|单节点最多空闲|RUNNING/)).toBeNull();
+  fireEvent.click(a.getByText("A · a0123456"));
+  const detail = within(await screen.findByRole("dialog"));
+  expect(await detail.findByText("第 1 轮，取得 4 个 GPU 额度")).toBeTruthy();
+  expect(detail.getByText("已放行")).toBeTruthy();
+  expect(detail.getByText("Job 尚未确认")).toBeTruthy();
+});
+
+test("Kubernetes 模式所有状态禁用完成并提示原因，筛选显示取消中和失败的数量", async () => {
+  const history = (name: string, status: Task["status"]): Task => ({
+    ...admitted,
+    id: name + admitted.id.slice(1),
+    name,
+    status,
+    endedAt: status === "CANCELING" ? null : admitted.submittedAt,
+  });
+  const tasks = [
+    admitted,
+    queued,
+    history("c", "CANCELING"),
+    history("d", "COMPLETED"),
+    history("e", "FAILED"),
+    history("f", "CANCELED"),
+  ];
+  const { requests } = renderApp({
+    system,
+    cluster,
+    tasks: async (req) =>
+      Response.json(queryTaskPage(new URL(req.url).searchParams, tasks)),
+  });
+  await screen.findByText("A · a0123456");
+  const buttons = screen.getAllByRole<HTMLButtonElement>("button", {
+    name: "完成",
+  });
+  expect(buttons).toHaveLength(6);
+  for (const button of buttons) {
+    expect(button.disabled).toBe(true);
+    fireEvent.click(button);
+  }
+  expect(requests.some((r) => r.endsWith("/complete"))).toBe(false);
+  fireEvent.mouseEnter(buttons[0].parentElement!);
+  expect(
+    await screen.findByText("Kubernetes 模式下任务由集群结束"),
+  ).toBeTruthy();
+  const filters = within(screen.getByRole("group", { name: "按状态筛选" }));
+  expect(filters.getByText("已放行 1")).toBeTruthy();
+  fireEvent.click(filters.getByText("取消中 1"));
+  await waitFor(() => expect(screen.queryByText("A · a0123456")).toBeNull());
+  expect(taskRow("c · c0123456").getByText("取消中")).toBeTruthy();
+  fireEvent.click(filters.getByText("失败 1"));
+  await screen.findByText("e · e0123456");
+  expect(taskRow("e · e0123456").getByText("失败")).toBeTruthy();
+});
+
+test("提交结果说明额度已放行和 Job 尚未确认", async () => {
+  renderApp({
+    system,
+    cluster,
+    tasks: async (req) =>
+      Response.json(req.method === "POST" ? admitted : taskPage()),
+  });
+  const form = within(screen.getByRole("region", { name: "提交任务" }));
+  fireEvent.change(form.getByLabelText("名称"), { target: { value: "A" } });
+  fireEvent.change(form.getByLabelText("申请 GPU 数"), {
+    target: { value: "4" },
+  });
+  fireEvent.click(form.getByRole("button", { name: "提交" }));
+  expect(await form.findByText("已放行 A · Job 尚未确认")).toBeTruthy();
+});

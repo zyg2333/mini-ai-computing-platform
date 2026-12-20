@@ -113,7 +113,14 @@ export const emptyList: components["schemas"]["TaskList"] = {
   total: 0,
   page: 1,
   pageSize: 20,
-  statusCounts: { QUEUED: 0, RUNNING: 0, COMPLETED: 0, CANCELED: 0 },
+  statusCounts: {
+    QUEUED: 0,
+    RUNNING: 0,
+    COMPLETED: 0,
+    CANCELED: 0,
+    CANCELING: 0,
+    FAILED: 0,
+  },
 };
 
 /** 只含给定任务的第 1 页，计数按这些任务统计。 */

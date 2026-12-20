@@ -220,6 +220,9 @@ async function run(url, scenario) {
     console.log(prefix, display(result, actual));
     assert.deepEqual(result, expected);
     assert.deepEqual(actual, expectedState);
+    const counts = { QUEUED: 0, RUNNING: 0, CANCELING: 0, COMPLETED: 0, CANCELED: 0, FAILED: 0 };
+    for (const task of Object.values(expectedState.tasks)) counts[task.status]++;
+    assert.deepEqual(list.statusCounts, counts);
     if (before) assert.deepEqual(snapshot, before);
     assert.deepEqual(
       list.items.map(({ name, id }) => [name, id]),

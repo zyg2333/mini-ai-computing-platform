@@ -76,7 +76,7 @@ paths:
             default: desc
         - name: status
           in: query
-          description: 选择一种或多种状态，省略时返回全部状态的任务
+          description: 选择一种或多种状态，省略时返回全部状态的任务。模拟模式也接受 CANCELING 和 FAILED，这两种状态没有匹配项
           style: form
           explode: true
           schema:
@@ -101,7 +101,8 @@ paths:
           $ref: "#/components/responses/500"
     post:
       operationId: submitTask
-      summary: 提交任务，返回放行位置或排队原因
+      summary: 提交任务，返回放行结果或排队原因
+      description: Kubernetes 模式下按最近观测的最大单节点可分配量校验上限，没有合格节点时接受请求并排队。
       requestBody:
         required: true
         content:
@@ -155,7 +156,13 @@ paths:
         "404":
           $ref: "#/components/responses/TaskNotFound"
         "409":
-          $ref: "#/components/responses/StateConflict"
+          description: 模拟模式下任务状态冲突。Kubernetes 模式下所有已存在的任务均返回 COMPLETE_NOT_SUPPORTED
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/StateConflict"
+                  - $ref: "#/components/schemas/CompleteNotSupported"
         "500":
           $ref: "#/components/responses/500"
   /api/tasks/{id}/cancel:
@@ -252,7 +259,7 @@ components:
         admitted:
           type: integer
           minimum: 0
-          description: 已放行额度，即 RUNNING 任务的申请量之和
+          description: 已放行额度，即 RUNNING 和 CANCELING 任务的申请量之和
         remaining:
           type: integer
           minimum: 0
@@ -348,12 +355,18 @@ components:
           type: object
           description: 全部任务的状态计数，不受筛选和分页影响
           additionalProperties: false
-          required: [QUEUED, RUNNING, COMPLETED, CANCELED]
+          required: [QUEUED, RUNNING, CANCELING, COMPLETED, CANCELED, FAILED]
           properties:
             QUEUED:
               type: integer
               minimum: 0
             RUNNING:
+              type: integer
+              minimum: 0
+            CANCELING:
+              type: integer
+              minimum: 0
+            FAILED:
               type: integer
               minimum: 0
             COMPLETED:
@@ -378,7 +391,8 @@ components:
       pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
     TaskStatus:
       type: string
-      enum: [QUEUED, RUNNING, COMPLETED, CANCELED]
+      description: Kubernetes 模式的 RUNNING 表示已放行并取得额度，Pod 运行情况需另行观测
+      enum: [QUEUED, RUNNING, CANCELING, COMPLETED, CANCELED, FAILED]
     TaskOperation:
       type: string
       enum: [complete, cancel]
@@ -410,6 +424,9 @@ components:
         placement:
           $ref: "#/components/schemas/NullablePlacement"
         queueReason:
+          description: |
+            Kubernetes 模式下仅有 INSUFFICIENT_TOTAL 和 BLOCKED_BY_HEAD。
+            申请量超过剩余额度或最大单节点可分配量时均为 INSUFFICIENT_TOTAL。
           type: object
           nullable: true
           required: [kind, totalFree, maxNodeFree]
@@ -419,10 +436,16 @@ components:
               type: string
               enum: [INSUFFICIENT_TOTAL, FRAGMENTED, BLOCKED_BY_HEAD]
             totalFree:
+              description: Kubernetes 模式为剩余额度。模拟模式为全局空闲量，被队头阻塞时为 null
               type: integer
               minimum: 0
               nullable: true
+            maxNodeAllocatable:
+              description: 仅 Kubernetes 模式返回，表示当前最大单节点可分配量，没有合格节点时为 0
+              type: integer
+              minimum: 0
             maxNodeFree:
+              description: 仅模拟模式资源碎片时为单节点最大空闲量，其他情况为 null
               type: integer
               minimum: 0
               nullable: true
@@ -444,7 +467,7 @@ components:
             type: integer
             minimum: 0
     NullablePlacement:
-      description: 与 Placement 相同，不适用时为 null。任务视图中只有 RUNNING 任务有值
+      description: 与 Placement 相同，不适用时为 null。任务视图中只有模拟模式的 RUNNING 任务有值
       type: object
       nullable: true
       required: [nodeName, slots]
@@ -524,7 +547,24 @@ components:
           type: string
           format: date-time
         details:
-          $ref: "#/components/schemas/Placement"
+          description: 模拟模式为槽位放置，Kubernetes 模式为执行轮次与取得的 GPU 额度
+          oneOf:
+            - $ref: "#/components/schemas/Placement"
+            - $ref: "#/components/schemas/TaskQuota"
+    TaskQuota:
+      type: object
+      required: [round, gpus]
+      additionalProperties: false
+      properties:
+        round:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 执行轮次
+        gpus:
+          type: integer
+          minimum: 1
+          description: 本轮任务的 GPU 额度
     EndedEvent:
       type: object
       required: [kind, occurredAt, details]
@@ -622,6 +662,17 @@ components:
               enum: [TASK_NOT_FOUND]
           not:
             required: [details]
+    CompleteNotSupported:
+      allOf:
+        - $ref: "#/components/schemas/Error"
+        - type: object
+          required: [code]
+          properties:
+            code:
+              type: string
+              enum: [COMPLETE_NOT_SUPPORTED]
+          not:
+            required: [details]
     StateConflict:
       allOf:
         - $ref: "#/components/schemas/Error"
@@ -644,7 +695,7 @@ components:
                   $ref: "#/components/schemas/TaskOperation"
     ErrorCode:
       type: string
-      enum: [NOT_FOUND, METHOD_NOT_ALLOWED, INTERNAL, INVALID_ARGUMENT, GPU_REQUEST_EXCEEDS_LIMIT, TASK_NOT_FOUND, STATE_CONFLICT]
+      enum: [NOT_FOUND, METHOD_NOT_ALLOWED, INTERNAL, INVALID_ARGUMENT, GPU_REQUEST_EXCEEDS_LIMIT, TASK_NOT_FOUND, STATE_CONFLICT, COMPLETE_NOT_SUPPORTED]
     Error:
       type: object
       required: [code, message]

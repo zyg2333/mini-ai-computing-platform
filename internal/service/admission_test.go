@@ -204,7 +204,7 @@ func requireAdmittedAt(t *testing.T, task domain.Task, want time.Time) {
 func requireQueued(t *testing.T, task domain.Task, want domain.QueueReason) {
 	t.Helper()
 	if task.Status != domain.Queued || task.Placement != nil || task.AdmittedAt != nil ||
-		task.QueueReason == nil || *task.QueueReason != want {
+		!reflect.DeepEqual(task.QueueReason, &want) {
 		t.Fatalf("%s = %s, reason %+v, want queued with %+v", task.Name, task.Status, task.QueueReason, want)
 	}
 }

@@ -56,7 +56,7 @@ func parseTaskQuery(raw string) (domain.TaskQuery, *apiError) {
 		case "status":
 			status := domain.TaskStatus(value)
 			switch status {
-			case domain.Queued, domain.Running, domain.Completed, domain.Canceled:
+			case domain.Queued, domain.Running, domain.Completed, domain.Canceled, domain.Canceling, domain.Failed:
 				if !slices.Contains(q.Statuses, status) {
 					q.Statuses = append(q.Statuses, status)
 				}

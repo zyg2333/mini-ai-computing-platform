@@ -33,9 +33,10 @@ type placement struct {
 }
 
 type queueReason struct {
-	Kind        domain.QueueReasonKind `json:"kind"`
-	TotalFree   *int                   `json:"totalFree"`
-	MaxNodeFree *int                   `json:"maxNodeFree"`
+	Kind               domain.QueueReasonKind `json:"kind"`
+	TotalFree          *int                   `json:"totalFree"`
+	MaxNodeFree        *int                   `json:"maxNodeFree"`
+	MaxNodeAllocatable *int                   `json:"maxNodeAllocatable,omitempty"`
 }
 
 func viewTask(t domain.Task, observedAt time.Time) taskView {
@@ -48,8 +49,8 @@ func viewTask(t domain.Task, observedAt time.Time) taskView {
 		view.Placement = viewPlacement(*p)
 	}
 	if r := t.QueueReason; r != nil {
-		view.QueueReason = &queueReason{Kind: r.Kind}
-		if r.Kind == domain.InsufficientTotal || r.Kind == domain.Fragmented {
+		view.QueueReason = &queueReason{Kind: r.Kind, MaxNodeAllocatable: r.MaxNodeAllocatable}
+		if r.MaxNodeAllocatable != nil || r.Kind == domain.InsufficientTotal || r.Kind == domain.Fragmented {
 			view.QueueReason.TotalFree = &r.TotalFree
 		}
 		if r.Kind == domain.Fragmented {
@@ -90,6 +91,8 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
 		})
 	case *service.TaskNotFoundError:
 		writeJSON(w, http.StatusNotFound, apiError{Code: "TASK_NOT_FOUND", Message: e.Error()})
+	case *service.CompleteNotSupportedError:
+		writeJSON(w, http.StatusConflict, apiError{Code: "COMPLETE_NOT_SUPPORTED", Message: e.Error()})
 	case *service.StateConflictError:
 		writeJSON(w, http.StatusConflict, apiError{
 			Code: "STATE_CONFLICT", Message: e.Error(),
@@ -182,7 +185,14 @@ func viewEvent(e domain.TaskEvent) (eventView, error) {
 			RequestedGPUs int    `json:"requestedGpus"`
 		}{d.Name, d.RequestedGPUs}
 	case domain.Admitted:
-		view.Details = viewPlacement(slots)
+		if d.Round > 0 {
+			view.Details = struct {
+				Round int64 `json:"round"`
+				GPUs  int   `json:"gpus"`
+			}{d.Round, d.GPUs}
+		} else {
+			view.Details = viewPlacement(slots)
+		}
 	case domain.TaskCompleted, domain.TaskCanceled:
 		// A task canceled from the queue held no slots.
 		var released *placement

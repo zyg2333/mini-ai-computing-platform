@@ -66,7 +66,11 @@ export function Console({ api }: { api: ApiClient }) {
     ...resourceSummary.map(
       ([label, value]) => [label, value, cluster.isRefetchError] as const,
     ),
-    [statusLabels.RUNNING, counts?.RUNNING, tasks.isRefetchError] as const,
+    [
+      kubernetes ? "已放行任务" : statusLabels.RUNNING,
+      counts?.RUNNING,
+      tasks.isRefetchError,
+    ] as const,
     [statusLabels.QUEUED, counts?.QUEUED, tasks.isRefetchError] as const,
   ];
   return (
@@ -112,6 +116,7 @@ export function Console({ api }: { api: ApiClient }) {
         </Panel>
         <Panel title="任务" extra={<QueryTime query={tasks} />}>
           <TaskTable
+            kubernetes={kubernetes}
             query={tasks}
             view={view}
             onViewChange={setView}
@@ -124,6 +129,7 @@ export function Console({ api }: { api: ApiClient }) {
         </Panel>
       </main>
       <TaskDetailDrawer
+        kubernetes={kubernetes}
         query={detail}
         open={openId !== null}
         onClose={() =>

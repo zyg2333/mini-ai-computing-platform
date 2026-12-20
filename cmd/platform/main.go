@@ -149,8 +149,7 @@ func runWith(ctx context.Context, args []string, kube cluster) (err error) {
 
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
-		// Kubernetes mode does not schedule at startup yet.
-		if resumed && cfg.Mode == domain.ModeSim {
+		if resumed {
 			startupLog.InfoContext(ctx, "startup scheduling committed before listen failure", "addr", cfg.Addr)
 		}
 		return fmt.Errorf("listen on %q: %w", cfg.Addr, err)

@@ -48,7 +48,7 @@ test("Kubernetes 模式的资源视图为额度汇总加节点表格，并给出
     "已放行额度",
     "剩余额度",
     "最大单节点可分配",
-    "运行",
+    "已放行任务",
     "排队",
   ]);
   expect(overviewValue("可分配总量").textContent).toBe("6");

@@ -5,6 +5,7 @@ import {
   Popconfirm,
   Table,
   Tag,
+  Tooltip,
   type TableColumnsType,
 } from "antd";
 import { useRef, useState } from "react";
@@ -13,6 +14,7 @@ import type { ApiClient, TaskOperation } from "../../api/client";
 import type { components } from "../../api/schema";
 import {
   localTime,
+  quotaStatusLabels,
   statusColors,
   statusLabels,
   type Task,
@@ -23,7 +25,10 @@ import {
 import { changeFeedback, type TaskAction } from "./feedback";
 import type { TaskListView, useTasks } from "./useTasks";
 
-function columns(view: TaskListView): TableColumnsType<Task> {
+function columns(
+  view: TaskListView,
+  kubernetes: boolean,
+): TableColumnsType<Task> {
   function sortable(key: TaskListView["sort"]) {
     return {
       key,
@@ -56,11 +61,13 @@ function columns(view: TaskListView): TableColumnsType<Task> {
       key: "status",
       width: 130,
       render: (_, task) => (
-        <Tag color={statusColors[task.status]}>{task.status}</Tag>
+        <Tag color={statusColors[task.status]}>
+          {kubernetes ? quotaStatusLabels[task.status] : task.status}
+        </Tag>
       ),
     },
     {
-      title: "位置或排队原因",
+      title: kubernetes ? "执行进展或排队原因" : "位置或排队原因",
       key: "location",
       render: (_, task) => taskLocation(task),
     },
@@ -91,12 +98,16 @@ const filters = [
   "CANCELED",
 ] as const;
 
+const quotaFilters = [...filters, "CANCELING", "FAILED"] as const;
+
 function StatusFilters({
+  kubernetes,
   counts,
   stale,
   selected,
   onSelect,
 }: {
+  kubernetes: boolean;
   counts?: TaskList["statusCounts"];
   stale: boolean;
   selected?: Task["status"];
@@ -110,8 +121,9 @@ function StatusFilters({
       role="group"
       aria-label="按状态筛选"
     >
-      {filters.map((status) => {
-        const label = status ? statusLabels[status] : "全部";
+      {(kubernetes ? quotaFilters : filters).map((status) => {
+        const labels = kubernetes ? quotaStatusLabels : statusLabels;
+        const label = status ? labels[status] : "全部";
         const count = status ? counts?.[status] : total;
         return (
           <Button
@@ -179,6 +191,7 @@ function useTaskActions(api: ApiClient, refresh: () => void) {
 }
 
 export function TaskTable({
+  kubernetes,
   query,
   view,
   onViewChange,
@@ -188,6 +201,7 @@ export function TaskTable({
   onOpenTask,
   onHover,
 }: {
+  kubernetes: boolean;
   query: ReturnType<typeof useTasks>["tasks"];
   view: TaskListView;
   onViewChange: (changes: Partial<TaskListView>) => void;
@@ -199,50 +213,71 @@ export function TaskTable({
   onHover: (id: string | null) => void;
 }) {
   const { run, pending, holder } = useTaskActions(api, refresh);
+  const completionHint = "Kubernetes 模式下任务由集群结束";
   const actions: TableColumnsType<Task>[number] = {
     title: "操作",
     key: "actions",
     width: 128,
     // 点击操作不打开详情。确认框渲染在 body 中，但 React 事件沿组件树冒泡，
-    // 同样会经过这个单元格。终态行没有操作，点击空白处仍打开详情。
+    // 同样会经过这个单元格。模拟模式终态行没有操作，点击空白处仍打开详情。
     onCell: (task) =>
-      isActive(task) ? { onClick: (event) => event.stopPropagation() } : {},
+      kubernetes || isActive(task)
+        ? { onClick: (event) => event.stopPropagation() }
+        : {},
     render: (_, task) => {
-      if (!isActive(task)) return null;
+      if (!kubernetes && !isActive(task)) return null;
       const disabled = pending.includes(task.id);
       return (
         <>
-          {task.status === "RUNNING" && (
-            <Button
-              size="small"
-              type="link"
-              autoInsertSpace={false}
-              disabled={disabled}
-              onClick={() => run(task, "complete")}
-            >
-              完成
-            </Button>
+          {kubernetes ? (
+            <Tooltip title={completionHint}>
+              <span tabIndex={0} aria-label={completionHint}>
+                <Button
+                  size="small"
+                  type="link"
+                  autoInsertSpace={false}
+                  disabled
+                  style={{ pointerEvents: "none" }}
+                >
+                  完成
+                </Button>
+              </span>
+            </Tooltip>
+          ) : (
+            task.status === "RUNNING" && (
+              <Button
+                size="small"
+                type="link"
+                autoInsertSpace={false}
+                disabled={disabled}
+                onClick={() => run(task, "complete")}
+              >
+                完成
+              </Button>
+            )
           )}
-          <Popconfirm
-            disabled={disabled}
-            destroyOnHidden
-            title="确定要取消任务吗？"
-            description={taskLabel(task)}
-            okText="确认取消"
-            okButtonProps={{ danger: true, disabled }}
-            cancelText="保留任务"
-            onConfirm={() => run(task, "cancel")}
-          >
-            <Button
-              size="small"
-              type="link"
-              danger
-              autoInsertSpace={false}
+          {isActive(task) && (
+            <Popconfirm
               disabled={disabled}
+              destroyOnHidden
+              title="确定要取消任务吗？"
+              description={taskLabel(task)}
+              okText="确认取消"
+              okButtonProps={{ danger: true, disabled }}
+              cancelText="保留任务"
+              onConfirm={() => run(task, "cancel")}
             >
-              取消
-            </Button>
-          </Popconfirm>
+              <Button
+                size="small"
+                type="link"
+                danger
+                autoInsertSpace={false}
+                disabled={disabled}
+              >
+                取消
+              </Button>
+            </Popconfirm>
+          )}
         </>
       );
     },
@@ -252,6 +287,7 @@ export function TaskTable({
       {holder}
       <QueryNotice query={query} />
       <StatusFilters
+        kubernetes={kubernetes}
         counts={query.data?.statusCounts}
         stale={query.isRefetchError}
         selected={view.status}
@@ -272,7 +308,7 @@ export function TaskTable({
           tableLayout="fixed"
           dataSource={query.data?.items}
           loading={query.loading}
-          columns={[...columns(view), actions]}
+          columns={[...columns(view, kubernetes), actions]}
           sortDirections={["descend", "ascend", "descend"]}
           onChange={(pagination, _, sorter, { action }) => {
             if (action === "paginate") {

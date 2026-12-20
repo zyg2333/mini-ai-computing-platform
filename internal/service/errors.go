@@ -66,6 +66,12 @@ const (
 	OperationCancel   TaskOperation = "cancel"
 )
 
+type CompleteNotSupportedError struct{}
+
+func (*CompleteNotSupportedError) Error() string {
+	return "Kubernetes 模式下任务由集群结束"
+}
+
 type StateConflictError struct {
 	ID        string
 	Status    domain.TaskStatus

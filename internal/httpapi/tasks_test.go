@@ -107,14 +107,14 @@ func TestDefaultTaskPageCountsAllStatusesAndReturnsNewestTwenty(t *testing.T) {
 	h := newTestPlatform(t).handler(httpapi.Options{})
 	empty := listTasks(t, h)
 	if empty.Items == nil || len(empty.Items) != 0 || empty.Total != 0 ||
-		!reflect.DeepEqual(empty.StatusCounts, map[string]int{"QUEUED": 0, "RUNNING": 0, "COMPLETED": 0, "CANCELED": 0}) {
+		!reflect.DeepEqual(empty.StatusCounts, map[string]int{"QUEUED": 0, "RUNNING": 0, "COMPLETED": 0, "CANCELED": 0, "CANCELING": 0, "FAILED": 0}) {
 		t.Fatalf("empty page = %+v", empty)
 	}
 	// All timestamps tie. Only submission order determines the first page.
 	submissions := submitSingleGPUTasks(t, h, 25)
 	page := listTasks(t, h)
 	if page.Page != 1 || page.PageSize != 20 || len(page.Items) != 20 || page.Total != 25 ||
-		!reflect.DeepEqual(page.StatusCounts, map[string]int{"QUEUED": 19, "RUNNING": 6, "COMPLETED": 0, "CANCELED": 0}) {
+		!reflect.DeepEqual(page.StatusCounts, map[string]int{"QUEUED": 19, "RUNNING": 6, "COMPLETED": 0, "CANCELED": 0, "CANCELING": 0, "FAILED": 0}) {
 		t.Fatalf("default page = %+v", page)
 	}
 	for i, task := range page.Items {
@@ -145,7 +145,7 @@ func TestTaskListFiltersBeforePagingButCountsAllStatuses(t *testing.T) {
 	second := listTasksWith(t, h, "status=QUEUED&status=RUNNING&page=2")
 	completed := listTasksWith(t, h, "status=COMPLETED")
 	queued := listTasksWith(t, h, "status=QUEUED&status=QUEUED&pageSize=100")
-	want := map[string]int{"QUEUED": 17, "RUNNING": 6, "COMPLETED": 1, "CANCELED": 1}
+	want := map[string]int{"QUEUED": 17, "RUNNING": 6, "COMPLETED": 1, "CANCELED": 1, "CANCELING": 0, "FAILED": 0}
 	for _, page := range []taskList{all, active, second, completed, queued} {
 		if !reflect.DeepEqual(page.StatusCounts, want) {
 			t.Errorf("statusCounts = %v, want %v", page.StatusCounts, want)
@@ -192,12 +192,22 @@ func TestTaskListBreaksTiesBySubmissionSequence(t *testing.T) {
 	}
 }
 
+func TestSimAcceptsKubernetesStatusFilters(t *testing.T) {
+	h := newTestPlatform(t).handler(httpapi.Options{})
+	submitTask(t, h, "active", 1)
+	for _, query := range []string{"status=CANCELING", "status=FAILED", "status=CANCELING&status=FAILED"} {
+		if page := listTasksWith(t, h, query); page.Total != 0 || len(page.Items) != 0 || page.StatusCounts["RUNNING"] != 1 {
+			t.Errorf("%s returned %+v", query, page)
+		}
+	}
+}
+
 func TestTaskListRejectsInvalidQueryParameters(t *testing.T) {
 	h := newTestPlatform(t).handler(httpapi.Options{})
 	for _, query := range []string{
 		"pageSize=0", "pageSize=101", "pageSize=1.5", "page=0", "page=-1", "page=",
 		"page=1&page=2", "page=9223372036854775808", "sort=name", "order=up",
-		"status=FAILED", "status=QUEUED&status=FAILED", "status=", "unknown=1", "sort=%zz",
+		"status=UNKNOWN", "status=QUEUED&status=UNKNOWN", "status=", "unknown=1", "sort=%zz",
 	} {
 		t.Run(query, func(t *testing.T) {
 			field, _, _ := strings.Cut(query, "=")

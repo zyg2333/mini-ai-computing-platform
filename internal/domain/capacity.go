@@ -30,7 +30,7 @@ func (c ClusterCapacity) TotalAllocatable() int {
 // Remaining is the quota left after admitted GPUs. It never drops below zero,
 // even after capacity falls under the admitted quota.
 func (c ClusterCapacity) Remaining(admitted int) int {
-	return max(c.TotalAllocatable()-admitted, 0)
+	return c.Quota(admitted).Remaining()
 }
 
 // MaxNodeAllocatable is zero when no node is eligible.
@@ -42,4 +42,23 @@ func (c ClusterCapacity) MaxNodeAllocatable() int {
 		}
 	}
 	return largest
+}
+
+// Quota contains all the capacity information needed for admission without placement.
+type Quota struct {
+	TotalAllocatable   int
+	MaxNodeAllocatable int
+	Admitted           int
+}
+
+func (c ClusterCapacity) Quota(admitted int) Quota {
+	return Quota{TotalAllocatable: c.TotalAllocatable(), MaxNodeAllocatable: c.MaxNodeAllocatable(), Admitted: admitted}
+}
+
+func (q Quota) Remaining() int {
+	return max(q.TotalAllocatable-q.Admitted, 0)
+}
+
+func (q Quota) Fits(gpus int) bool {
+	return gpus <= q.Remaining() && gpus <= q.MaxNodeAllocatable
 }

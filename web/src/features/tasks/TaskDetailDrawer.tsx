@@ -6,6 +6,7 @@ import { useMediaQuery } from "../../lib/useMediaQuery";
 import {
   localTime,
   slotsText,
+  quotaStatusLabels,
   statusColors,
   taskLocation,
   waitDuration,
@@ -26,7 +27,9 @@ function eventText(event: TaskEvent) {
     case "SUBMITTED":
       return `${event.details.name}，申请 ${event.details.requestedGpus} 个 GPU`;
     case "ADMITTED":
-      return slotsText(event.details);
+      return "round" in event.details
+        ? `第 ${event.details.round} 轮，取得 ${event.details.gpus} 个 GPU 额度`
+        : slotsText(event.details);
     default: {
       const { released } = event.details;
       return released ? `归还 ${slotsText(released)}` : "未占用资源";
@@ -40,10 +43,12 @@ function eventText(event: TaskEvent) {
  * 半屏面板。断点与 global.css 中 `.page.detail-open` 的相同。
  */
 export function TaskDetailDrawer({
+  kubernetes,
   query,
   open,
   onClose,
 }: {
+  kubernetes: boolean;
   query: FreshQuery<TaskDetail>;
   open: boolean;
   onClose: () => void;
@@ -71,8 +76,10 @@ export function TaskDetailDrawer({
             {task.id}
           </Typography.Text>
           <div className="task-state">
-            <Tag color={statusColors[task.status]}>{task.status}</Tag>
-            {(task.placement || task.queueReason) && (
+            <Tag color={statusColors[task.status]}>
+              {kubernetes ? quotaStatusLabels[task.status] : task.status}
+            </Tag>
+            {(task.status === "RUNNING" || task.queueReason) && (
               <span>{taskLocation(task)}</span>
             )}
           </div>

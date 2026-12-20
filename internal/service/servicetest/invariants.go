@@ -152,3 +152,37 @@ func checkTaskHistory(t *testing.T, task domain.Task, history []domain.TaskEvent
 		t.Errorf("I6: %s released %+v, assigned %+v", task.ID, end.Details, assigned)
 	}
 }
+
+// CheckQuotaInvariants reconciles the resource view with individual tasks
+// without using the scheduler or the store's aggregate. Call between writes.
+func CheckQuotaInvariants(t *testing.T, svc *service.Service) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	tasks, err := svc.ListTasks(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held int
+	for _, task := range tasks {
+		if task.Placement != nil {
+			t.Errorf("Kubernetes task %s owns slots: %+v", task.ID, task.Placement)
+		}
+		if task.Status == domain.Running || task.Status == domain.Canceling {
+			held += task.RequestedGPUs
+		}
+	}
+	view, err := svc.QuotaCluster(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, node := range view.Capacity.Nodes {
+		if node.Eligible {
+			total += node.AllocatableGPUs
+		}
+	}
+	if view.Admitted != held || view.Remaining() != max(0, total-held) {
+		t.Errorf("admitted %d, remaining %d for %d held out of %d", view.Admitted, view.Remaining(), held, total)
+	}
+}

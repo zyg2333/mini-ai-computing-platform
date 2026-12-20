@@ -37,9 +37,18 @@ func (s *Service) endTask(ctx context.Context, id string, target domain.TaskStat
 			rejection = &TaskNotFoundError{ID: id}
 			return rejection
 		}
+		if s.mode == domain.ModeK8s && operation == OperationComplete {
+			rejection = &CompleteNotSupportedError{}
+			return rejection
+		}
 		current := tasks[0]
+		// Only queued tasks can be canceled synchronously in Kubernetes mode.
+		if s.mode == domain.ModeK8s && current.Status == domain.Canceling {
+			rejection = &StateConflictError{ID: id, Status: current.Status, Operation: operation}
+			return rejection
+		}
 		result.Task = current
-		result.Changed, err = result.Task.EndAs(target)
+		result.Changed, err = result.Task.EndAs(s.mode, target)
 		if err != nil {
 			rejection = &StateConflictError{ID: id, Status: current.Status, Operation: operation}
 			return rejection

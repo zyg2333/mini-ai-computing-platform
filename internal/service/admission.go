@@ -27,11 +27,11 @@ func (s *Service) Submit(ctx context.Context, rawName string, gpus int) (domain.
 	var task domain.Task
 	var rejection error
 	err = s.db.Write(ctx, func(tx *store.Tx) error {
-		limit, err := tx.MaxNodeCapacity(ctx)
+		limit, err := s.submissionLimit(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if gpus > limit {
+		if limit > 0 && gpus > limit {
 			rejection = &LimitExceededError{Limit: limit}
 			return rejection
 		}
@@ -46,7 +46,7 @@ func (s *Service) Submit(ctx context.Context, rawName string, gpus int) (domain.
 			ID: id, Name: name, RequestedGPUs: gpus,
 			SubmittedAt: s.now().UTC(),
 		}
-		if err := task.TransitionTo(domain.Queued); err != nil {
+		if err := task.TransitionTo(s.mode, domain.Queued); err != nil {
 			return err
 		}
 		if err := tx.InsertTask(ctx, task); err != nil {
@@ -60,9 +60,26 @@ func (s *Service) Submit(ctx context.Context, rawName string, gpus int) (domain.
 	return task, nil
 }
 
+func (s *Service) submissionLimit(ctx context.Context, tx *store.Tx) (int, error) {
+	if s.mode != domain.ModeK8s {
+		return tx.MaxNodeCapacity(ctx)
+	}
+	capacity := s.capacity
+	if capacity == nil {
+		return 0, errors.New("cluster capacity is not initialized")
+	}
+	return capacity.MaxNodeAllocatable(), nil
+}
+
 // schedule uses the caller's write transaction and timestamp for the whole round.
 // On submission it also fills in the new task's state at the end of the round.
 func (s *Service) schedule(ctx context.Context, tx *store.Tx, at time.Time, submitted *domain.Task) error {
+	if s.mode == domain.ModeK8s {
+		if s.capacity == nil {
+			return errors.New("cluster capacity is not initialized")
+		}
+		return s.scheduleQuota(ctx, tx, *s.capacity, at, submitted)
+	}
 	nodes, err := tx.NodeOccupancy(ctx)
 	if err != nil {
 		return err
@@ -77,7 +94,7 @@ func (s *Service) schedule(ctx context.Context, tx *store.Tx, at time.Time, subm
 	}
 	for _, admission := range result.Admissions {
 		admitted := admission.Task
-		if err := admitted.TransitionTo(domain.Running); err != nil {
+		if err := admitted.TransitionTo(s.mode, domain.Running); err != nil {
 			return err
 		}
 		if err := tx.Admit(ctx, admitted.ID, admission.Placement, at); err != nil {
@@ -87,6 +104,34 @@ func (s *Service) schedule(ctx context.Context, tx *store.Tx, at time.Time, subm
 			*submitted = admitted
 			submitted.AdmittedAt = &at
 			submitted.Placement = &admission.Placement
+		}
+	}
+	return nil
+}
+
+func (s *Service) scheduleQuota(ctx context.Context, tx *store.Tx, capacity domain.ClusterCapacity, at time.Time, submitted *domain.Task) error {
+	queue, err := tx.Queue(ctx)
+	if err != nil || len(queue) == 0 {
+		return err
+	}
+	admitted, err := tx.AdmittedGPUs(ctx)
+	if err != nil {
+		return err
+	}
+	result := scheduler.ScheduleQuota(capacity.Quota(admitted), queue, s.policies.Queue)
+	if submitted != nil {
+		submitted.QueueReason = result.Reasons[submitted.ID]
+	}
+	for _, task := range result.Admissions {
+		if err := task.TransitionTo(domain.ModeK8s, domain.Running); err != nil {
+			return err
+		}
+		task.AdmittedAt, task.Round = &at, 1
+		if err := tx.AdmitQuota(ctx, task); err != nil {
+			return err
+		}
+		if submitted != nil && task.ID == submitted.ID {
+			*submitted = task
 		}
 	}
 	return nil

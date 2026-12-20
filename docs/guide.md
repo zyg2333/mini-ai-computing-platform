@@ -24,7 +24,7 @@ make deps
 make run
 ```
 
-这条命令先构建前后端，再由 Go 监听 `:8080`，同时提供页面和 API。看到 `platform started` 后，打开 [http://localhost:8080/](http://localhost:8080/)。首页顶栏应显示“已连接”、Git 版本、`schema v1`，以及“模拟模式 | 可运行优先 | Best Fit”。首次业务迁移会创建平台元信息、节点、槽位、任务和任务事件表。
+这条命令先构建前后端，再由 Go 监听 `:8080`，同时提供页面和 API。看到 `platform started` 后，打开 [http://localhost:8080/](http://localhost:8080/)。首页顶栏应显示“已连接”、Git 版本、`schema v2`，以及“模拟模式 | 可运行优先 | Best Fit”。首次业务迁移会创建平台元信息、节点、槽位、任务和任务事件表。
 
 | 地址 | 正常结果 |
 |---|---|

@@ -19,7 +19,7 @@
 | 自动化测试 | 已完成 | [验证对照表](docs/verification.md) · [测试方法](#测试方法) · [CI 工作流](.github/workflows/ci.yml) · [任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) | REQ-007、REQ-018、REQ-019 |
 | Kubernetes 设计说明 | 已完成 | [Kubernetes 设计说明摘要与分工图](docs/k8s-design.md#摘要) · [独立 Job YAML](docs/k8s-design.md#独立示例) | REQ-008 |
 | AI 使用说明 | 已完成 | [AI 使用说明](docs/ai-usage.md) | REQ-011 |
-| 选定的深入方向（Kubernetes 执行模式） | 进行中 | [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md)（设计与 Job 映射已完成，派发、回写与对账开发中） | REQ-021 |
+| 选定的深入方向（Kubernetes 执行模式） | 进行中 | [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md)（已实现资源观测和按额度放行，派发、回写与对账开发中） | REQ-021 |
 
 ## 快速开始
 
@@ -49,7 +49,7 @@ make run
 
 看到 `platform started` 后打开 [http://localhost:8080/](http://localhost:8080/)。成功时应看到：
 
-- 首页顶栏显示“已连接”、Git 版本、`schema v1` 以及“模拟模式 | 可运行优先 | Best Fit”。
+- 首页顶栏显示“已连接”、Git 版本、`schema v2` 以及“模拟模式 | 可运行优先 | Best Fit”。
 - 概览区显示总容量 6、全局空闲 6、单节点最多空闲 4；节点占用区显示默认拓扑 `node-a`（4 GPU）和 `node-b`（2 GPU），全部槽位空闲。
 - 提交表单可直接提交任务并观察状态、槽位归属和排队原因。按 **Ctrl+C** 停止服务。
 
@@ -138,10 +138,10 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 
 ## 已知限制与未完成项
 
-- **Kubernetes 执行模式（进行中）**：独立门禁程序可以创建或认领 Job、观察集群变化、只读核对任务状态。Job 的截止时间、终止宽限和删除保护已在本地 kind 模拟 GPU 集群上验证（[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)、[Job 集群实验证据](docs/evidence/k8s-design.md)）。平台已能按指定的 kubeconfig 上下文连接集群，检查命名空间，等 Node、Job、Pod 观测首次同步后再开放端口，并在控制台中显示合格节点的额度汇总、节点表格和最近一次观测时间，节点变化后随之更新。平台仍只运行模拟任务，`--mode=k8s` 会拒绝启动。
-  - **原因**：平台尚未按额度放行任务，也未接入任务派发、结果回写和取消清理。
-  - **风险**：当前尚未验证平台与集群之间的双写收敛和重启对账；此外模拟 GPU 不含 device plugin，无法证明真实 GPU 设备分配可用。
-  - **下一步**：先按额度放行任务，再验证派发、结果回写（完成或失败）与取消清理。这三条路径都有 kind 实测证据后开放 `--mode=k8s`，届时仅支持在本机运行，不支持容器内运行；再补崩溃恢复、外部删除和重启对账的证据。被放行但 Pod 一直 Pending 的任务会占住额度，以截止时间到期失败兜底。
+- **Kubernetes 执行模式（进行中）**：独立门禁程序可以创建或认领 Job、观察集群变化、只读核对任务状态。Job 的截止时间、终止宽限和删除保护已在本地 kind 模拟 GPU 集群上验证（[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)、[Job 集群实验证据](docs/evidence/k8s-design.md)）。平台已能按指定上下文连接集群，在监听端口前同步观测，并在控制台显示节点和 GPU 额度。任务按剩余额度和最大单节点可分配量放行。控制台用“已放行”和“Job 尚未确认”区分平台放行与实际运行。节点容量下降时保留已放行任务，剩余额度最低为 0。
+  - **开放条件**　平台还不会创建 Job、回写结果或清理已放行的任务。Kubernetes 模式不支持手动完成，目前 `--mode=k8s` 仍会拒绝启动。
+  - **风险**　没有合格节点时平台接受申请并排队。节点恢复后，超过最大单节点可分配量的申请仍显示“总量不足”，只能等扩容或取消，严格先来时还会阻塞后续任务。平台与集群之间的双写收敛和重启对账尚未验证，模拟 GPU 也无法证明真实 GPU 设备分配可用。
+  - **下一步**　接入 Job 派发和 Pod 观测，再验证成功与失败回写、取消清理。四条路径都有 kind 实测证据后开放本机启动，继续补充崩溃恢复、外部删除和重启对账证据。一直 Pending 的任务会占住额度，计划通过截止时间限制等待。
 - **SQLite 轮询与写入并发读延迟（未测量）**：任务可靠性验证覆盖了单机并发完成/取消、事务回滚、重启恢复和四种植入缺陷，但未测量多客户端轮询与写入并发时的 SQLite 读延迟，也未覆盖进程强杀、断电、并发提交及 HTTP/页面层并发（见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)）。
   - **原因**：当前存储使用单连接 SQLite 简化写串行化。Kubernetes 模式的观测写入只在 Job、Pod 状态变化时发生，并由单个 worker 串行执行，写入频率有上限，因此不再安排这项实验。
   - **风险**：在大量历史任务和高频轮询叠加持续写入时，单连接可能抬高查询读延迟。

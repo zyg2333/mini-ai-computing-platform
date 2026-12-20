@@ -260,8 +260,7 @@ func TestRunLogsIgnoredSimulationFlagsInKubernetesMode(t *testing.T) {
 	}
 }
 
-// seedKubernetesDatabase saves Kubernetes mode and queued tasks. Submission
-// cannot queue them until quota admission exists, so they are inserted directly.
+// With no eligible nodes every submission queues.
 func seedKubernetesDatabase(t *testing.T, path string, gpus ...int) servicetest.Snapshot {
 	t.Helper()
 	db, err := store.Open(t.Context(), path, store.Migrations())
@@ -276,24 +275,16 @@ func seedKubernetesDatabase(t *testing.T, path string, gpus ...int) servicetest.
 	if err := svc.Start(t.Context(), domain.ModeK8s, nil); err != nil {
 		t.Fatal(err)
 	}
-	err = db.Write(t.Context(), func(tx *store.Tx) error {
-		for i, n := range gpus {
-			id := fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1)
-			task := domain.Task{ID: id, Name: fmt.Sprintf("T%d", i), RequestedGPUs: n, Status: domain.Queued,
-				SubmittedAt: time.Unix(int64(i), 0).UTC()}
-			if err := tx.InsertTask(t.Context(), task); err != nil {
-				return err
-			}
+	for i, n := range gpus {
+		if _, err := svc.Submit(t.Context(), fmt.Sprintf("T%d", i), n); err != nil {
+			t.Fatal(err)
 		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
+	servicetest.CheckQuotaInvariants(t, svc)
 	return readKubernetesSnapshot(t, path)
 }
 
-// Slot invariants do not apply to a Kubernetes database, so only read it.
+// Inspect persisted state without starting another scheduling round.
 func readKubernetesSnapshot(t *testing.T, path string) servicetest.Snapshot {
 	t.Helper()
 	db, err := store.Open(t.Context(), path, store.Migrations())
@@ -365,4 +356,55 @@ func TestRunReturnsCleanlyOnSignalInKubernetesMode(t *testing.T) {
 	if got := readKubernetesSnapshot(t, path); len(got.Tasks) != 0 {
 		t.Fatalf("unexpected tasks %+v", got.Tasks)
 	}
+}
+
+func TestKubernetesStartupSchedulesBeforeListen(t *testing.T) {
+	t.Setenv(previewEnv, "1")
+	path := filepath.Join(t.TempDir(), "platform.db")
+	seedKubernetesDatabase(t, path, 4, 2, 1)
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	client := fakeCluster(gpuNode("gpu-4", true, 4), gpuNode("gpu-2", true, 2))
+	output := captureStderr(t, func() {
+		err = runWith(t.Context(), k8sFlags("--db", path, "--addr", occupied.Addr().String()), connect(client))
+	})
+	if !errors.Is(err, syscall.EADDRINUSE) || !strings.Contains(output, "startup scheduling committed before listen failure") {
+		t.Errorf("startup error %v, log %q", err, output)
+	}
+	got := readKubernetesSnapshot(t, path)
+	if len(got.Tasks) != 3 || got.Tasks[0].Status != domain.Running || got.Tasks[1].Status != domain.Running || got.Tasks[2].Status != domain.Queued {
+		t.Fatalf("startup scheduling: %+v", got.Tasks)
+	}
+}
+
+func TestKubernetesFirstSubmissionUsesInitialNodeLimit(t *testing.T) {
+	t.Setenv(previewEnv, "1")
+	client := fakeCluster(gpuNode("gpu-4", true, 4), gpuNode("gpu-2", true, 2))
+	check := func(ctx context.Context, addr string) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/api/tasks", strings.NewReader(`{"name":"X","requestedGpus":5}`))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := startupClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		var got struct {
+			Code    string
+			Details struct{ Limit int }
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
+			return err
+		}
+		if resp.StatusCode != 400 || got.Code != "GPU_REQUEST_EXCEEDS_LIMIT" || got.Details.Limit != 4 {
+			return fmt.Errorf("first submission returned %d %+v", resp.StatusCode, got)
+		}
+		return nil
+	}
+	requireStartupWith(t, connect(client), check, filepath.Join(t.TempDir(), "platform.db"), k8sFlags()...)
 }

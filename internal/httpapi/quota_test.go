@@ -1,0 +1,133 @@
+package httpapi_test
+
+import (
+	"net/http/httptest"
+	"reflect"
+	"testing"
+
+	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/service/servicetest"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
+)
+
+func TestQuotaAdmissionContract(t *testing.T) {
+	p := newTestPlatform(t, "--mode=k8s", "--kube-context=test")
+	h := p.handler(httpapi.Options{})
+	assertOverLimit(t, h, `{"name":"X","requestedGpus":5}`, 4)
+	a := submitTask(t, h, "A", 4)
+	b := submitTask(t, h, "B", 2)
+	c := submitTask(t, h, "C", 1)
+	if a.Status != "RUNNING" || a.Placement != nil || b.Status != "RUNNING" || b.Placement != nil || c.Status != "QUEUED" {
+		t.Fatalf("unexpected admissions: %+v %+v %+v", a, b, c)
+	}
+	detail := getTaskDetail(t, h, a.ID)
+	if len(detail.Events) != 2 || detail.Events[1].Kind != "ADMITTED" || string(compactEvents(t, detail.Events)[1].Details) != `{"gpus":4,"round":1}` {
+		t.Fatalf("events: %+v", detail.Events)
+	}
+	want := map[string]int{"QUEUED": 1, "RUNNING": 2, "CANCELING": 0, "FAILED": 0, "CANCELED": 0, "COMPLETED": 0}
+	if page := listTasksWith(t, h, "status=RUNNING"); !reflect.DeepEqual(page.StatusCounts, want) || page.Total != 2 {
+		t.Fatalf("filtered list: %+v", page)
+	}
+	servicetest.CheckQuotaInvariants(t, p.tasks)
+}
+
+func TestQuotaQueueReasonContract(t *testing.T) {
+	for _, policy := range []string{"strict-fifo", "runnable-first"} {
+		t.Run(policy, func(t *testing.T) {
+			p := newTestPlatform(t, "--mode=k8s", "--kube-context=test", "--queue-policy="+policy)
+			h := p.handler(httpapi.Options{})
+			if err := p.tasks.UpdateCapacity(t.Context(), domain.ClusterCapacity{ObservedAt: testCapacity.ObservedAt}); err != nil {
+				t.Fatal(err)
+			}
+			var x struct {
+				ID, Status  string
+				QueueReason map[string]any
+			}
+			postTask(t, h, `{"name":"X","requestedGpus":5}`, 201, &x)
+			reason := func(kind string, remaining, maxNode float64) map[string]any {
+				return map[string]any{"kind": kind, "totalFree": remaining, "maxNodeFree": nil, "maxNodeAllocatable": maxNode}
+			}
+			if x.Status != "QUEUED" || !reflect.DeepEqual(x.QueueReason, reason("INSUFFICIENT_TOTAL", 0, 0)) {
+				t.Fatalf("without nodes: %+v", x)
+			}
+			y := submitTask(t, h, "Y", 1)
+			if y.Status != "QUEUED" {
+				t.Fatalf("Y = %+v", y)
+			}
+			if err := p.tasks.UpdateCapacity(t.Context(), testCapacity); err != nil {
+				t.Fatal(err)
+			}
+			var page struct {
+				Items []struct {
+					Status      string
+					QueueReason map[string]any
+				}
+			}
+			serveContractJSON(t, h, httptest.NewRequest("GET", "/api/tasks?order=asc", nil), &page)
+			left := 5.0
+			if len(page.Items) != 2 {
+				t.Fatalf("page: %+v", page)
+			}
+			if policy == "strict-fifo" {
+				left = 6
+				if page.Items[1].Status != "QUEUED" || !reflect.DeepEqual(page.Items[1].QueueReason, reason("BLOCKED_BY_HEAD", 6, 4)) {
+					t.Errorf("blocked Y: %+v", page.Items[1])
+				}
+			} else if page.Items[1].Status != "RUNNING" {
+				t.Errorf("Y: %+v", page.Items[1])
+			}
+			if page.Items[0].Status != "QUEUED" || !reflect.DeepEqual(page.Items[0].QueueReason, reason("INSUFFICIENT_TOTAL", left, 4)) {
+				t.Errorf("oversized X: %+v", page.Items[0])
+			}
+			servicetest.CheckQuotaInvariants(t, p.tasks)
+		})
+	}
+}
+
+// Until the cluster can report outcomes and accept cancellation requests,
+// seed those states directly, then exercise the public API.
+func TestKubernetesCompleteRejectsEveryExistingStatusBeforeConflicts(t *testing.T) {
+	p := newTestPlatform(t, "--mode=k8s", "--kube-context=test")
+	h := p.handler(httpapi.Options{})
+	ctx := t.Context()
+	if err := p.db.Write(ctx, func(tx *store.Tx) error {
+		for id, status := range map[string]domain.TaskStatus{
+			"00000000-0000-4000-8000-000000000101": domain.Canceling,
+			"00000000-0000-4000-8000-000000000102": domain.Completed,
+			"00000000-0000-4000-8000-000000000103": domain.Failed,
+			"00000000-0000-4000-8000-000000000104": domain.Canceled,
+		} {
+			if err := tx.InsertTask(ctx, domain.Task{ID: id, Name: string(status), Status: status, RequestedGPUs: 2, SubmittedAt: testCapacity.ObservedAt}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	submitTask(t, h, "A", 4)
+	submitTask(t, h, "B", 1)
+	before := listTasks(t, h)
+	for _, status := range []string{"QUEUED", "RUNNING", "CANCELING", "COMPLETED", "FAILED", "CANCELED"} {
+		page := listTasksWith(t, h, "status="+status)
+		if page.Total != 1 || page.Items[0].Status != status || page.StatusCounts[status] != 1 {
+			t.Fatalf("filter %s: %+v", status, page)
+		}
+		id := page.Items[0].ID
+		var body struct{ Code string }
+		req := httptest.NewRequest("POST", "/api/tasks/"+id+"/complete", nil)
+		if code := serveContractJSON(t, h, req, &body); code != 409 || body.Code != "COMPLETE_NOT_SUPPORTED" {
+			t.Errorf("complete %s: %d %+v", status, code, body)
+		}
+	}
+	var body struct{ Code string }
+	req := httptest.NewRequest("POST", "/api/tasks/00000000-0000-4000-8000-000000000999/complete", nil)
+	if code := serveContractJSON(t, h, req, &body); code != 404 || body.Code != "TASK_NOT_FOUND" {
+		t.Errorf("unknown task: %d %+v", code, body)
+	}
+	if got := listTasks(t, h); !reflect.DeepEqual(got, before) {
+		t.Errorf("completion changed tasks: %+v", got)
+	}
+	servicetest.CheckQuotaInvariants(t, p.tasks)
+}
