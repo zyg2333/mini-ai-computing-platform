@@ -4,7 +4,7 @@
 
 ## 环境与复跑
 
-2026-12-20，WSL2，Docker 29.10.2，kind v0.33.0，节点镜像 `kindest/node:v1.37.0`，kubectl v1.37.4，Node.js v24.14.1。专用 `mini-ai-gate` 集群的控制面带 NoSchedule 污点，两个工作节点的模拟 GPU 容量和可分配量分别为 4/4、2/2。三个节点均预装 S1 指定的 BusyBox digest。没有 device plugin 或真实 GPU。
+2026-12-20，WSL2，Docker 29.10.2，kind v0.33.0，节点镜像 `kindest/node:v1.37.0`，kubectl v1.37.4，Node.js v24.14.1。专用 `mini-ai-gate` 集群的控制面带 NoSchedule 污点，两个工作节点的模拟 GPU 容量和可分配量分别为 4/4、2/2。三个节点均预装 S1、S2 共用的 BusyBox digest。没有 device plugin 或真实 GPU。
 
 在仓库根目录用 Bash 执行。若还没有专用集群，先按[门禁的从零复跑](k8s-gate.md#从零复跑)建群并保留。已有集群可直接执行下面的命令。默认依次运行实验 1、3、2，约需 9 分钟。后两条分别演练 S1 和 S2 在记录 UID 前中断的清理。
 
@@ -15,7 +15,7 @@ scripts/kind/test-design.sh "$(date +%Y%m%d%H%M%S)" --interrupt
 scripts/kind/test-design.sh "$(date +%Y%m%d%H%M%S)" --interrupt-ttl
 ```
 
-[入口](../../scripts/kind/test-design.sh)核对当前 context，并向 kind 重新获取专用凭据。运行编号至少三位且不重复。原始输出在本地 `.local/reports/k8s-design/<运行编号>/`，含 `run.log`、`nodes.json`、提交副本、API 响应、带接收时间的 Pod watch 事件和清理快照。以下时刻均为 UTC。
+[入口](../../scripts/kind/test-design.sh)核对当前 context，并向 kind 重新获取专用凭据。运行编号至少三位且不重复。原始输出在本地 `.local/reports/k8s-design/<运行编号>/`，含 `run.log`、`nodes.json`、提交副本、API 响应、带接收时间的 Pod watch 事件和清理快照。实验 2 另存 Job watch 事件（`ttl.jobs.jsonl`）与解除保护的请求和响应（正常观察用 `ttl.patch.json`，退出清理用 `cleanup.patch.json`）。以下时刻均为 UTC。
 
 入口在缺少 `mini-ai-platform` 命名空间时创建它。[实验脚本](../../scripts/kind/design.mjs)在每项实验前检查同名 Job 和带平台托管者标签的命名空间资源，发现冲突就停止。脚本只给提交副本中的 Job 和 Pod 模板添加本轮随机标签 `mini-ai-platform.io/design-run`。从创建前空 Pod 列表的资源版本开始 watch，按所属 Job 的 UID 核对归属。删除前核对名称、归属标签和 UID，并在后台级联删除请求中携带 UID 前置条件。每项结束时检查本轮 Job 和 Pod 均已消失，再核对节点。脚本保留命名空间和集群供复跑。本次取证结束后已用门禁的 `scripts/kind/clean.sh` 删除专用集群，原有的 `kind` 集群未改动。
 
@@ -119,13 +119,21 @@ TTL 控制器发起前台级联删除时，`foregroundDeletion` 也能暂时保�
 
 **022 通过。** 运行 `scripts/kind/test-design.sh 022`。实验 1、3 通过。S2 于 09:13:14 正常完成，09:18:14 出现删除时间戳。09:18:14.017 收到 Pod DELETED，09:18:14.022 只剩 `result-sync`。从 09:18:14.473 到 09:18:44.474，Job 在无关联 Pod、仅有这一项保护的状态下保留了 30.001 秒。09:18:45.454 发起 patch，09:18:45.891 收到同一 Job 的 DELETED，间隔 437 毫秒。三项清理均无残留，节点校验通过。
 
+## 审查后复测（023、024）
+
+2026-12-20，`scripts/kind/test-design.sh 023 --interrupt-ttl` 通过。找回 S2 的 UID 后，脚本移除保护，按 patch 响应的删除状态决定是否继续发起删除。对照 Job 的 UID 未变，两次清理均无残留。
+
+`scripts/kind/test-design.sh 024` 三项均通过。S2 于 09:37:14 完成，09:42:14 出现删除时间戳。09:42:14.030 收到 Pod DELETED，09:42:14.036 只剩 `result-sync`。两次复查间隔 30.001 秒，09:42:44.635 发起 patch，09:42:44.761 收到 Job DELETED，间隔 126 毫秒。三项清理均无残留，节点校验通过。
+
+现场脚本按 UID 等待所有已观察到的 Pod 删除，再查询关联 Pod。若 patch 后 60 秒未收到 Job DELETED，脚本仍保存 `ttl.gone.json`。核对器用 `queriedAt` 判断查询是否在时限到达后发起。此时仍查到原 UID 才能据此判定失败，空列表或同名不同 UID 无法确定删除时刻。若留存期内已确认 Job 消失，直接判定失败。多 Pod、超时、提前消失及 TTL 与清理并发的情形均只在离线模拟中核对。
+
 ## 离线核对与未验证项
 
 运行 `node --test scripts/kind/design-deadline.test.mjs scripts/kind/check-design.test.mjs` 可离线核对判据。`make test` 已包含这些测试。300 秒未出现失败条件的情形用模拟时钟验证。Job 查询和 Pending 排查共用观察时限，耗尽时间时保留最近一次成功查询的 Job。此时脚本在清理前停止 watch，离线核对先报告缺少失败条件。判定通过仍要求完整的 Pod 事件和原因一致的最终失败条件。
 
 若宿主机校时导致 Pod 观察时间回退，核对器会拒绝这组证据。请在时钟稳定后用新编号复跑。010 的回退发生在中断演练的对照清理阶段，未用于实验 1、3 的计时。
 
-保留本地原始输出时，可用[核对脚本](../../scripts/kind/check-design.mjs)重算三个判据。下例使用 022，也可换成 019 或新一轮的编号。011、013、017 只含前两项。
+保留本地原始输出时，可用[核对脚本](../../scripts/kind/check-design.mjs)重算三个判据。下例使用 022，也可换成 019、024 或新一轮的编号。011、013、017 只含前两项。
 
 ```bash
 node scripts/kind/check-design.mjs .local/reports/k8s-design/022 deadline

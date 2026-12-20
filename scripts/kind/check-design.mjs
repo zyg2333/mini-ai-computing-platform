@@ -24,14 +24,14 @@ function readEvents(file) {
     return history;
 }
 
-function podHistory(job, expectedGPUs) {
+function podHistory(job, expectedGPUs, { singlePod = true } = {}) {
     const before = json(stage + ".before");
     assert.deepEqual(before.items, []);
     assert.ok(before.metadata.resourceVersion, "missing pre-create resourceVersion");
     const history = readEvents(stage + ".pods.jsonl");
     for (const { object: pod } of history) assertJobPod(pod, job, expectedGPUs);
     const byPod = Map.groupBy(history, event => event.object.metadata.uid);
-    if (stage !== "ttl") assert.equal(byPod.size, 1, "unexpected replacement Pod");
+    if (singlePod) assert.equal(byPod.size, 1, "unexpected replacement Pod");
     for (const events of byPod.values()) {
         assert.equal(events[0].type, "ADDED");
         assert.equal(events.at(-1).type, "DELETED");
@@ -100,14 +100,18 @@ function grace(job) {
 }
 
 function ttl(job) {
-    const history = podHistory(job, "2");
+    const history = podHistory(job, "2", { singlePod: false });
     const held = json("ttl.hold");
+    assert.notEqual(held.job, null, "FAIL ttl: Job disappeared before patch");
     const confirmed = json("ttl.confirm");
+    assert.notEqual(confirmed.job, null, "FAIL ttl: Job disappeared before patch");
     const { requestedAt, patch, updated } = json("ttl.patch");
     const gone = json("ttl.gone");
     const { uid, labels } = job.metadata;
     const sync = "mini-ai-platform.io/result-sync";
     assert.equal(labels["mini-ai-platform.io/managed-by"], "mini-ai-platform");
+    assert.equal(labels["mini-ai-platform.io/task-id"], "9d58a71a-76d6-49c9-8144-74a9054e33b6", "S2 task-id");
+    assert.equal(labels["mini-ai-platform.io/round"], "1", "S2 round");
     assert.deepEqual(job.metadata.finalizers, [sync]);
     assert.equal(job.spec.ttlSecondsAfterFinished, 300);
     const { completionTime } = held.job.status;
@@ -135,9 +139,16 @@ function ttl(job) {
     ]);
     assert.equal(updated.metadata.uid, uid);
     assert.deepEqual(updated.metadata.finalizers ?? [], []);
+    const events = readEvents("ttl.jobs.jsonl");
+    if (events.at(-1).type !== "DELETED") {
+        if (Date.parse(gone.queriedAt) >= Date.parse(requestedAt) + 60000 &&
+            gone.jobs.some(job => job.metadata.uid === uid)) {
+            assert.fail("FAIL ttl: original Job still present after 60s");
+        }
+        assert.fail("Insufficient evidence: missing Job DELETED event");
+    }
     assert.deepEqual(gone.jobs, []);
     assert.deepEqual(gone.pods, []);
-    const events = readEvents("ttl.jobs.jsonl");
     for (const event of events) {
         assert.equal(event.object.metadata.uid, uid, "unexpected Job UID");
         assert.equal(event.type, event === events.at(-1) ? "DELETED" : "MODIFIED");

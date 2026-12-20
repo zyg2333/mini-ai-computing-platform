@@ -2,11 +2,25 @@ import timers from "node:timers/promises";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { beforeDeadline, observeDeadline, waitForHold } from "./design-deadline.mjs";
-import { blockerStartedAt } from "./design-pod.mjs";
+import { blockerStartedAt, createPodTracker } from "./design-pod.mjs";
 
 const startTime = "2026-12-20T07:54:03Z";
 const started = { status: { startTime } };
 const limit = Date.parse(startTime) + 300000;
+
+test("the live watch waits for a deletion for every observed Pod UID", () => {
+    const pods = createPodTracker();
+    const receive = (type, uid) => pods.observe({ type, object: { metadata: { uid } } });
+    assert.equal(pods.allDeleted(), false);
+    receive("ADDED", "a");
+    receive("ADDED", "b");
+    receive("DELETED", "a");
+    assert.equal(pods.allDeleted(), false);
+    receive("DELETED", "b");
+    assert.equal(pods.allDeleted(), true);
+    receive("ADDED", "c");
+    assert.equal(pods.allDeleted(), false);
+});
 
 test("an unfinished final GET preserves the latest Job when the observation budget expires", async t => {
     let now = limit - 1200;

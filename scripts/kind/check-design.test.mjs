@@ -96,11 +96,14 @@ test("a task first seen running with a deletion mark does not prove it ran befor
 
 const sync = "mini-ai-platform.io/result-sync";
 function ttl(t, { hold = 30000, delay = 60000, remaining = [sync], pods = [], ttlSeconds = 300,
-    deletedUID = "ttl", patchUID = "ttl", completeStatus = "True", secondPod } = {}) {
+    deletedUID = "ttl", patchUID = "ttl", completeStatus = "True", secondPod, missingLabel,
+    timeoutJobs, disappearedDuringHold = false } = {}) {
     const { save, replay } = report(t, "ttl");
     const at = ms => new Date(Date.parse(startTime) + ms).toISOString();
     const metadata = { uid: "ttl", labels: { ...labels, "mini-ai-platform.io/managed-by": "mini-ai-platform",
-        "mini-ai-platform.io/task-id": "task", "mini-ai-platform.io/round": "1" }, finalizers: [sync] };
+        "mini-ai-platform.io/task-id": "9d58a71a-76d6-49c9-8144-74a9054e33b6",
+        "mini-ai-platform.io/round": "1" }, finalizers: [sync] };
+    if (missingLabel) delete metadata.labels["mini-ai-platform.io/" + missingLabel];
     const job = { metadata, spec: { ttlSecondsAfterFinished: 300 } };
     save("ttl.created", job);
     const status = { completionTime: at(60000), conditions: [{ type: "Complete", status: completeStatus }] };
@@ -116,9 +119,12 @@ function ttl(t, { hold = 30000, delay = 60000, remaining = [sync], pods = [], tt
         { op: "remove", path: "/metadata/finalizers/0" },
     ];
     save("ttl.hold", { time: at(361000), job: held, pods });
-    save("ttl.confirm", { time: at(request), job: held, pods: [] });
-    save("ttl.patch", { requestedAt: at(request), patch, updated });
-    save("ttl.gone", { time: at(request + delay), jobs: [], pods: [] });
+    save("ttl.confirm", { time: at(request), job: disappearedDuringHold ? null : held, pods: [] });
+    if (!disappearedDuringHold) {
+        save("ttl.patch", { requestedAt: at(request), patch, updated });
+        save("ttl.gone", { queriedAt: at(request + delay), time: at(request + delay + 100),
+            jobs: timeoutJobs?.map(uid => ({ metadata: { uid } })) ?? [], pods: [] });
+    }
     const task = pod("ttl", "Succeeded");
     task.spec.containers[0].resources.requests["nvidia.com/gpu"] = "2";
     const events = [["ADDED", task], ["DELETED", task, at(360500)]];
@@ -126,28 +132,55 @@ function ttl(t, { hold = 30000, delay = 60000, remaining = [sync], pods = [], tt
         const other = structuredClone(task);
         other.metadata.uid = "second";
         events.splice(1, 0, ["ADDED", other, at(1000)]);
-        if (secondPod !== "missing") events.push(["DELETED", other, at(secondPod)]);
+        if (secondPod.deletedAtMs !== undefined) events.push(["DELETED", other, at(secondPod.deletedAtMs)]);
     }
-    return replay(events, [
+    const jobs = [
         { type: "MODIFIED", time: at(60000), object: complete },
         { type: "MODIFIED", time: at(360600), object: held },
-        { type: "DELETED", time: at(request + delay),
-            object: { ...updated, metadata: { ...updated.metadata, uid: deletedUID } } },
-    ]);
+    ];
+    if (disappearedDuringHold) jobs.push({ type: "DELETED", time: at(request - 1000), object: held });
+    else if (!timeoutJobs) jobs.push({ type: "DELETED", time: at(request + delay),
+        object: { ...updated, metadata: { ...updated.metadata, uid: deletedUID } } });
+    return replay(events, jobs);
 }
+
+test("a missing deletion event needs a post-deadline read of the original UID to prove failure", t => {
+    const remaining = ttl(t, { timeoutJobs: ["ttl"] });
+    assert.equal(remaining.status, 1);
+    assert.match(remaining.stderr, /FAIL ttl: .*60s/);
+    for (const options of [{ timeoutJobs: [] }, { timeoutJobs: ["other"] }, { timeoutJobs: ["ttl"], delay: 59999 }]) {
+        const unknown = ttl(t, options);
+        assert.equal(unknown.status, 1);
+        assert.match(unknown.stderr, /Insufficient evidence/);
+    }
+});
+
+test("a Job that vanished during the hold fails before patch evidence is required", t => {
+    const result = ttl(t, { disappearedDuringHold: true });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /FAIL ttl: Job disappeared before patch/);
+});
 
 test("a managed Job held for 30s after Pod removal can disappear up to 60s after patch", t => {
     const result = ttl(t);
     assert.equal(result.status, 0, result.stderr);
 });
 
+test("matching snapshots and patch cannot compensate for missing S2 identity labels", t => {
+    for (const missingLabel of ["task-id", "round"]) {
+        const result = ttl(t, { missingLabel });
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, new RegExp(missingLabel));
+    }
+});
+
 test("the hold starts only after every Pod of the managed Job has disappeared", t => {
-    const complete = ttl(t, { secondPod: 360900 });
+    const complete = ttl(t, { secondPod: { deletedAtMs: 360900 } });
     assert.equal(complete.status, 0, complete.stderr);
-    const missing = ttl(t, { secondPod: "missing" });
+    const missing = ttl(t, { secondPod: {} });
     assert.equal(missing.status, 1);
     assert.match(missing.stderr, /DELETED/);
-    const late = ttl(t, { secondPod: 361001 });
+    const late = ttl(t, { secondPod: { deletedAtMs: 361001 } });
     assert.equal(late.status, 1);
     assert.match(late.stderr, /hold began before Pod deletion/);
 });

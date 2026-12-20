@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { beforeDeadline, observeDeadline, waitForHold } from "./design-deadline.mjs";
-import { blockerStartedAt, controlledBy, runningContainer, runKey, worker } from "./design-pod.mjs";
+import { blockerStartedAt, controlledBy, createPodTracker, runningContainer, runKey, worker } from "./design-pod.mjs";
 
 const [, , report, mode] = process.argv;
 const namespace = "mini-ai-platform";
@@ -115,7 +115,7 @@ function release(target, current, file) {
     save(file, { requestedAt, patch, updated });
     checkIdentity(target, updated);
     assert.ok(!updated.metadata.finalizers?.includes(resultSync));
-    return requestedAt;
+    return { requestedAt, updated };
 }
 
 async function remove(target) {
@@ -138,10 +138,10 @@ async function remove(target) {
     }
     const observed = get(["job", name, "--ignore-not-found", "-o", "json"]);
     if (!observed) return;
-    const current = JSON.parse(observed);
+    let current = JSON.parse(observed);
     checkIdentity(target, current);
     if (target.job.metadata.finalizers?.includes(resultSync) && current.metadata.finalizers?.includes(resultSync)) {
-        release(target, current, "cleanup.patch");
+        current = release(target, current, "cleanup.patch").updated;
     }
     if (current.metadata.deletionTimestamp) return;
     // kubectl delete by name alone cannot guard against replacement after GET.
@@ -203,15 +203,20 @@ async function drill(source) {
     }
 }
 
-async function waitFor(description, deadline, probe) {
+async function pollUntil(deadline, probe) {
     for (;;) {
         signal.throwIfAborted();
         const result = probe();
         if (result) return result;
         const remaining = deadline - Date.now();
-        if (remaining <= 0) break;
+        if (remaining <= 0) return;
         await sleep(Math.min(250, remaining), null, { signal });
     }
+}
+
+async function waitFor(description, deadline, probe) {
+    const result = await pollUntil(deadline, probe);
+    if (result) return result;
     throw new Error("Insufficient evidence: timed out waiting for " + description);
 }
 
@@ -239,11 +244,15 @@ function watchPods(stage, target) {
     assert.deepEqual(before.items, []);
     assert.ok(before.metadata.resourceVersion, "missing pre-create resourceVersion");
     params.set("resourceVersion", before.metadata.resourceVersion);
-    return watchEvents(stage + ".pods", path, params, ({ time, type, object: pod }) => {
+    const tracker = createPodTracker();
+    const watch = watchEvents(stage + ".pods", path, params, event => {
+        const { time, type, object: pod } = event;
         assert.ok(controlledBy(pod, target.uid));
+        tracker.observe(event);
         console.log(time, type, pod.metadata.name, pod.status.phase, pod.spec.nodeName ?? "unbound",
             "deletionTimestamp=" + (pod.metadata.deletionTimestamp ?? "-"));
     });
+    return { ...watch, allDeleted: tracker.allDeleted };
 }
 
 function watchEvents(file, path, params, inspect) {
@@ -263,12 +272,13 @@ function watchEvents(file, path, params, inspect) {
             latest = event;
         } catch (err) { error = err; }
     });
+    function assertAlive() {
+        if (error) throw error;
+        if (child.exitCode !== null || child.signalCode) throw new Error(file + " watch ended prematurely");
+    }
     return {
-        latest() {
-            if (error) throw error;
-            if (child.exitCode !== null || child.signalCode) throw new Error(file + " watch ended prematurely");
-            return latest;
-        },
+        assertAlive,
+        latest() { assertAlive(); return latest; },
         stop() { child.kill(); },
     };
 }
@@ -336,11 +346,15 @@ function associatedPods(target) {
     return getJSON(["pods"]).items.filter(p => controlledBy(p, target.uid));
 }
 
-function heldJob(target, file, time) {
+function recordHeldSnapshot(target, file, { confirmedAt } = {}) {
     const pods = associatedPods(target);
-    const job = getJSON(["job", target.name]);
-    time ??= now();
+    // A live Pod may still be ahead of its ADDED event on the watch stream.
+    if (pods.length && !confirmedAt) return;
+    const raw = get(["job", target.name, "--ignore-not-found", "-o", "json"]);
+    const job = raw ? JSON.parse(raw) : null;
+    const time = confirmedAt ?? now();
     save(file, { time, job, pods });
+    assert.ok(job, "FAIL ttl: Job disappeared before patch");
     checkIdentity(target, job);
     assert.deepEqual(pods, [], "associated Pods remain");
     assert.ok(job.metadata.deletionTimestamp);
@@ -367,26 +381,30 @@ async function ttl(target, pods, created) {
         assert.equal(complete.spec.ttlSecondsAfterFinished, 300);
         const expiry = Date.parse(complete.status.completionTime) + 300000;
         assert.ok(Number.isFinite(expiry));
-        await waitFor("TTL deletion and foreground cleanup", expiry + 90000, () => {
+        const held = await waitFor("TTL deletion and foreground cleanup", expiry + 90000, () => {
             const { type, object: job } = jobs.latest();
             assert.notEqual(type, "DELETED", "FAIL ttl: Job disappeared before patch");
             const { deletionTimestamp, finalizers } = job.metadata;
             if (!deletionTimestamp) return;
             assert.ok(Date.parse(deletionTimestamp) >= expiry, "deletion before TTL");
-            return finalizers?.length === 1 && finalizers[0] === resultSync && pods.latest()?.type === "DELETED";
+            pods.assertAlive();
+            if (finalizers?.length === 1 && finalizers[0] === resultSync && pods.allDeleted()) {
+                return recordHeldSnapshot(target, "ttl.hold");
+            }
         });
         // Measure from the end of the initial reads to the start of the confirming reads.
-        const held = heldJob(target, "ttl.hold");
         const confirmedAt = await waitForHold(held.time, signal);
-        const { job: current } = heldJob(target, "ttl.confirm", confirmedAt);
-        jobs.latest();
-        pods.latest();
-        const requestedAt = release(target, current, "ttl.patch");
+        const { job: current } = recordHeldSnapshot(target, "ttl.confirm", { confirmedAt });
+        jobs.assertAlive();
+        pods.assertAlive();
+        const { requestedAt } = release(target, current, "ttl.patch");
         const limit = Date.parse(requestedAt) + 60000;
-        await waitFor("S2 deletion", limit, () => jobs.latest()?.type === "DELETED");
+        // A quiet watch alone cannot distinguish a slow deletion from a delayed event.
+        await pollUntil(limit, () => jobs.latest()?.type === "DELETED");
+        const queriedAt = now();
         const remaining = getJSON(["jobs", "--field-selector", "metadata.name=" + target.name]).items;
-        save("ttl.gone", { time: now(), jobs: remaining, pods: associatedPods(target) });
-        pods.latest();
+        save("ttl.gone", { queriedAt, time: now(), jobs: remaining, pods: associatedPods(target) });
+        pods.assertAlive();
     } finally {
         jobs.stop();
     }

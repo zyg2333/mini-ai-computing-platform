@@ -3,9 +3,11 @@ import timers from "node:timers/promises";
 // The timer and the UTC timestamps in the report can diverge during clock
 // adjustments. Allow up to 10s of extra waiting before rejecting the evidence.
 export async function waitForHold(startedAt, signal) {
-    const until = Date.parse(startedAt) + 30000;
-    let budget = 40000;
-    let delay = 30000;
+    const holdMs = 30000;
+    const extraMs = 10000;
+    const until = Date.parse(startedAt) + holdMs;
+    let budget = holdMs + extraMs;
+    let delay = holdMs;
     while (delay <= budget) {
         await timers.setTimeout(delay, null, { signal });
         budget -= delay;
