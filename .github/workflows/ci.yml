@@ -32,3 +32,5 @@ jobs:
       - run: make smoke
       - run: npm --prefix web run e2e:install
       - run: make e2e
+      - run: make image
+      - run: make smoke-image

@@ -101,11 +101,12 @@ flowchart LR
 | `make check` | `gofmt`、`go vet`、`staticcheck`、前端 ESLint / Prettier / `tsc`、`make test`，以及重新生成 `web/src/api/schema.d.ts` 并检查无未提交差异 | 同 `make test`，另需 Git |
 | `make smoke` | 构建前后端，以临时数据库和本机临时端口验证 `/`、`/healthz`、`/api/system` 及 SIGTERM 正常退出 | Go、Node.js、Bash、`curl`；无需 C 编译器、浏览器、Docker 或集群 |
 | `make e2e` | Playwright 驱动无头 Chromium 在真实平台上验证 AC-01 至 AC-04 和申请 0 个 GPU 的字段错误（缺少产物时自动构建） | Go、Node.js、Bash，并先执行 `npm --prefix web run e2e:install` 安装无头 Chromium（Linux/WSL2 装系统库可能需 `sudo`） |
+| `make image` 后运行 `make smoke-image` | 在本机临时端口核对健康状态、Git 版本和首页，确认容器正常退出，再用同一命名卷重建容器，按原 ID 查回任务。结束时清理容器和卷 | 本机 Docker、Git、Node.js、Bash、`curl`。先在同一工作区运行 `make deps` 和 `npm --prefix web run build` 生成首页，已运行 `make smoke` 可复用其产物 |
 | `make bench-sched` | 复用在线调度器在内存中重放人工算例及两种拓扑、5 个种子的随机负载，输出 Markdown 调度基准报告 | Go；无需启动平台、C 编译器、浏览器或集群 |
 | `node scripts/task-reliability.mjs` | 在临时工作树中复跑四种植入缺陷实验（约 9 分钟），见[任务可靠性验证证据](docs/evidence/task-reliability.md) | Git、Go、Node.js、CGO 及 C 编译器；无需前端依赖、浏览器或集群 |
 | `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-design.sh "$(date +%Y%m%d%H%M%S)"` | 在本地专用 kind 集群上复跑 Job 截止时间、终止宽限与删除保护实验（约 9 分钟），先按[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md#从零复跑)建群，见[Job 集群实验证据](docs/evidence/k8s-design.md#环境与复跑) | Docker、kind、kubectl（专用 `kind-mini-ai-gate` 上下文）、Node.js、Bash |
 
-[CI 工作流](.github/workflows/ci.yml) 在每次 PR 和推送到 `main` 时依次执行 `make deps`、`make check`、`make smoke`、`npm --prefix web run e2e:install` 与 `make e2e`，无需 Kubernetes 集群。更多命令见 `make help` 和[使用指南](docs/guide.md#数据库重置与日常维护)。
+[CI 工作流](.github/workflows/ci.yml) 在每次 PR 和推送到 `main` 时依次执行 `make deps`、`make check`、`make smoke`、`npm --prefix web run e2e:install`、`make e2e`、`make image` 和 `make smoke-image`，无需 Kubernetes 集群。更多命令见 `make help` 和[使用指南](docs/guide.md#数据库重置与日常维护)。
 
 ## Kubernetes 设计
 

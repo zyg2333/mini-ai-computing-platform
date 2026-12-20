@@ -1,4 +1,4 @@
-.PHONY: help deps dev-api dev-web build run image gen fmt lint test check bench-sched smoke e2e db-reset clean
+.PHONY: help deps dev-api dev-web build run image gen fmt lint test check bench-sched smoke smoke-image e2e db-reset clean
 
 GO_FMT_DIRS := ./cmd ./internal
 PLATFORM_BIN := .local/bin/platform
@@ -64,6 +64,10 @@ bench-sched: ## 向标准输出打印离线调度基准的 Markdown 报告
 
 smoke: build ## 在临时端口验证页面、API 和优雅退出
 	./scripts/smoke.sh $(PLATFORM_BIN) $(WEB_DIST)
+
+smoke-image: ## 验证已构建镜像的版本、首页、正常退出和卷持久化
+	@version=$(GIT_VERSION_SHELL_EXPR) || exit 1; \
+	exec ./scripts/smoke-image.sh "$(IMAGE)" "$$version" "$(WEB_DIST)/index.html"
 
 e2e: ## 用 Chromium 验证任务提交、排队和重新放行
 	@test -x $(PLATFORM_BIN) && test -f $(WEB_DIST)/index.html || $(MAKE) build
