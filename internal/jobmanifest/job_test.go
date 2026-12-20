@@ -1,12 +1,12 @@
 package jobmanifest_test
 
 import (
-	"maps"
 	"math"
 	"slices"
 	"testing"
 
 	batchv1 "k8s.io/api/batch/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/util/yaml"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/jobmanifest"
@@ -29,24 +29,18 @@ func TestCustomParameters(t *testing.T) {
 		if j.Name != "mini-ai-t3f2b8c1e-7a4d-4e6b-9c0f-1d2e3f4a5b6c-r7" || j.Namespace != "demo-ns" {
 			t.Errorf("unexpected Job %s/%s", j.Namespace, j.Name)
 		}
-		want := map[string]string{
+		checkLabels(t, j, map[string]string{
 			"mini-ai-platform.io/managed-by": "demo-owner",
 			"mini-ai-platform.io/task-id":    "3f2b8c1e-7a4d-4e6b-9c0f-1d2e3f4a5b6c",
 			"mini-ai-platform.io/round":      "7",
-		}
-		if !maps.Equal(j.Labels, want) || !maps.Equal(j.Spec.Template.Labels, want) {
-			t.Errorf("unexpected labels: Job %v, Pod %v", j.Labels, j.Spec.Template.Labels)
-		}
+		})
 		if j.Annotations["mini-ai-platform.io/task-name"] != "1.0" {
 			t.Errorf("unexpected annotations: %v", j.Annotations)
 		}
 		if j.Spec.ActiveDeadlineSeconds == nil || *j.Spec.ActiveDeadlineSeconds != 75 {
 			t.Error("expected a 75 second deadline")
 		}
-		if len(j.Spec.Template.Spec.Containers) != 1 {
-			t.Fatal("expected one container")
-		}
-		c := j.Spec.Template.Spec.Containers[0]
+		c := onlyContainer(t, j)
 		if c.Image != "busybox:1.37" || c.ImagePullPolicy != "IfNotPresent" || !slices.Equal(c.Command, []string{"sleep", "15"}) {
 			t.Errorf("unexpected workload: %s %s %q", c.Image, c.ImagePullPolicy, c.Command)
 		}
@@ -62,6 +56,9 @@ func TestCustomParameters(t *testing.T) {
 			t.Fatal(err)
 		}
 		check(t, &decoded)
+		if !equality.Semantic.DeepEqual(job, &decoded) {
+			t.Errorf("YAML round trip changed the Job: %s", data)
+		}
 	})
 }
 

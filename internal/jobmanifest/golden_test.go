@@ -19,22 +19,20 @@ import (
 // Review all three diffs against the field mapping before committing.
 var update = flag.Bool("update", false, "rewrite Job YAML golden files")
 
+const sampleTaskID = "9d58a71a-76d6-49c9-8144-74a9054e33b6"
+
 var samples = []struct {
 	id   string
 	form jobmanifest.Form
-	gpus int
-	name string
+	task jobmanifest.Task
 }{
-	{"S1", jobmanifest.Standalone, 4, "resnet-demo"},
-	{"S2", jobmanifest.Managed, 2, "训练 甲"},
-	{"S3", jobmanifest.Managed, 1, "no"},
+	{"S1", jobmanifest.Standalone, jobmanifest.Task{ID: sampleTaskID, Round: 1, RequestedGPUs: 4, Name: "resnet-demo"}},
+	{"S2", jobmanifest.Managed, jobmanifest.Task{ID: sampleTaskID, Round: 1, RequestedGPUs: 2, Name: "训练 甲"}},
+	{"S3", jobmanifest.Managed, jobmanifest.Task{ID: sampleTaskID, Round: 1, RequestedGPUs: 1, Name: "no"}},
 }
 
-func render(t *testing.T, form jobmanifest.Form, gpus int, name string) []byte {
+func render(t *testing.T, task jobmanifest.Task, form jobmanifest.Form) []byte {
 	t.Helper()
-	task := jobmanifest.Task{
-		ID: "9d58a71a-76d6-49c9-8144-74a9054e33b6", Round: 1, RequestedGPUs: gpus, Name: name,
-	}
 	job, err := jobmanifest.NewJob(task, jobmanifest.DefaultParameters(), form)
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +47,7 @@ func render(t *testing.T, form jobmanifest.Form, gpus int, name string) []byte {
 func TestGoldenJobs(t *testing.T) {
 	for _, sample := range samples {
 		t.Run(sample.id, func(t *testing.T) {
-			data := render(t, sample.form, sample.gpus, sample.name)
+			data := render(t, sample.task, sample.form)
 			path := "testdata/" + sample.id + ".yaml"
 			if *update {
 				if err := os.WriteFile(path, data, 0644); err != nil {
@@ -76,7 +74,7 @@ func TestJobForms(t *testing.T) {
 		t.Run(sample.id, func(t *testing.T) {
 			decode := func(form jobmanifest.Form) map[string]any {
 				t.Helper()
-				data := render(t, form, sample.gpus, sample.name)
+				data := render(t, sample.task, form)
 				var obj map[string]any
 				if err := yaml.UnmarshalStrict(data, &obj); err != nil {
 					t.Fatal(err)
