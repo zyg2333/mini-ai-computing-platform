@@ -30,11 +30,6 @@ func TestRunRejectsInvalidArgumentsBeforeStartup(t *testing.T) {
 		{"--queue-policy=" + string(domain.NodeProtection), "--queue-policy"},
 		{"--placement=unknown", "first-fit"},
 		{"--placement=", "best-fit"},
-		{"--namespace=", "--namespace"},
-		{"--namespace=Platform_NS", "--namespace"},
-		{"--run-seconds=0", "--run-seconds"},
-		{"--run-seconds=-1", "--run-seconds"},
-		{"--run-seconds=9223372036854775748", "--run-seconds"},
 		{"--run-seconds=1.5", "run-seconds"},
 	} {
 		t.Run(tc.arg, func(t *testing.T) {
@@ -51,6 +46,33 @@ func TestRunRejectsInvalidArgumentsBeforeStartup(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunRejectsInvalidKubernetesFlagsOnlyInKubernetesMode(t *testing.T) {
+	for _, tc := range []struct {
+		arg  string
+		want string
+	}{
+		{"--namespace=", "--namespace"},
+		{"--namespace=Platform_NS", "--namespace"},
+		{"--run-seconds=0", "--run-seconds"},
+		{"--run-seconds=-1", "--run-seconds"},
+		{"--run-seconds=9223372036854775748", "--run-seconds"},
+	} {
+		t.Run(tc.arg, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "platform.db")
+			err := run(t.Context(), []string{"--addr", "invalid", "--db", path, "--mode=k8s", tc.arg})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("run returned %v, want argument error containing %q", err, tc.want)
+			}
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected no database file, stat returned %v", err)
+			}
+		})
+	}
+	// Sim mode ignores Kubernetes flags, even values Kubernetes mode would reject.
+	requireStartup(t, filepath.Join(t.TempDir(), "platform.db"),
+		"--namespace=Platform_NS", "--run-seconds=0", "--kube-context=")
 }
 
 func TestHelpListsOnlineQueuePolicies(t *testing.T) {

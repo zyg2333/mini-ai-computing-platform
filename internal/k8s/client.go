@@ -2,7 +2,6 @@ package k8s
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -17,11 +16,9 @@ import (
 const requestTimeout = 10 * time.Second
 
 // NewClient uses the standard kubeconfig loading rules with an explicit
-// context. It never falls back to in-cluster configuration.
+// context, which must exist. It never falls back to the current context or to
+// in-cluster configuration.
 func NewClient(kubeContext string) (kubernetes.Interface, error) {
-	if kubeContext == "" {
-		return nil, errors.New("--kube-context 在 Kubernetes 模式下必须指定")
-	}
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	cfg, err := rules.Load()
 	if err != nil {

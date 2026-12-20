@@ -152,9 +152,8 @@ type QuotaCluster struct {
 	Admitted int
 }
 
-// Remaining never drops below zero, even after capacity falls under the admitted quota.
 func (c QuotaCluster) Remaining() int {
-	return max(c.Capacity.TotalAllocatable()-c.Admitted, 0)
+	return c.Capacity.Remaining(c.Admitted)
 }
 
 func (s *Service) QuotaCluster(ctx context.Context) (QuotaCluster, error) {

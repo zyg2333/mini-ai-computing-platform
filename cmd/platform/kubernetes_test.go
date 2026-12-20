@@ -244,7 +244,8 @@ func TestRunLogsIgnoredSimulationFlagsInKubernetesMode(t *testing.T) {
 			}
 		})
 	}
-	output := start("--nodes=x:1", "--placement=first-fit", "--queue-policy=strict-fifo")
+	// An invalid topology does not matter in Kubernetes mode.
+	output := start("--nodes=Not_A_Node", "--placement=first-fit", "--queue-policy=strict-fifo")
 	for _, flag := range []string{"--nodes", "--placement"} {
 		if !strings.Contains(output, `msg="flag ignored in k8s mode" db=`) || !strings.Contains(output, "flag="+flag) {
 			t.Errorf("expected %s to be logged as ignored:\n%s", flag, output)

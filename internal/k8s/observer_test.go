@@ -364,7 +364,7 @@ func TestNewClientUsesTheExplicitContext(t *testing.T) {
 	}
 	t.Setenv("KUBECONFIG", path)
 	for _, tc := range []struct{ context, want string }{
-		{"", "--kube-context"},
+		{"", `""`},
 		{"kind-c", `"kind-c"`},
 	} {
 		if _, err := NewClient(tc.context); err == nil || !strings.Contains(err.Error(), tc.want) {

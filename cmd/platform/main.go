@@ -149,7 +149,8 @@ func runWith(ctx context.Context, args []string, kube cluster) (err error) {
 
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
-		if resumed {
+		// Kubernetes mode does not schedule at startup yet.
+		if resumed && cfg.Mode == domain.ModeSim {
 			startupLog.InfoContext(ctx, "startup scheduling committed before listen failure", "addr", cfg.Addr)
 		}
 		return fmt.Errorf("listen on %q: %w", cfg.Addr, err)
@@ -189,9 +190,9 @@ func observeCluster(ctx context.Context, cfg config.Config, kube cluster, tasks 
 	if os.Getenv(previewEnv) != "1" {
 		return nil, fmt.Errorf("执行模式 %q 尚未就绪", cfg.Mode)
 	}
-	for _, flag := range []string{"nodes", "placement"} {
-		if cfg.Explicit[flag] {
-			startupLog.InfoContext(ctx, "flag ignored in k8s mode", "flag", "--"+flag)
+	for _, name := range []string{"nodes", "placement"} {
+		if cfg.Explicit[name] {
+			startupLog.InfoContext(ctx, "flag ignored in k8s mode", "flag", "--"+name)
 		}
 	}
 	// An explicit context keeps the platform off whatever cluster kubeconfig currently selects.

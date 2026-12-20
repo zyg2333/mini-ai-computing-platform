@@ -129,7 +129,7 @@ export interface paths {
          * 获取资源视图，形态随执行模式而定
          * @description 模拟模式返回各节点的槽位归属和资源汇总（SlotCluster）。
          *     Kubernetes 模式返回额度汇总、带平台 GPU 节点标签的节点和最近一次观测时间（QuotaCluster）。
-         *     前端按 `/api/system` 的 `mode` 判断执行模式。
+         *     两种形态的必填字段互不相同，客户端可以按字段区分，与 `/api/system` 的 `mode` 一致。
          */
         get: operations["getCluster"];
         put?: never;

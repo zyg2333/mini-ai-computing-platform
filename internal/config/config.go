@@ -21,7 +21,7 @@ type Config struct {
 	DBPath   string
 	WebDir   string
 	LogLevel slog.Level
-	Topology domain.Topology
+	Topology domain.Topology // Nil in Kubernetes mode, which ignores --nodes.
 	Mode     domain.ExecutionMode
 	Policies domain.SchedulingPolicies
 	// Kubernetes mode only. The required context is checked after the mode.
@@ -77,23 +77,28 @@ func Parse(args []string) (Config, error) {
 	if err := cfg.LogLevel.UnmarshalText([]byte(*logLevel)); err != nil {
 		return Config{}, fmt.Errorf("invalid --log-level: %w", err)
 	}
-	if !dnsLabel.MatchString(cfg.Namespace) {
-		return Config{}, fmt.Errorf("--namespace=%q 不符合 DNS-1123 label 规则", cfg.Namespace)
-	}
-	if err := jobmanifest.ValidateRunSeconds(cfg.RunSeconds); err != nil {
-		return Config{}, fmt.Errorf("--run-seconds=%d 无效，须为正整数且加上 60 秒截止余量后不溢出", cfg.RunSeconds)
-	}
-	topology, err := parseTopology(*nodes)
-	if err != nil {
-		return Config{}, err
-	}
-	cfg.Topology = topology
+	// --placement stays checked in both modes: /api/system reports it as given.
 	for _, choice := range choices {
 		if !slices.Contains(choice.allowed, *choice.value) {
 			return Config{}, fmt.Errorf("--%s=%q 无效，请选择 %s", choice.name, *choice.value, strings.Join(choice.allowed, " 或 "))
 		}
 	}
 	cfg.Mode = domain.ExecutionMode(mode)
+	// Each mode ignores the other's flags, including values it would reject.
+	if cfg.Mode == domain.ModeK8s {
+		if !dnsLabel.MatchString(cfg.Namespace) {
+			return Config{}, fmt.Errorf("--namespace=%q 不符合 DNS-1123 label 规则", cfg.Namespace)
+		}
+		if err := jobmanifest.ValidateRunSeconds(cfg.RunSeconds); err != nil {
+			return Config{}, fmt.Errorf("--run-seconds=%d 无效，须为正整数且加上 60 秒截止余量后不溢出", cfg.RunSeconds)
+		}
+	} else {
+		topology, err := parseTopology(*nodes)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.Topology = topology
+	}
 	cfg.Policies = domain.SchedulingPolicies{
 		Queue:     domain.QueuePolicy(queue),
 		Placement: domain.PlacementPolicy(placement),

@@ -146,10 +146,10 @@ export function queryTaskPage(
   };
 }
 
-type Cluster = components["schemas"]["SlotCluster"];
+type SlotCluster = components["schemas"]["SlotCluster"];
 
 /** 按 `名称:容量` 生成全部空闲的节点占用。 */
-export function freeCluster(...nodes: [string, number][]): Cluster {
+export function freeCluster(...nodes: [string, number][]): SlotCluster {
   const capacity = nodes.reduce((sum, [, n]) => sum + n, 0);
   return {
     totalCapacity: capacity,
@@ -200,11 +200,11 @@ export function quotaCluster(
 
 /** 把 `nodeName` 上的 `slots` 交给 `task`，并重新计算空闲量。 */
 export function occupy(
-  cluster: Cluster,
+  cluster: SlotCluster,
   nodeName: string,
   slots: number[],
   task: { id: string; name: string },
-): Cluster {
+): SlotCluster {
   const nodes = cluster.nodes.map((node) => {
     if (node.name !== nodeName) return node;
     const taken = node.slots.map((slot) =>

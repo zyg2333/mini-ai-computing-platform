@@ -27,6 +27,12 @@ func (c ClusterCapacity) TotalAllocatable() int {
 	return total
 }
 
+// Remaining is the quota left after admitted GPUs. It never drops below zero,
+// even after capacity falls under the admitted quota.
+func (c ClusterCapacity) Remaining(admitted int) int {
+	return max(c.TotalAllocatable()-admitted, 0)
+}
+
 // MaxNodeAllocatable is zero when no node is eligible.
 func (c ClusterCapacity) MaxNodeAllocatable() int {
 	largest := 0
