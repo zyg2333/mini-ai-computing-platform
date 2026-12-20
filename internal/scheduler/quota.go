@@ -11,8 +11,8 @@ type QuotaResult struct {
 // admission reduces only the remaining total. Kubernetes chooses the node.
 func ScheduleQuota(q domain.Quota, queue []domain.Task, policy domain.QueuePolicy) QuotaResult {
 	var result QuotaResult
-	waiting := visitQueue(queue, policy, func(n int) bool { return q.Fits(n) }, func(task domain.Task) {
-		q.Admitted += task.RequestedGPUs
+	waiting := visitQueue(queue, policy, func(n int64) bool { return q.Fits(n) }, func(task domain.Task) {
+		q.Admitted += int(task.RequestedGPUs) // Fits bounds it by the remaining quota.
 		result.Admissions = append(result.Admissions, task)
 	})
 	result.Reasons = QuotaReasons(q, waiting, policy)

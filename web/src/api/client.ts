@@ -43,6 +43,43 @@ async function readResponse<T>(
   return data;
 }
 
+// 没有合格节点时，任意正 int64 申请都可能入队。保留超出 JS 安全
+// 整数范围的数字原文，列表、详情和提交事件都只展示该值。
+type ExactRequests<T> = T extends object
+  ? {
+      [K in keyof T]: K extends "requestedGpus"
+        ? T[K] | string
+        : ExactRequests<T[K]>;
+    }
+  : T;
+
+export type TaskResponse<K extends keyof components["schemas"]> = ExactRequests<
+  components["schemas"][K]
+>;
+
+async function readTaskResponse<K extends "TaskList" | "TaskDetail">(
+  request: Promise<{ data?: string; error?: ErrorBody }>,
+): Promise<TaskResponse<K>> {
+  const text = await readResponse(request);
+  try {
+    return JSON.parse(
+      text,
+      (key: string, value: unknown, context?: { source?: string }) => {
+        if (
+          key === "requestedGpus" &&
+          typeof value === "number" &&
+          !Number.isSafeInteger(value)
+        ) {
+          return context?.source ?? "超出浏览器精确显示范围";
+        }
+        return value;
+      },
+    );
+  } catch (cause) {
+    throw new ApiError(undefined, { cause });
+  }
+}
+
 const requestTimeoutMs = 3000;
 
 function querySignal(signal: AbortSignal) {
@@ -90,16 +127,18 @@ export function createApiClient(fetch?: ClientOptions["fetch"]) {
       );
     },
     listTasks(query: TaskQuery, signal: AbortSignal) {
-      return readResponse(
+      return readTaskResponse<"TaskList">(
         client.GET("/api/tasks", {
+          parseAs: "text",
           params: { query },
           signal: querySignal(signal),
         }),
       );
     },
     getTask(id: string, signal: AbortSignal) {
-      return readResponse(
+      return readTaskResponse<"TaskDetail">(
         client.GET("/api/tasks/{id}", {
+          parseAs: "text",
           params: { path: { id } },
           signal: querySignal(signal),
         }),

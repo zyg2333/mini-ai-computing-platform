@@ -202,7 +202,7 @@ func (t *Tx) AdmitQuota(ctx context.Context, task domain.Task) error {
 		return fmt.Errorf("admit task %s with quota: %w", task.ID, err)
 	}
 	return t.appendEvent(ctx, task.ID, domain.Admitted, *task.AdmittedAt, domain.EventDetails{
-		Round: task.Round, GPUs: task.RequestedGPUs,
+		Round: task.Round, GPUs: int(task.RequestedGPUs),
 	})
 }
 
@@ -237,7 +237,7 @@ func placementDetails(p domain.Placement) domain.EventDetails {
 	return domain.EventDetails{NodeName: p.NodeName, SlotNumbers: p.SlotNumbers}
 }
 
-func (t *Tx) releaseSlots(ctx context.Context, id string, requestedGPUs int) (domain.Placement, error) {
+func (t *Tx) releaseSlots(ctx context.Context, id string, requestedGPUs int64) (domain.Placement, error) {
 	rows, err := t.tx.QueryContext(ctx, `
 		UPDATE slots SET task_id = NULL WHERE task_id = ? RETURNING node_name, slot_number`, id)
 	if err != nil {
@@ -260,7 +260,7 @@ func (t *Tx) releaseSlots(ctx context.Context, id string, requestedGPUs int) (do
 	if err := rows.Err(); err != nil {
 		return domain.Placement{}, err
 	}
-	if n := len(released.SlotNumbers); n != requestedGPUs {
+	if n := len(released.SlotNumbers); int64(n) != requestedGPUs {
 		return domain.Placement{}, fmt.Errorf("released %d slots, expected %d", n, requestedGPUs)
 	}
 	// SQLite does not guarantee the order of RETURNING rows.

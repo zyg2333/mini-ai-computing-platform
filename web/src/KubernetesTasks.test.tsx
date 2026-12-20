@@ -182,3 +182,46 @@ test("只有任务列表返回时，无槽位的已放行任务也不能手动�
   ).toBeTruthy();
   expect(screen.queryByText(/全局空闲|单节点最多空闲/)).toBeNull();
 });
+
+test("没有合格节点时，列表、详情和提交事件保留 int64 申请量的原文", async () => {
+  const large = "9223372036854775807";
+  const task = {
+    ...queued,
+    queueReason: {
+      ...queued.queueReason!,
+      totalFree: 0,
+      maxNodeAllocatable: 0,
+    },
+  };
+  renderApp({
+    system,
+    cluster: async () => Response.json(quotaCluster([])),
+    tasks: async (req) => {
+      const response = req.url.endsWith(task.id)
+        ? {
+            ...task,
+            events: [
+              {
+                kind: "SUBMITTED",
+                occurredAt: task.submittedAt,
+                details: { name: "B", requestedGpus: 5 },
+              },
+            ],
+          }
+        : taskPage(task);
+      return new Response(
+        JSON.stringify(response).replaceAll(
+          '"requestedGpus":5',
+          '"requestedGpus":' + large,
+        ),
+        { headers: { "Content-Type": "application/json" } },
+      );
+    },
+  });
+  const open = await screen.findByText("B · b0123456");
+  expect(taskRow("B · b0123456").getByText(large)).toBeTruthy();
+  fireEvent.click(open);
+  const detail = within(await screen.findByRole("dialog"));
+  expect(await detail.findByText(large + " GPU")).toBeTruthy();
+  expect(detail.getByText("B，申请 " + large + " 个 GPU")).toBeTruthy();
+});

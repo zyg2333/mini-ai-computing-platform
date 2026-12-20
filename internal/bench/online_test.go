@@ -131,7 +131,7 @@ func replayOnline(t *testing.T, topology domain.Topology, policies domain.Schedu
 		next := len(sequence)
 		if next < len(workload) && (completion == nil || workload[next].Arrival < completion.at) {
 			now = epoch.Add(workload[next].Arrival)
-			task, err := svc.Submit(ctx, fmt.Sprintf("task-%d", next+1), workload[next].RequestedGPUs)
+			task, err := svc.Submit(ctx, fmt.Sprintf("task-%d", next+1), int64(workload[next].RequestedGPUs))
 			if err != nil {
 				t.Fatalf("submit task %d: %v", next+1, err)
 			}

@@ -14,7 +14,7 @@ import (
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
 
-func (s *Service) Submit(ctx context.Context, rawName string, gpus int) (domain.Task, error) {
+func (s *Service) Submit(ctx context.Context, rawName string, gpus int64) (domain.Task, error) {
 	name, err := normalizeTaskName(rawName)
 	if err != nil {
 		return domain.Task{}, err
@@ -31,7 +31,7 @@ func (s *Service) Submit(ctx context.Context, rawName string, gpus int) (domain.
 		if err != nil {
 			return err
 		}
-		if limit > 0 && gpus > limit {
+		if limit > 0 && gpus > int64(limit) {
 			rejection = &LimitExceededError{Limit: limit}
 			return rejection
 		}

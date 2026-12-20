@@ -1,13 +1,13 @@
 import { TaskStatusTag } from "./TaskStatusTag";
 import { Drawer, Skeleton, Typography } from "antd";
-import type { components } from "../../api/schema";
+import type { TaskResponse } from "../../api/client";
 import { QueryNotice, QueryTime } from "../../components/QueryNotice";
 import type { FreshQuery } from "../../lib/useFreshQuery";
 import { useMediaQuery } from "../../lib/useMediaQuery";
 import { localTime, slotsText, taskLocation, waitDuration } from "./display";
 
-type TaskDetail = components["schemas"]["TaskDetail"];
-type TaskEvent = components["schemas"]["TaskEvent"];
+type TaskDetail = TaskResponse<"TaskDetail">;
+type TaskEvent = TaskResponse<"TaskEvent">;
 
 const eventLabels: Record<TaskEvent["kind"], string> = {
   SUBMITTED: "提交",

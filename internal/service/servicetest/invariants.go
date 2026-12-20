@@ -61,12 +61,12 @@ func CheckInvariants(t *testing.T, svc *service.Service, policy domain.QueuePoli
 			t.Fatalf("I6: events for %s: %v", task.ID, err)
 		}
 		checkTaskHistory(t, task, history)
-		if !task.Status.IsTerminal() && task.RequestedGPUs > maxCapacity {
+		if !task.Status.IsTerminal() && task.RequestedGPUs > int64(maxCapacity) {
 			t.Errorf("I5: %s requests %d, limit %d", task.Name, task.RequestedGPUs, maxCapacity)
 		}
 		if task.Status == domain.Queued {
 			// In strict FIFO only the first queued task is eligible.
-			if (policy != domain.StrictFIFO || !seenQueued) && task.RequestedGPUs <= maxFree {
+			if (policy != domain.StrictFIFO || !seenQueued) && task.RequestedGPUs <= int64(maxFree) {
 				t.Errorf("I8: %s is queued but fits (%d free)", task.Name, maxFree)
 			}
 			seenQueued = true
@@ -78,7 +78,7 @@ func CheckInvariants(t *testing.T, svc *service.Service, policy domain.QueuePoli
 			}
 			continue
 		}
-		if p == nil || len(p.SlotNumbers) != task.RequestedGPUs {
+		if p == nil || int64(len(p.SlotNumbers)) != task.RequestedGPUs {
 			t.Errorf("I2: %s requests %d, placement %+v", task.Name, task.RequestedGPUs, p)
 			continue
 		}
@@ -131,7 +131,7 @@ func checkTaskHistory(t *testing.T, task domain.Task, history []domain.TaskEvent
 			t.Errorf("I6: %s admitted at %v, event at %v", task.ID, task.AdmittedAt, admission.OccurredAt)
 		}
 		assigned = admission.Details
-		if assigned.NodeName == "" || len(assigned.SlotNumbers) != task.RequestedGPUs {
+		if assigned.NodeName == "" || int64(len(assigned.SlotNumbers)) != task.RequestedGPUs {
 			t.Errorf("I6: %s requested %d GPUs, admission %+v", task.ID, task.RequestedGPUs, assigned)
 		}
 	} else if task.AdmittedAt != nil {
@@ -169,7 +169,7 @@ func CheckQuotaInvariants(t *testing.T, svc *service.Service) {
 			t.Errorf("Kubernetes task %s owns slots: %+v", task.ID, task.Placement)
 		}
 		if task.Status == domain.Running || task.Status == domain.Canceling {
-			held += task.RequestedGPUs
+			held += int(task.RequestedGPUs)
 		}
 	}
 	view, err := svc.QuotaCluster(ctx)

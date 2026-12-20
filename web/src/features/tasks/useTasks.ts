@@ -1,6 +1,5 @@
 import { useState } from "react";
-import type { ApiClient, TaskQuery } from "../../api/client";
-import type { components } from "../../api/schema";
+import type { ApiClient, TaskQuery, TaskResponse } from "../../api/client";
 import { useFreshQuery } from "../../lib/useFreshQuery";
 import type { Task } from "./display";
 
@@ -12,7 +11,7 @@ export type TaskListView = Required<
 
 type DisplayedPage = {
   view: TaskListView;
-  data: components["schemas"]["TaskList"];
+  data: TaskResponse<"TaskList">;
   dataUpdatedAt: number;
   stale: boolean;
 };

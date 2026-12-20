@@ -131,3 +131,32 @@ func TestKubernetesCompleteRejectsEveryExistingStatusBeforeConflicts(t *testing.
 	}
 	servicetest.CheckQuotaInvariants(t, p.tasks)
 }
+
+func TestQuotaQueuesFullInt64RequestWithoutNodes(t *testing.T) {
+	p := newTestPlatform(t, "--mode=k8s", "--kube-context=test")
+	h := p.handler(httpapi.Options{})
+	if err := p.tasks.UpdateCapacity(t.Context(), domain.ClusterCapacity{}); err != nil {
+		t.Fatal(err)
+	}
+	const want int64 = 9223372036854775807
+	var task struct {
+		ID, Status    string
+		RequestedGPUs int64
+	}
+	postTask(t, h, `{"name":"large","requestedGpus":9223372036854775807}`, 201, &task)
+	if task.Status != "QUEUED" || task.RequestedGPUs != want {
+		t.Fatalf("submitted %+v", task)
+	}
+	if err := p.tasks.UpdateCapacity(t.Context(), testCapacity); err != nil {
+		t.Fatal(err)
+	}
+	var detail struct {
+		Status        string
+		RequestedGPUs int64
+		Events        []struct{ Details struct{ RequestedGPUs int64 } }
+	}
+	req := httptest.NewRequest("GET", "/api/tasks/"+task.ID, nil)
+	if status := serveContractJSON(t, h, req, &detail); status != 200 || detail.Status != "QUEUED" || detail.RequestedGPUs != want || len(detail.Events) != 1 || detail.Events[0].Details.RequestedGPUs != want {
+		t.Fatalf("detail %d %+v", status, detail)
+	}
+}

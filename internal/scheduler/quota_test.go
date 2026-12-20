@@ -9,7 +9,7 @@ import (
 )
 
 func TestQuotaAdmissionUsesRemainingAndSingleNodeLimit(t *testing.T) {
-	task := func(id string, n int) domain.Task {
+	task := func(id string, n int64) domain.Task {
 		return domain.Task{ID: id, Status: domain.Queued, RequestedGPUs: n}
 	}
 	a, b, c, x := task("A", 4), task("B", 2), task("C", 1), task("X", 5)

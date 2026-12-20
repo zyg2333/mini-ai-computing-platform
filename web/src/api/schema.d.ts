@@ -243,6 +243,7 @@ export interface components {
         Task: {
             id: components["schemas"]["TaskId"];
             name: string;
+            /** Format: int64 */
             requestedGpus: number;
             status: components["schemas"]["TaskStatus"];
             /** Format: date-time */
@@ -301,6 +302,7 @@ export interface components {
             occurredAt: string;
             details: {
                 name: string;
+                /** Format: int64 */
                 requestedGpus: number;
             };
         };

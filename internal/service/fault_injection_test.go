@@ -115,7 +115,7 @@ func TestSubmitRollsBackAndCanRetry(t *testing.T) {
 				svc := start(t, path)
 				before := servicetest.ReadSnapshot(t, svc)
 				injectWriteFailure(t, path, fault.trigger, func() error {
-					_, err := svc.Submit(t.Context(), tc.task, tc.gpus)
+					_, err := svc.Submit(t.Context(), tc.task, int64(tc.gpus))
 					internal, ok := errors.AsType[*service.InternalError](err)
 					if !ok {
 						t.Fatalf("submit %s returned %v, want internal error", tc.task, err)

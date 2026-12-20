@@ -65,7 +65,7 @@ type Placement struct {
 type Task struct {
 	ID            string
 	Name          string
-	RequestedGPUs int
+	RequestedGPUs int64
 	Status        TaskStatus
 	SubmittedAt   time.Time
 	AdmittedAt    *time.Time
@@ -135,7 +135,7 @@ type EventDetails struct {
 	Round         int64  `json:"round,omitempty"`
 	GPUs          int    `json:"gpus,omitempty"`
 	Name          string `json:"name,omitempty"`
-	RequestedGPUs int    `json:"requestedGPUs,omitempty"`
+	RequestedGPUs int64  `json:"requestedGPUs,omitempty"`
 	NodeName      string `json:"nodeName,omitempty"`
 	SlotNumbers   []int  `json:"slotNumbers,omitempty"`
 }

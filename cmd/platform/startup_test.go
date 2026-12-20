@@ -338,7 +338,7 @@ func seedStartupTasks(t *testing.T, path string, flags []string, requests ...sta
 	}
 	servicetest.CheckInvariants(t, svc, cfg.Policies.Queue)
 	for _, request := range requests {
-		if _, err := svc.Submit(t.Context(), request.name, request.gpus); err != nil {
+		if _, err := svc.Submit(t.Context(), request.name, int64(request.gpus)); err != nil {
 			t.Fatal(err)
 		}
 		servicetest.CheckInvariants(t, svc, cfg.Policies.Queue)

@@ -249,7 +249,7 @@ func TestScaleDownAppliesChanges(t *testing.T) {
 			if !reflect.DeepEqual(before, want) {
 				t.Fatalf("after restart = %+v, want %+v", before, want)
 			}
-			_, err := restarted.svc.Submit(t.Context(), "too large", tc.limit+1)
+			_, err := restarted.svc.Submit(t.Context(), "too large", int64(tc.limit+1))
 			if exceeded, ok := errors.AsType[*service.LimitExceededError](err); !ok || exceeded.Limit != tc.limit {
 				t.Fatalf("oversized request returned %v, want limit %d", err, tc.limit)
 			}

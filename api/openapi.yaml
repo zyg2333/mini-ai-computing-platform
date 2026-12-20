@@ -407,6 +407,7 @@ components:
           type: string
         requestedGpus:
           type: integer
+          format: int64
           minimum: 1
         status:
           $ref: "#/components/schemas/TaskStatus"
@@ -534,6 +535,7 @@ components:
               type: string
             requestedGpus:
               type: integer
+              format: int64
               minimum: 1
     AdmittedEvent:
       type: object

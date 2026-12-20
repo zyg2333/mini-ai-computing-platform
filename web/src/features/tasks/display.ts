@@ -1,6 +1,7 @@
+import type { TaskResponse } from "../../api/client";
 import type { components } from "../../api/schema";
 
-export type Task = components["schemas"]["Task"];
+export type Task = TaskResponse<"Task">;
 type Placement = components["schemas"]["Placement"];
 
 export const statusLabels: Record<Task["status"], string> = {

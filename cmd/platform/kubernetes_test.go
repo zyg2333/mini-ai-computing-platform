@@ -276,7 +276,7 @@ func seedKubernetesDatabase(t *testing.T, path string, gpus ...int) servicetest.
 		t.Fatal(err)
 	}
 	for i, n := range gpus {
-		if _, err := svc.Submit(t.Context(), fmt.Sprintf("T%d", i), n); err != nil {
+		if _, err := svc.Submit(t.Context(), fmt.Sprintf("T%d", i), int64(n)); err != nil {
 			t.Fatal(err)
 		}
 	}

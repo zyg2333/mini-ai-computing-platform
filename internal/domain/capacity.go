@@ -59,6 +59,6 @@ func (q Quota) Remaining() int {
 	return max(q.TotalAllocatable-q.Admitted, 0)
 }
 
-func (q Quota) Fits(gpus int) bool {
-	return gpus <= q.Remaining() && gpus <= q.MaxNodeAllocatable
+func (q Quota) Fits(gpus int64) bool {
+	return gpus <= int64(q.Remaining()) && gpus <= int64(q.MaxNodeAllocatable)
 }

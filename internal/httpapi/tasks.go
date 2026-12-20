@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"time"
 
@@ -17,7 +16,7 @@ import (
 type taskView struct {
 	ID            string            `json:"id"`
 	Name          string            `json:"name"`
-	RequestedGPUs int               `json:"requestedGpus"`
+	RequestedGPUs int64             `json:"requestedGpus"`
 	Status        domain.TaskStatus `json:"status"`
 	SubmittedAt   time.Time         `json:"submittedAt"`
 	AdmittedAt    *time.Time        `json:"admittedAt"`
@@ -143,10 +142,7 @@ func (h *handler) submitTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, invalidArgument(new("requestedGpus"), "申请 GPU 数必填且必须是整数"))
 		return
 	}
-	// The API accepts int64 even on 32-bit hosts. Saturate before converting
-	// so out-of-range requests still reach the service's capacity check.
-	requested := int(min(max(*gpus, math.MinInt), math.MaxInt))
-	task, err := h.tasks.Submit(r.Context(), *name, requested)
+	task, err := h.tasks.Submit(r.Context(), *name, *gpus)
 	if err != nil {
 		writeServiceError(w, r, err)
 		return
@@ -182,7 +178,7 @@ func viewEvent(e domain.TaskEvent) (eventView, error) {
 	case domain.Submitted:
 		view.Details = struct {
 			Name          string `json:"name"`
-			RequestedGPUs int    `json:"requestedGpus"`
+			RequestedGPUs int64  `json:"requestedGpus"`
 		}{d.Name, d.RequestedGPUs}
 	case domain.Admitted:
 		if d.Round > 0 {
