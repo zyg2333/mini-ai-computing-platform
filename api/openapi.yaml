@@ -486,6 +486,7 @@ components:
           format: date-time
           nullable: true
         failureReason:
+          description: 任务失败时保留 Job 的 Failed 条件中的 reason 原文，其他状态为 null
           type: string
           nullable: true
     Placement:
@@ -554,6 +555,7 @@ components:
         - $ref: "#/components/schemas/JobCreatedEvent"
         - $ref: "#/components/schemas/PodStartedEvent"
         - $ref: "#/components/schemas/EndedEvent"
+        - $ref: "#/components/schemas/FailedEvent"
     SubmittedEvent:
       type: object
       required: [kind, occurredAt, details]
@@ -657,12 +659,36 @@ components:
           format: date-time
         details:
           type: object
-          description: released 为归还的槽位，从排队中取消时为 null
+          description: released 在模拟模式为归还的槽位，在 Kubernetes 模式为执行轮次和归还的 GPU 额度。从排队中取消时为 null
           required: [released]
           additionalProperties: false
           properties:
             released:
-              $ref: "#/components/schemas/NullablePlacement"
+              oneOf:
+                - $ref: "#/components/schemas/NullablePlacement"
+                - $ref: "#/components/schemas/TaskQuota"
+    FailedEvent:
+      type: object
+      required: [kind, occurredAt, details]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [FAILED]
+        occurredAt:
+          type: string
+          format: date-time
+        details:
+          type: object
+          description: Kubernetes 模式下任务失败，归还本轮取得的 GPU 额度
+          required: [reason, released]
+          additionalProperties: false
+          properties:
+            reason:
+              description: Job 的 Failed 条件中的 reason 原文
+              type: string
+            released:
+              $ref: "#/components/schemas/TaskQuota"
     SystemInfo:
       type: object
       required: [version, schemaVersion, mode, queuePolicy, placement]

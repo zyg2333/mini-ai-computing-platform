@@ -253,7 +253,8 @@ func TestQuotaCapacityChangesRespectQueueOrder(t *testing.T) {
 
 func TestQuotaDropAndRecoveryDoNotInterruptAdmittedTasks(t *testing.T) {
 	ctx := t.Context()
-	svc := startQuota(t, filepath.Join(t.TempDir(), "platform.db"), domain.RunnableFirst, observedNodes)
+	path := filepath.Join(t.TempDir(), "platform.db")
+	svc := startQuota(t, path, domain.RunnableFirst, observedNodes)
 	a, b, c := submit(t, svc, "A", 4), submit(t, svc, "B", 2), submit(t, svc, "C", 4)
 	for _, capacity := range []domain.ClusterCapacity{{Nodes: observedNodes.Nodes[:1]}, observedNodes} {
 		if err := svc.UpdateCapacity(ctx, capacity); err != nil {
@@ -270,6 +271,35 @@ func TestQuotaDropAndRecoveryDoNotInterruptAdmittedTasks(t *testing.T) {
 		}
 		requireQueued(t, getTask(t, svc, c.ID), domain.QueueReason{Kind: domain.InsufficientTotal, MaxNodeAllocatable: new(capacity.MaxNodeAllocatable())})
 		servicetest.CheckQuotaInvariants(t, svc)
+	}
+
+	var enqueued []string
+	svc.SetTaskEnqueuer(func(id string) { enqueued = append(enqueued, id) })
+	done := domain.TaskObservation{Job: &domain.ObservedJob{UID: "job-A", Round: 1, Result: domain.Completed, Protected: true}}
+	before := servicetest.ReadSnapshot(t, svc)
+	servicetest.InjectWriteFailure(t, path, eventFault("C", domain.Admitted).trigger, func() error {
+		action, err := svc.SyncTask(ctx, a.ID, done)
+		if action != (domain.TaskAction{}) {
+			t.Errorf("cluster action on rollback: %+v", action)
+		}
+		return err
+	})
+	if len(enqueued) != 0 || !reflect.DeepEqual(servicetest.ReadSnapshot(t, svc), before) {
+		t.Fatal("failed admission of C did not roll back completion of A")
+	}
+	for range 2 {
+		if action, err := svc.SyncTask(ctx, a.ID, done); err != nil || !action.RemoveProtection {
+			t.Fatalf("after commit: %+v, %v", action, err)
+		}
+		servicetest.CheckQuotaInvariants(t, svc)
+	}
+	tasks := listTasks(t, svc)
+	if tasks[0].Status != domain.Completed || tasks[1].Status != domain.Running || tasks[2].Status != domain.Running ||
+		!tasks[2].AdmittedAt.Equal(*tasks[0].EndedAt) || !reflect.DeepEqual(enqueued, []string{c.ID}) {
+		t.Fatalf("completion and admission: %+v, enqueued %v", tasks, enqueued)
+	}
+	if view, err := svc.QuotaCluster(ctx); err != nil || view.Admitted != 6 || view.Remaining() != 0 {
+		t.Fatalf("after admitting C: %+v, %v", view, err)
 	}
 }
 

@@ -390,3 +390,63 @@ test("详情显示执行信息和容器实际启动时间，事件按写入顺�
   expect(events[3].textContent).toContain("node-x");
   expect(events[3].querySelector("time")?.dateTime).toBe(startedAt);
 });
+
+test("失败任务在列表和详情显示失败，详情给出 Job 原因与归还额度", async () => {
+  const endedAt = "2026-01-01T10:02:00Z";
+  const failed: Task = {
+    ...admitted,
+    status: "FAILED",
+    endedAt,
+    execution: {
+      ...admitted.execution!,
+      jobUid: "job-A",
+      podPhase: "Pending",
+      failureReason: "DeadlineExceeded",
+      observedAt: endedAt,
+    },
+  };
+  const detail: components["schemas"]["TaskDetail"] = {
+    ...failed,
+    events: [
+      {
+        kind: "SUBMITTED",
+        occurredAt: failed.submittedAt,
+        details: { name: "A", requestedGpus: 4 },
+      },
+      {
+        kind: "ADMITTED",
+        occurredAt: failed.admittedAt!,
+        details: { round: 1, gpus: 4 },
+      },
+      {
+        kind: "JOB_CREATED",
+        occurredAt: failed.submittedAt,
+        details: { jobUid: "job-A" },
+      },
+      {
+        kind: "FAILED",
+        occurredAt: endedAt,
+        details: {
+          reason: "DeadlineExceeded",
+          released: { round: 1, gpus: 4 },
+        },
+      },
+    ],
+  };
+  renderApp({
+    system,
+    cluster: async () => Response.json(quotaCluster([["gpu", 4, true]])),
+    tasks: async (req) =>
+      Response.json(req.url.endsWith(failed.id) ? detail : taskPage(failed)),
+  });
+  const open = await screen.findByText("A · a0123456");
+  expect(taskRow("A · a0123456").getByText("失败")).toBeTruthy();
+  fireEvent.click(open);
+  const drawer = within(await screen.findByRole("dialog"));
+  const info = within(await drawer.findByRole("region", { name: "执行信息" }));
+  expect(info.getByText("失败原因")).toBeTruthy();
+  expect(info.getByText("DeadlineExceeded")).toBeTruthy();
+  expect(drawer.getAllByText("失败")).toHaveLength(2);
+  const end = within(drawer.getAllByRole("listitem")[3]);
+  expect(end.getByText("第 1 轮，归还 4 个 GPU 额度")).toBeTruthy();
+});

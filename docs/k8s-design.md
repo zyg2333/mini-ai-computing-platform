@@ -1,16 +1,16 @@
 # Kubernetes 设计说明
 
-本文回答 [REQ-008](requirements.md#2-题目要求--must) 的五个问题，并给出一份可以直接执行的独立 Job YAML（S1，见第 1 问）。Job 映射已在 `internal/jobmanifest` 实现。平台的 Kubernetes 执行模式（REQ-021）已接入派发和状态监听，结果回写、取消清理与重启对账仍在开发中。约束性规则见[架构 §6](architecture.md#6-kubernetes-执行模式)，选择该模式的理由见 [ADR-0001](adr/0001-kubernetes-execution-mode.md)，实测记录见[Kubernetes 可行性验证证据](evidence/k8s-gate.md)和[Job 集群实验证据](evidence/k8s-design.md)。
+本文回答 [REQ-008](requirements.md#2-题目要求--must) 的五个问题，并给出一份可以直接执行的独立 Job YAML（S1，见第 1 问）。Job 映射已在 `internal/jobmanifest` 实现。平台的 Kubernetes 执行模式（REQ-021）已接入派发、状态监听和结果回写，取消清理与重启对账仍在开发中。约束性规则见[架构 §6](architecture.md#6-kubernetes-执行模式)，选择该模式的理由见 [ADR-0001](adr/0001-kubernetes-execution-mode.md)，实测记录见[Kubernetes 可行性验证证据](evidence/k8s-gate.md)和[Job 集群实验证据](evidence/k8s-design.md)。
 
 ## 摘要
 
-离线 Job 映射已在 `internal/jobmanifest` 实现，独立 Job YAML 见[独立示例](#独立示例)。平台已能按额度放行任务、创建或认领托管 Job、持久化执行信息。下文所引的 kind 证据来自独立原型和金标准，平台集成尚待完整验收。
+离线 Job 映射已在 `internal/jobmanifest` 实现，独立 Job YAML 见[独立示例](#独立示例)。平台已能按额度放行任务、创建或认领托管 Job、持久化执行信息，并在 Job 成功或失败后归还额度。下文所引的 kind 证据来自独立原型和金标准，平台集成尚待完整验收。
 
 1. **[任务如何映射为 Job 字段](#1-任务如何映射为-job-字段)**：`jobmanifest.NewJob` 为纯函数，按任务 ID 与执行轮次（本期恒为 1）生成确定性名称 `mini-ai-t<任务ID>-r<执行轮次>` 和归属标签，将申请 GPU 数相等写入单容器的 `nvidia.com/gpu` 请求与上限，任务名仅写进 Job 注解展示且不参与身份判定。清单不重试、不指定节点，演示时按运行秒数参数 `N`（默认 60 秒）执行 `sleep N` 并设 `activeDeadlineSeconds = N + 60`，托管 Job 比[独立示例](#独立示例)多出托管者标签和删除保护 finalizer。提交序号、提交时间、状态、排队原因和放置节点不映射。
 2. **[如何声明 GPU，集群如何分配节点和设备](#2-如何声明-gpu集群如何分配节点和设备)**：容器在 `requests` 与 `limits` 中相等声明整数扩展资源 `nvidia.com/gpu`（不可超卖），并通过 `nodeSelector` 限定平台 GPU 节点。`kube-scheduler` 按标签、污点与单节点剩余 `allocatable` 过滤，经打分插件选定并绑定节点（不保证 Best Fit，默认打分是否考虑 GPU 未核实）；真实 GPU 环境中再由 `kubelet` 和 device plugin 分配具体设备。本期 kind 实验仅登记模拟 GPU 数量、不含 device plugin，只验证按数量调度。
-3. **[Pod 长时间 Pending 时如何定位原因](#3-pod-长时间-pending-时如何定位原因)**：先按 `spec.nodeName` 与 `PodScheduled` 区分“尚未调度”和“已绑定节点但容器未启动”。尚未调度时查 `FailedScheduling` 事件及节点标签、污点与 GPU 已分配量，常见原因为单节点空闲 GPU 不足（含集群侧资源碎片或终止中 Pod 仍在宽限期内占用 GPU）、标签不匹配或未容忍污点；已绑定节点仍 Pending 时查容器等待原因（如镜像拉取或容器创建受阻）。若持续 Pending，计入 Pending 的截止时间到期后 Job 以 `DeadlineExceeded` 失败，平台据此归还额度仍属设计。
-4. **[平台如何获取任务在 Kubernetes 中的实际运行状态](#4-平台如何获取任务在-kubernetes-中的实际运行状态)**：平台用 informer 按托管者标签监听 Job 和 Pod，按 GPU 节点标签监听 Node 可分配量。核对 Job 身份和 Pod 的控制器 UID 后，平台记录执行进展，区分已放行、Pod Pending 和实际运行。后续将按 Job 终态持久化结果并归还额度，再移除删除保护。
-5. **[平台的模拟调度逻辑与 kube-scheduler 各自负责什么](#5-平台的模拟调度逻辑与-kube-scheduler-各自负责什么)**：模拟模式下平台自行排队、选节点（默认 Best Fit）并维护槽位；Kubernetes 模式下平台沿用队列规则，按“申请 GPU 数不超过最大单节点容量，且已放行额度加本次申请不超过合格节点的可分配总量”决定放行并维护额度，选节点与绑定交给 `kube-scheduler`，真实 GPU 设备分配由 `kubelet` 和 device plugin 负责。因平台不跟踪各节点空闲量，已放行任务的 Pod 仍可能因集群侧资源碎片 Pending；当前设计以 Job 截止时间到期失败兜底，由平台核实终态后归还额度（结果回写和额度归还仍在开发中）。
+3. **[Pod 长时间 Pending 时如何定位原因](#3-pod-长时间-pending-时如何定位原因)**：先按 `spec.nodeName` 与 `PodScheduled` 区分“尚未调度”和“已绑定节点但容器未启动”。尚未调度时查 `FailedScheduling` 事件及节点标签、污点与 GPU 已分配量，常见原因为单节点空闲 GPU 不足（含集群侧资源碎片或终止中 Pod 仍在宽限期内占用 GPU）、标签不匹配或未容忍污点；已绑定节点仍 Pending 时查容器等待原因（如镜像拉取或容器创建受阻）。若持续 Pending，计入 Pending 的截止时间到期后 Job 以 `DeadlineExceeded` 失败，平台确认失败后归还额度。
+4. **[平台如何获取任务在 Kubernetes 中的实际运行状态](#4-平台如何获取任务在-kubernetes-中的实际运行状态)**：平台用 informer 按托管者标签监听 Job 和 Pod，按 GPU 节点标签监听 Node 可分配量。核对 Job 身份和 Pod 的控制器 UID 后，平台记录执行进展，区分已放行、Pod Pending 和实际运行。Job 确认成功或失败后，平台保存结果并归还额度，事务提交后再移除删除保护。
+5. **[平台的模拟调度逻辑与 kube-scheduler 各自负责什么](#5-平台的模拟调度逻辑与-kube-scheduler-各自负责什么)**：模拟模式下平台自行排队、选节点（默认 Best Fit）并维护槽位；Kubernetes 模式下平台沿用队列规则，按“申请 GPU 数不超过最大单节点容量，且已放行额度加本次申请不超过合格节点的可分配总量”决定放行并维护额度，选节点与绑定交给 `kube-scheduler`，真实 GPU 设备分配由 `kubelet` 和 device plugin 负责。因平台不跟踪各节点空闲量，已放行任务的 Pod 仍可能因集群侧资源碎片 Pending；等待时间计入 Job 的截止时间，平台在 Job 确认失败后归还额度。
 
 ```mermaid
 flowchart TD
@@ -27,7 +27,7 @@ flowchart TD
 
     Manifest -- "派发托管 Job" --> APIServer
     APIServer -- "监听 Job 和 Pod" --> Observe["记录执行进展"]
-    Observe -. "进行中：判定终态" .-> Sync
+    Observe -- "确认 Job 成功或失败" --> Sync
 ```
 
 ## 0. 读法与环境
@@ -254,7 +254,7 @@ kubectl get pod "$pod" -n "$ns" -o jsonpath='{range .status.containerStatuses[*]
 
 ### 截止时间到期后
 
-截止时间相对 Job 的 `status.startTime` 计时。这段时间包括 Pod Pending 的时间。06 kind 实测（011、013、017）中，S1 的 Pod 始终没有绑定节点。Job 在第 120 秒出现 `FailureTarget=True`，Pod 删除后在第 121 秒出现 `Failed=True`，两者的原因都是 `DeadlineExceeded`。平台据此把任务记为失败并归还额度，属于 08K 的设计。
+截止时间相对 Job 的 `status.startTime` 计时。这段时间包括 Pod Pending 的时间。06 kind 实测（011、013、017）中，S1 的 Pod 始终没有绑定节点。Job 在第 120 秒出现 `FailureTarget=True`，Pod 删除后在第 121 秒出现 `Failed=True`，两者的原因都是 `DeadlineExceeded`。平台在观测到 `Failed=True` 时把任务记为失败，保留原因并归还额度。
 
 ```bash
 kubectl get job -n "$ns" -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name} startTime={.status.startTime}{"\n"}{range .status.conditions[*]}{.type}={.status} {.reason} {.lastTransitionTime}{"\n"}{end}{end}'
@@ -264,7 +264,7 @@ kubectl get job -n "$ns" -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name
 
 ## 4. 平台如何获取任务在 Kubernetes 中的实际运行状态
 
-平台已实现按额度放行、Job 派发和执行观测。结果回写、取消清理与写侧对账仍属设计。门禁原型只实测过其中的正常监听、重启后的只读对账和 GPU 释放时机，其余部分的证据状态见本问末尾的证据行。
+平台已实现按额度放行、Job 派发、执行观测和结果回写。已放行任务的取消清理与写侧对账仍在开发中。门禁原型只实测过其中的正常监听、重启后的只读对账和 GPU 释放时机，其余部分的证据状态见本问末尾的证据行。
 
 **监听。** 平台用 informer 在平台命名空间内按标签 `mini-ai-platform.io/managed-by=mini-ai-platform` 监听 Job 和 Pod，按 `mini-ai-platform.io/gpu-node=true` 监听 Node 的可分配量。监听只接收变化通知，不轮询对象状态。Job 和 Pod 的通知只将任务 ID 入队，Node 的通知只将容量重算项入队。单个 worker 读取缓存，按名称和三个归属标签核对 Job，再由服务在写锁和事务内重读任务，核对执行轮次、已记录的 Job UID 和 Pod 的 Job 控制器 UID。放行提交后、启动同步完成后以及每 60 秒扫描数据库时也会入队。监听因 410 Expired 断流时，重新列举后再继续监听。
 
@@ -282,7 +282,7 @@ kubectl get job -n "$ns" -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name
 - 只有 `SuccessCriteriaMet` 或 `FailureTarget` 条件时，Pod 可能还在终止，不提前确认终态。
 - 未进入终态、已带删除时间戳的 Job 按 Terminating 处理。
 
-**资源释放与结果回写（设计）。** Pod 进入终态时集群立即释放 GPU，早于 Pod 对象删除，平台不能把“Pod 对象仍存在”当作“GPU 仍被占用”。平台确认终态后，先持久化结果、归还额度，再移除删除保护 finalizer。额度归还晚于集群释放，不会超发，每项任务最多归还一次。若 TTL 到期时仍有删除保护，Pod 可以先消失，Job 仍保留终态条件。平台可从带删除时间戳的 Job 读取结果。
+**资源释放与结果回写。** Pod 进入终态时集群立即释放 GPU，早于 Pod 对象删除，平台不能把“Pod 对象仍存在”当作“GPU 仍被占用”。平台在同一事务内写入终态和一条结束事件，归还额度并重新调度。提交后才移除删除保护 `result-sync`。移除失败时由工作队列重试，已归还的额度不会再归还。属于已记录 Job UID 的迟到 Pod 仍可补充执行信息和容器启动事件，任务结局保持不变。若 TTL 到期时仍有删除保护，Pod 可以先消失，Job 仍保留终态条件。平台可从带删除时间戳的 Job 读取结果。
 
 **证据**：门禁原型实测（037、042、045：informer 按托管者标签收到 Job 和 Pod 的创建、Pending、Running、Succeeded 和删除通知，Job 在 Pod 运行前已是 `active=1`，结束时 `Complete=True`，按平台 GPU 节点标签收到 Node 可分配量的变化；063、064：重启后重新列举并完成只读对账，空列表和列举失败均为 Unknown；065–068：Pod 进入终态即释放 GPU）；设计说明，待 08K 验证（平台托管者下的监听、状态回写、额度归还、写侧对账和断流后的重新列举；门禁只用内存流测过 410 Expired 时报告断流，没有测过重新列举后继续监听）。06 kind 实测（011、013、017）观察到 `DeadlineExceeded` 的两个失败条件。06 kind 实测（019、022、024）确认 TTL 到期、关联 Pod 消失后，S2 仍保留 `Complete=True`。脚本只移除 `result-sync`，从发起 patch 到观察到 Job 消失分别用时 115、437 和 126 毫秒。
 
@@ -304,7 +304,7 @@ kubectl get job -n "$ns" -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name
 
 **分工的代价。** Kubernetes 模式下，平台按合格节点的可分配总量放行，不跟踪各节点空闲量，也不维护第二份槽位账本。因此可能出现额度够、但没有单个节点空闲足够的情况：任务在平台中已放行并占用额度，Pod 却因单节点空闲不足 Pending，还可能挡住集群里本来放得下的小任务。这是集群一侧的资源碎片，平台看不到各节点空闲量，不会把它报告为排队原因。门禁的碎片场景演示了这种情况：空闲总量为 5（节点 A 空闲 3，B 空闲 2），申请 4 个 GPU 的 Pod 保持 Pending。
 
-**当前设计按维持现状写**：平台不观察各节点空闲量，靠截止时间兜底。一直 Pending 的 Job 在截止时间到期后失败，平台据此进入失败终态并归还额度，任务不会永远占着额度。代价是截止时间同时覆盖 Pending 和运行：默认运行 60 秒，Pod 若 Pending 70 秒后才开始运行，只能运行约 50 秒就被中断，任务以失败结束。08K 选定维持现状，不改为放行前参考集群观测，也不由平台指定节点（后者与架构 §6“具体节点由集群选择”冲突）。截止时间失败记为失败终态，原因 `DeadlineExceeded` 原样记录，不细分失败原因。
+**截止时间。** 平台不观察各节点空闲量。一直 Pending 的 Job 在截止时间到期后失败，平台据此进入失败终态并归还额度，任务不会永远占着额度。代价是截止时间同时覆盖 Pending 和运行：默认运行 60 秒，Pod 若 Pending 70 秒后才开始运行，只能运行约 50 秒就被中断，任务以失败结束。08K 选定维持现状，不改为放行前参考集群观测，也不由平台指定节点（后者与架构 §6“具体节点由集群选择”冲突）。截止时间失败记为失败终态，原因 `DeadlineExceeded` 原样记录，不细分失败原因。
 
 **证据**：设计说明，待 08K 验证（Kubernetes 模式的额度放行、两种排队原因、失败后归还额度和 Pending 路线）；门禁原型实测（034、035：空闲总量 5、单节点最多空闲 3 时，申请 4 个 GPU 的 Pod 保持 Pending；kube-scheduler 按单节点 GPU 请求选择节点）。06 kind 实测（011、013、017）确认独立 Job 的截止时间计入 Pending。
 

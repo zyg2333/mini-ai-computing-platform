@@ -58,21 +58,38 @@ func (o *Observer) syncTask(id string) error {
 		observation.Pods = append(observation.Pods, observePod(pod))
 	}
 	action, err := o.sync.SyncTask(o.ctx, id, observation)
-	if err != nil || action.CreateJob == nil {
+	if err != nil {
 		return err
 	}
-	task := action.CreateJob
+	if action.CreateJob != nil {
+		job, err = o.createOrRead(action.CreateJob, params)
+		if err != nil {
+			return err
+		}
+		observation.Job, observation.JobConflict = observeJob(identity, job)
+		action, err = o.sync.SyncTask(o.ctx, id, observation)
+		if err != nil {
+			return err
+		}
+	}
+	if action.RemoveProtection {
+		return o.removeProtection(identity, job)
+	}
+	return nil
+}
+
+func (o *Observer) createOrRead(task *domain.Task, params jobmanifest.Parameters) (*batchv1.Job, error) {
 	if task.RequestedGPUs > math.MaxInt {
-		return fmt.Errorf("GPU request for %s exceeds platform integer range", id)
+		return nil, fmt.Errorf("GPU request for %s exceeds platform integer range", task.ID)
 	}
 	desired, err := jobmanifest.NewJob(jobmanifest.Task{
 		ID: task.ID, Name: task.Name, Round: task.Round, RequestedGPUs: int(task.RequestedGPUs),
 	}, params, jobmanifest.Managed)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(o.ctx, requestTimeout)
-	job, err = o.jobs.Create(ctx, desired, metav1.CreateOptions{})
+	job, err := o.jobs.Create(ctx, desired, metav1.CreateOptions{})
 	cancel()
 	if apierrors.IsAlreadyExists(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) || utilnet.IsTimeout(err) {
 		// Creation may have succeeded. A direct read gets its own deadline,
@@ -81,19 +98,29 @@ func (o *Observer) syncTask(id string) error {
 		job, err = o.jobs.Get(readCtx, desired.Name, metav1.GetOptions{})
 		stop()
 	}
-	if err != nil {
-		return err
-	}
-	observation.Job, observation.JobConflict = observeJob(identity, job)
-	_, err = o.sync.SyncTask(o.ctx, id, observation)
-	return err
+	return job, err
 }
 
 func observeJob(identity jobmanifest.Identity, job *batchv1.Job) (*domain.ObservedJob, error) {
 	if job.Name != identity.Name || !matchesOwnership(identity.Labels, job.Labels) || job.UID == "" {
 		return nil, fmt.Errorf("unexpected identity for Job %s (name %s, UID %s)", identity.Name, job.Name, job.UID)
 	}
-	return &domain.ObservedJob{Round: 1, UID: string(job.UID), Deleting: job.DeletionTimestamp != nil}, nil
+	observed := &domain.ObservedJob{
+		Round: 1, UID: string(job.UID), Deleting: job.DeletionTimestamp != nil,
+		Protected: slices.Contains(job.Finalizers, jobmanifest.ResultFinalizer),
+	}
+	for _, condition := range job.Status.Conditions {
+		if condition.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch condition.Type {
+		case batchv1.JobComplete:
+			observed.Result = domain.Completed
+		case batchv1.JobFailed:
+			observed.Result, observed.FailureReason = domain.Failed, condition.Reason
+		}
+	}
+	return observed, nil
 }
 
 func podSnapshotRank(pod *corev1.Pod) int {

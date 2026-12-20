@@ -369,9 +369,12 @@ func TestObserverRecoversClaimFromCacheWithoutAnotherCreate(t *testing.T) {
 	resumed.RunWorker()
 	detail := awaitTask(t, svc, func(task domain.Task) bool { return task.JobUID == "job-A" })
 	resumed.Stop()
-	if len(detail.Events) != 3 || detail.Events[2].Kind != domain.JobCreated || detail.Events[2].Details.JobUID != "job-A" {
-		t.Fatalf("claim events: %+v", detail.Events)
+	if detail.Task.Status != domain.Completed || detail.Task.EndedAt == nil ||
+		len(detail.Events) != 4 || detail.Events[2].Kind != domain.JobCreated || detail.Events[2].Details.JobUID != "job-A" ||
+		detail.Events[3].Kind != domain.TaskCompleted || detail.Events[3].Details.Round != 1 || detail.Events[3].Details.GPUs != 2 {
+		t.Fatalf("recovered claim and result: %+v", detail)
 	}
+	servicetest.CheckQuotaInvariants(t, svc)
 	for _, action := range client.Actions() {
 		if action.GetVerb() == "create" || action.GetVerb() == "get" {
 			t.Fatalf("unnecessary cluster request: %v", action)

@@ -66,7 +66,10 @@ func (h *handler) viewTask(t domain.Task, asOf time.Time) taskView {
 	if h.opts.Mode == domain.ModeK8s {
 		view.Execution = &taskExecution{
 			JobUID: optionalString(t.JobUID), PodPhase: optionalString(t.PodPhase),
-			PodNode: optionalString(t.PodNode), ObservedAt: t.ObservedAt, FailureReason: optionalString(t.FailureReason),
+			PodNode: optionalString(t.PodNode), ObservedAt: t.ObservedAt,
+		}
+		if t.Status == domain.Failed {
+			view.Execution.FailureReason = &t.FailureReason
 		}
 		if t.Round > 0 {
 			view.Execution.Round = &t.Round
@@ -198,10 +201,22 @@ type eventView struct {
 	Details    any              `json:"details"`
 }
 
+func eventResources(d domain.EventDetails) any {
+	if d.Round > 0 {
+		return struct {
+			Round int64 `json:"round"`
+			GPUs  int   `json:"gpus"`
+		}{d.Round, d.GPUs}
+	}
+	if len(d.SlotNumbers) > 0 {
+		return placement{NodeName: d.NodeName, Slots: d.SlotNumbers}
+	}
+	return nil // Canceled while queued.
+}
+
 func viewEvent(e domain.TaskEvent) (eventView, error) {
 	view := eventView{Kind: e.Kind, OccurredAt: e.OccurredAt}
 	d := e.Details
-	slots := domain.Placement{NodeName: d.NodeName, SlotNumbers: d.SlotNumbers}
 	switch e.Kind {
 	case domain.Submitted:
 		view.Details = struct {
@@ -209,14 +224,7 @@ func viewEvent(e domain.TaskEvent) (eventView, error) {
 			RequestedGPUs int64  `json:"requestedGpus"`
 		}{d.Name, d.RequestedGPUs}
 	case domain.Admitted:
-		if d.Round > 0 {
-			view.Details = struct {
-				Round int64 `json:"round"`
-				GPUs  int   `json:"gpus"`
-			}{d.Round, d.GPUs}
-		} else {
-			view.Details = viewPlacement(slots)
-		}
+		view.Details = eventResources(d)
 	case domain.JobCreated:
 		view.Details = struct {
 			JobUID string `json:"jobUid"`
@@ -225,15 +233,15 @@ func viewEvent(e domain.TaskEvent) (eventView, error) {
 		view.Details = struct {
 			NodeName string `json:"nodeName"`
 		}{d.NodeName}
-	case domain.TaskCompleted, domain.TaskCanceled:
-		// A task canceled from the queue held no slots.
-		var released *placement
-		if len(d.SlotNumbers) > 0 {
-			released = viewPlacement(slots)
+	case domain.TaskCompleted, domain.TaskCanceled, domain.TaskFailed:
+		var reason *string
+		if e.Kind == domain.TaskFailed {
+			reason = &d.FailureReason
 		}
 		view.Details = struct {
-			Released *placement `json:"released"`
-		}{released}
+			Released any     `json:"released"`
+			Reason   *string `json:"reason,omitempty"`
+		}{eventResources(d), reason}
 	default:
 		return eventView{}, fmt.Errorf("unknown task event kind %q", e.Kind)
 	}

@@ -18,6 +18,26 @@ func (t *Tx) RecordJob(ctx context.Context, id, uid string, at time.Time) error 
 	return t.appendEvent(ctx, id, domain.JobCreated, at, domain.EventDetails{JobUID: uid})
 }
 
+// Leaving RUNNING releases the task's quota in this transaction.
+func (t *Tx) RecordJobResult(ctx context.Context, task domain.Task, at time.Time) error {
+	kind := domain.TaskCompleted
+	var reason *string
+	if task.Status == domain.Failed {
+		kind, reason = domain.TaskFailed, &task.FailureReason
+	}
+	stamp := at.Format(time.RFC3339Nano)
+	result, err := t.tx.ExecContext(ctx, `
+		UPDATE tasks SET status = ?, ended_at = ?, observed_at = ?, failure_reason = ?
+		WHERE id = ? AND status = ? AND job_uid = ?`,
+		task.Status, stamp, stamp, reason, task.ID, domain.Running, task.JobUID)
+	if err := requireOneRow(result, err); err != nil {
+		return fmt.Errorf("record Job result for task %s: %w", task.ID, err)
+	}
+	return t.appendEvent(ctx, task.ID, kind, at, domain.EventDetails{
+		Round: task.Round, GPUs: int(task.RequestedGPUs), FailureReason: task.FailureReason,
+	})
+}
+
 func (t *Tx) RecordPod(ctx context.Context, id string, pod domain.ObservedPod, at time.Time) error {
 	result, err := t.tx.ExecContext(ctx, `
 		UPDATE tasks SET pod_phase = NULLIF(?, ''), pod_node = NULLIF(?, ''), observed_at = ? WHERE id = ?`,

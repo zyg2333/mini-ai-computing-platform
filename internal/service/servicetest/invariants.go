@@ -171,6 +171,11 @@ func CheckQuotaInvariants(t *testing.T, svc *service.Service) {
 		if task.Status == domain.Running || task.Status == domain.Canceling {
 			held += int(task.RequestedGPUs)
 		}
+		events, err := svc.TaskEvents(ctx, task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkQuotaEnd(t, task, events)
 	}
 	view, err := svc.QuotaCluster(ctx)
 	if err != nil {
@@ -184,5 +189,33 @@ func CheckQuotaInvariants(t *testing.T, svc *service.Service) {
 	}
 	if view.Admitted != held || view.Remaining() != max(0, total-held) {
 		t.Errorf("admitted %d, remaining %d for %d held out of %d", view.Admitted, view.Remaining(), held, total)
+	}
+}
+
+// A late POD_STARTED can follow the one terminal event.
+func checkQuotaEnd(t *testing.T, task domain.Task, events []domain.TaskEvent) {
+	t.Helper()
+	ends := 0
+	for _, event := range events {
+		switch event.Kind {
+		case domain.TaskCompleted, domain.TaskFailed, domain.TaskCanceled:
+			ends++
+		default:
+			continue
+		}
+		if string(event.Kind) != string(task.Status) || task.EndedAt == nil || !event.OccurredAt.Equal(*task.EndedAt) {
+			t.Errorf("%s in %s ended at %v, event %+v", task.ID, task.Status, task.EndedAt, event)
+		}
+		var released int64
+		if task.AdmittedAt != nil {
+			released = task.RequestedGPUs
+		}
+		d := event.Details
+		if d.Round != task.Round || int64(d.GPUs) != released || d.NodeName != "" || len(d.SlotNumbers) > 0 || d.FailureReason != task.FailureReason {
+			t.Errorf("unexpected end details for %+v: %+v", task, d)
+		}
+	}
+	if task.Status.IsTerminal() && ends != 1 || !task.Status.IsTerminal() && ends != 0 {
+		t.Errorf("%s in %s has %d end events", task.ID, task.Status, ends)
 	}
 }

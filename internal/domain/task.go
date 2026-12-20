@@ -128,6 +128,7 @@ const (
 	JobCreated    EventKind = "JOB_CREATED"
 	PodStarted    EventKind = "POD_STARTED"
 	TaskCompleted EventKind = "COMPLETED"
+	TaskFailed    EventKind = "FAILED"
 	TaskCanceled  EventKind = "CANCELED"
 )
 
@@ -139,6 +140,7 @@ type TaskEvent struct {
 
 // EventDetails records the request, resource change or execution observed at the event.
 type EventDetails struct {
+	FailureReason string `json:"failureReason,omitempty"`
 	JobUID        string `json:"jobUID,omitempty"`
 	Round         int64  `json:"round,omitempty"`
 	GPUs          int    `json:"gpus,omitempty"`

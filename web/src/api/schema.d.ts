@@ -284,6 +284,7 @@ export interface components {
              * @description 最近一次观测到执行信息发生变化的时间
              */
             observedAt: string | null;
+            /** @description 任务失败时保留 Job 的 Failed 条件中的 reason 原文，其他状态为 null */
             failureReason: string | null;
         } | null;
         Placement: {
@@ -312,7 +313,7 @@ export interface components {
             /** @description 按写入顺序排列，第一条总是 SUBMITTED。容器启动时间可能早于先写入的事件 */
             events: components["schemas"]["TaskEvent"][];
         };
-        TaskEvent: components["schemas"]["SubmittedEvent"] | components["schemas"]["AdmittedEvent"] | components["schemas"]["JobCreatedEvent"] | components["schemas"]["PodStartedEvent"] | components["schemas"]["EndedEvent"];
+        TaskEvent: components["schemas"]["SubmittedEvent"] | components["schemas"]["AdmittedEvent"] | components["schemas"]["JobCreatedEvent"] | components["schemas"]["PodStartedEvent"] | components["schemas"]["EndedEvent"] | components["schemas"]["FailedEvent"];
         SubmittedEvent: {
             /** @enum {string} */
             kind: "SUBMITTED";
@@ -367,9 +368,21 @@ export interface components {
             kind: "COMPLETED" | "CANCELED";
             /** Format: date-time */
             occurredAt: string;
-            /** @description released 为归还的槽位，从排队中取消时为 null */
+            /** @description released 在模拟模式为归还的槽位，在 Kubernetes 模式为执行轮次和归还的 GPU 额度。从排队中取消时为 null */
             details: {
-                released: components["schemas"]["NullablePlacement"];
+                released: components["schemas"]["NullablePlacement"] | components["schemas"]["TaskQuota"];
+            };
+        };
+        FailedEvent: {
+            /** @enum {string} */
+            kind: "FAILED";
+            /** Format: date-time */
+            occurredAt: string;
+            /** @description Kubernetes 模式下任务失败，归还本轮取得的 GPU 额度 */
+            details: {
+                /** @description Job 的 Failed 条件中的 reason 原文 */
+                reason: string;
+                released: components["schemas"]["TaskQuota"];
             };
         };
         SystemInfo: {

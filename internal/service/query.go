@@ -40,8 +40,8 @@ func (s *Service) TaskEvents(ctx context.Context, id string) ([]domain.TaskEvent
 	return events, nil
 }
 
-// TaskDetail is a task and its events read on one snapshot, so the status
-// always matches the last event.
+// TaskDetail reads the task and its events on one snapshot. A late Pod
+// start can follow the terminal event in write order.
 type TaskDetail struct {
 	Task       domain.Task
 	Events     []domain.TaskEvent

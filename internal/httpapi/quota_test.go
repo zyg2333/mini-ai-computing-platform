@@ -32,6 +32,43 @@ func TestQuotaAdmissionContract(t *testing.T) {
 	servicetest.CheckQuotaInvariants(t, p.tasks)
 }
 
+func TestQuotaResultContract(t *testing.T) {
+	for _, tc := range []struct {
+		status     domain.TaskStatus
+		reason     string
+		wantReason any
+		details    string
+	}{
+		{domain.Completed, "", nil, `{"released":{"gpus":4,"round":1}}`},
+		{domain.Failed, "DeadlineExceeded", "DeadlineExceeded", `{"reason":"DeadlineExceeded","released":{"gpus":4,"round":1}}`},
+		{domain.Failed, "", "", `{"reason":"","released":{"gpus":4,"round":1}}`},
+	} {
+		t.Run(string(tc.status)+tc.reason, func(t *testing.T) {
+			p := newTestPlatform(t, "--mode=k8s", "--kube-context=test")
+			h := p.handler(httpapi.Options{})
+			task := submitTask(t, h, "A", 4)
+			job := &domain.ObservedJob{Round: 1, UID: "job-A", Result: tc.status, FailureReason: tc.reason}
+			if _, err := p.tasks.SyncTask(t.Context(), task.ID, domain.TaskObservation{Job: job}); err != nil {
+				t.Fatal(err)
+			}
+			detail := getTaskDetail(t, h, task.ID)
+			events := compactEvents(t, detail.Events)
+			if detail.Status != string(tc.status) || detail.Execution["failureReason"] != tc.wantReason || len(events) != 4 ||
+				events[1].Kind != "ADMITTED" || string(events[1].Details) != `{"gpus":4,"round":1}` ||
+				events[3].Kind != string(tc.status) || string(events[3].Details) != tc.details {
+				t.Fatalf("result: %+v, events: %s", detail.taskView, events)
+			}
+			page := listTasks(t, h)
+			want := map[string]int{"QUEUED": 0, "RUNNING": 0, "CANCELING": 0, "COMPLETED": 0, "CANCELED": 0, "FAILED": 0}
+			want[string(tc.status)] = 1
+			if !reflect.DeepEqual(page.StatusCounts, want) || len(page.Items) != 1 || !reflect.DeepEqual(page.Items[0], detail.taskView) {
+				t.Fatalf("result page: %+v", page)
+			}
+			servicetest.CheckQuotaInvariants(t, p.tasks)
+		})
+	}
+}
+
 func TestQuotaQueueReasonContract(t *testing.T) {
 	for _, policy := range []string{"strict-fifo", "runnable-first"} {
 		t.Run(policy, func(t *testing.T) {
@@ -85,29 +122,31 @@ func TestQuotaQueueReasonContract(t *testing.T) {
 	}
 }
 
-// Until the cluster can report outcomes and accept cancellation requests,
-// seed those states directly, then exercise the public API.
 func TestKubernetesCompleteRejectsEveryExistingStatusBeforeConflicts(t *testing.T) {
 	p := newTestPlatform(t, "--mode=k8s", "--kube-context=test")
 	h := p.handler(httpapi.Options{})
 	ctx := t.Context()
-	if err := p.db.Write(ctx, func(tx *store.Tx) error {
-		for id, status := range map[string]domain.TaskStatus{
-			"00000000-0000-4000-8000-000000000101": domain.Canceling,
-			"00000000-0000-4000-8000-000000000102": domain.Completed,
-			"00000000-0000-4000-8000-000000000103": domain.Failed,
-			"00000000-0000-4000-8000-000000000104": domain.Canceled,
-		} {
-			if err := tx.InsertTask(ctx, domain.Task{ID: id, Name: string(status), Status: status, RequestedGPUs: 2, SubmittedAt: testCapacity.ObservedAt}); err != nil {
-				return err
-			}
+	for _, status := range []domain.TaskStatus{domain.Completed, domain.Failed} {
+		task := submitTask(t, h, string(status), 2)
+		job := &domain.ObservedJob{Round: 1, UID: "job-" + task.ID, Result: status}
+		if _, err := p.tasks.SyncTask(ctx, task.ID, domain.TaskObservation{Job: job}); err != nil {
+			t.Fatal(err)
 		}
-		return nil
+		servicetest.CheckQuotaInvariants(t, p.tasks)
+	}
+	// Seed only CANCELING until the API accepts asynchronous cancellation.
+	if err := p.db.Write(ctx, func(tx *store.Tx) error {
+		return tx.InsertTask(ctx, domain.Task{
+			ID: "00000000-0000-4000-8000-000000000101", Name: "canceling",
+			Status: domain.Canceling, RequestedGPUs: 2, SubmittedAt: testCapacity.ObservedAt,
+		})
 	}); err != nil {
 		t.Fatal(err)
 	}
 	submitTask(t, h, "A", 4)
 	submitTask(t, h, "B", 1)
+	c := submitTask(t, h, "C", 1)
+	changeTask(t, h, c.ID, "cancel", true)
 	before := listTasks(t, h)
 	for _, status := range []string{"QUEUED", "RUNNING", "CANCELING", "COMPLETED", "FAILED", "CANCELED"} {
 		page := listTasksWith(t, h, "status="+status)

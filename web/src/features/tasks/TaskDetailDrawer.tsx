@@ -21,6 +21,7 @@ const eventLabels: Record<TaskEvent["kind"], string> = {
   JOB_CREATED: "Job 已创建",
   POD_STARTED: "Pod 开始运行",
   COMPLETED: "完成",
+  FAILED: "失败",
   CANCELED: "取消",
 };
 
@@ -38,7 +39,10 @@ function eventText(event: TaskEvent) {
       return `节点 ${event.details.nodeName}`;
     default: {
       const { released } = event.details;
-      return released ? `归还 ${slotsText(released)}` : "未占用资源";
+      if (!released) return "未占用资源";
+      return "round" in released
+        ? `第 ${released.round} 轮，归还 ${released.gpus} 个 GPU 额度`
+        : `归还 ${slotsText(released)}`;
     }
   }
 }
@@ -66,10 +70,10 @@ function ExecutionInfo({ execution }: { execution: TaskExecution }) {
             "—"
           )}
         </dd>
-        {execution.failureReason && (
+        {execution.failureReason !== null && (
           <>
             <dt>失败原因</dt>
-            <dd>{execution.failureReason}</dd>
+            <dd>{execution.failureReason || "—"}</dd>
           </>
         )}
       </dl>

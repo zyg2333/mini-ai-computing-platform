@@ -43,6 +43,9 @@ const managedByLabel = "mini-ai-platform.io/managed-by"
 // TaskContainerName identifies the workload container in the Pod status.
 const TaskContainerName = "task"
 
+// ResultFinalizer keeps the Job available until the platform commits its result.
+const ResultFinalizer = "mini-ai-platform.io/result-sync"
+
 type Identity struct {
 	Name   string
 	Labels map[string]string
@@ -113,7 +116,7 @@ func NewJob(task Task, params Parameters, form Form) (*batchv1.Job, error) {
 	var finalizers []string
 	switch form {
 	case Managed:
-		finalizers = []string{"mini-ai-platform.io/result-sync"}
+		finalizers = []string{ResultFinalizer}
 	case Standalone:
 		delete(id.Labels, managedByLabel)
 	default:

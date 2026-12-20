@@ -24,11 +24,18 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 			return err
 		}
 		task := tasks[0]
-		if task.Status != domain.Running && task.Status != domain.Canceling {
+		if task.Status == domain.Queued {
 			return nil
 		}
+		// A late Pod belongs to the recorded UID independently of whether the
+		// original Job still exists under this name.
+		if task.Status.IsTerminal() && task.JobUID != "" {
+			if err := s.recordPods(ctx, tx, task, observation.Pods, s.now().UTC()); err != nil {
+				return err
+			}
+		}
 		if conflict := observation.JobConflict; conflict != nil {
-			if task.JobUID == "" || task.Status == domain.Canceling {
+			if task.Status == domain.Canceling || (task.Status == domain.Running && task.JobUID == "") {
 				return conflict
 			}
 			s.logger.WarnContext(ctx, "ignoring conflicting Job", "task", id, "expectedUID", task.JobUID, "error", conflict)
@@ -37,6 +44,11 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 		job := observation.Job
 		if job != nil && (job.Round != task.Round || job.UID == "" || task.JobUID != "" && job.UID != task.JobUID) {
 			s.logger.WarnContext(ctx, "ignoring unexpected Job", "task", id, "round", job.Round, "uid", job.UID, "expectedUID", task.JobUID)
+			return nil
+		}
+		if task.Status.IsTerminal() {
+			action.RemoveProtection = (task.Status == domain.Completed || task.Status == domain.Failed) &&
+				task.JobUID != "" && job != nil && job.Protected
 			return nil
 		}
 		at := s.now().UTC()
@@ -57,7 +69,24 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 		} else if job == nil && task.Status == domain.Running {
 			s.logger.WarnContext(ctx, "recorded Job absent from cache", "task", id, "uid", task.JobUID)
 		}
-		return s.recordPods(ctx, tx, task, observation.Pods, at)
+		if err := s.recordPods(ctx, tx, task, observation.Pods, at); err != nil {
+			return err
+		}
+		if task.Status != domain.Running || job == nil || (job.Result != domain.Completed && job.Result != domain.Failed) {
+			return nil
+		}
+		if err := task.TransitionTo(s.mode, job.Result); err != nil {
+			return err
+		}
+		if task.Status == domain.Failed {
+			task.FailureReason = job.FailureReason
+		}
+		if err := tx.RecordJobResult(ctx, task, at); err != nil {
+			return err
+		}
+		action.RemoveProtection = job.Protected
+		tx.AfterCommit(func() { s.scheduled = s.observed })
+		return s.schedule(ctx, tx, at, nil)
 	})
 	if err != nil {
 		return domain.TaskAction{}, err
