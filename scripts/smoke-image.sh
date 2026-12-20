@@ -5,17 +5,25 @@ image=${1:?expected image}
 version=${2:?expected Git version}
 index=${3:?expected local index.html}
 if [[ ! -f $index ]]; then
-    echo "Missing $index. Run make build first." >&2
+    echo "Missing $index. Run make deps and npm --prefix web run build first." >&2
     exit 1
 fi
 
 image_id=$(docker image inspect --format '{{.Id}}' "$image")
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/mini-ai-smoke.XXXXXXXXXX")
+label="mini-ai.smoke=${tmp##*/}"
 volume=
 container=
 cleanup() {
     local status=$?
     trap '' INT TERM HUP
+    # Docker may have created a resource before the interrupted client printed its ID.
+    if [[ -z $container ]]; then
+        container=$(docker ps -aq --no-trunc --filter "label=$label") || status=1
+    fi
+    if [[ -z $volume ]]; then
+        volume=$(docker volume ls -q --filter "label=$label") || status=1
+    fi
     if [[ -n $container ]]; then
         docker logs "$container" >>"$tmp/containers.log" 2>&1 || status=1
         docker rm -fv "$container" >/dev/null || status=1
@@ -54,7 +62,7 @@ assert_field() {
 }
 
 start_container() {
-    container=$(docker create -p 127.0.0.1::8080 -v "$volume:/data" "$image_id")
+    container=$(docker create --label "$label" -p 127.0.0.1::8080 -v "$volume:/data" "$image_id")
     docker start "$container" >/dev/null
     addr=$(docker port "$container" 8080/tcp)
     echo "Started $container at $addr"
@@ -68,7 +76,7 @@ start_container() {
     done
 }
 
-volume=$(docker volume create "${tmp##*/}")
+volume=$(docker volume create --label "$label" "${tmp##*/}")
 start_container
 assert_http 200 /api/system
 assert_field version "$version"
