@@ -45,9 +45,14 @@ func (o *Observer) syncTask(id string) error {
 	if err != nil {
 		return err
 	}
-	// Prefer the newest matching Pod if an old one is still in the cache.
+	// A replacement can share its predecessor's creation time. Prefer the
+	// active Pod in that case, but keep both for the first start event.
 	slices.SortFunc(pods, func(a, b *corev1.Pod) int {
-		return cmp.Or(b.CreationTimestamp.Time.Compare(a.CreationTimestamp.Time), cmp.Compare(a.Name, b.Name))
+		return cmp.Or(
+			b.CreationTimestamp.Time.Compare(a.CreationTimestamp.Time),
+			cmp.Compare(podSnapshotRank(a), podSnapshotRank(b)),
+			cmp.Compare(a.Name, b.Name),
+		)
 	})
 	for _, pod := range pods {
 		observation.Pods = append(observation.Pods, observePod(pod))
@@ -89,6 +94,13 @@ func observeJob(identity jobmanifest.Identity, job *batchv1.Job) (*domain.Observ
 		return nil, fmt.Errorf("unexpected identity for Job %s (name %s, UID %s)", identity.Name, job.Name, job.UID)
 	}
 	return &domain.ObservedJob{Round: 1, UID: string(job.UID), Deleting: job.DeletionTimestamp != nil}, nil
+}
+
+func podSnapshotRank(pod *corev1.Pod) int {
+	if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+		return 1
+	}
+	return 0
 }
 
 func observePod(pod *corev1.Pod) domain.ObservedPod {

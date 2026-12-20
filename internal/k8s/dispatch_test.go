@@ -301,6 +301,44 @@ func TestObserverRetriesCachedIdentityConflictOnlyBeforeClaim(t *testing.T) {
 	}
 }
 
+func TestObserverPrefersActivePodWhenCreationTimesTie(t *testing.T) {
+	job := managedJob()
+	created := metav1.Unix(1760000000, 0)
+	old := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "pod-aaa", Namespace: namespace, Labels: job.Labels, CreationTimestamp: created,
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Job", Name: jobName, UID: job.UID, Controller: new(true)}},
+		},
+		Spec:   corev1.PodSpec{NodeName: "old-node"},
+		Status: corev1.PodStatus{Phase: corev1.PodPending},
+	}
+	replacement := old.DeepCopy()
+	replacement.Name = "pod-zzz"
+	replacement.Spec.NodeName = "new-node"
+	replacement.Status.Phase = corev1.PodRunning
+	replacement.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name: "task", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.Unix(1760000002, 0)}},
+	}}
+
+	for _, state := range []string{"deleting", "failed"} {
+		t.Run(state, func(t *testing.T) {
+			predecessor := old.DeepCopy()
+			if state == "deleting" {
+				predecessor.DeletionTimestamp = new(metav1.Unix(1760000001, 0))
+			} else {
+				predecessor.Status.Phase = corev1.PodFailed
+			}
+			svc, _, o := cachedDispatch(t, slog.Default(), job, predecessor, replacement)
+			o.RunWorker()
+			detail := awaitTask(t, svc, func(task domain.Task) bool { return task.PodPhase != "" })
+			if detail.Task.PodPhase != "Running" || detail.Task.PodNode != "new-node" ||
+				len(detail.Events) != 4 || detail.Events[3].Kind != domain.PodStarted || detail.Events[3].Details.NodeName != "new-node" {
+				t.Fatalf("snapshot=%s on %s, events=%+v", detail.Task.PodPhase, detail.Task.PodNode, detail.Events)
+			}
+		})
+	}
+}
+
 // Acceptance example 20. The API server has the Job but the SQLite transaction
 // that was meant to record it failed. Startup now sees it in the informer.
 func TestObserverRecoversClaimFromCacheWithoutAnotherCreate(t *testing.T) {
