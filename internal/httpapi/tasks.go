@@ -57,11 +57,11 @@ type queueReason struct {
 	MaxNodeAllocatable *int                   `json:"maxNodeAllocatable,omitempty"`
 }
 
-func (h *handler) viewTask(t domain.Task, observedAt time.Time) taskView {
+func (h *handler) viewTask(t domain.Task, asOf time.Time) taskView {
 	view := taskView{
 		ID: t.ID, Name: t.Name, RequestedGPUs: t.RequestedGPUs, Status: t.Status,
 		SubmittedAt: t.SubmittedAt, AdmittedAt: t.AdmittedAt, EndedAt: t.EndedAt,
-		WaitSeconds: t.WaitSeconds(observedAt),
+		WaitSeconds: t.WaitSeconds(asOf),
 	}
 	if h.opts.Mode == domain.ModeK8s {
 		view.Execution = &taskExecution{

@@ -40,6 +40,9 @@ func DefaultParameters() Parameters {
 
 const managedByLabel = "mini-ai-platform.io/managed-by"
 
+// TaskContainerName identifies the workload container in the Pod status.
+const TaskContainerName = "task"
+
 type Identity struct {
 	Name   string
 	Labels map[string]string
@@ -138,7 +141,7 @@ func NewJob(task Task, params Parameters, form Form) (*batchv1.Job, error) {
 	}
 	gpus := corev1.ResourceList{"nvidia.com/gpu": *resource.NewQuantity(int64(task.RequestedGPUs), resource.DecimalSI)}
 	container := corev1.Container{
-		Name:            "task",
+		Name:            TaskContainerName,
 		Image:           params.Image,
 		ImagePullPolicy: params.ImagePullPolicy,
 		Command:         []string{"sleep", strconv.FormatInt(params.RunSeconds, 10)},

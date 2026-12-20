@@ -109,7 +109,7 @@ func observePod(pod *corev1.Pod) domain.ObservedPod {
 		observed.JobUID = string(owner.UID)
 	}
 	for _, status := range pod.Status.ContainerStatuses {
-		if status.Name != "task" {
+		if status.Name != jobmanifest.TaskContainerName {
 			continue
 		}
 		if running := status.State.Running; running != nil {
