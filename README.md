@@ -64,7 +64,7 @@ flowchart LR
 
 - **模块化单体**：单仓库、根目录单 Go 模块、单进程同端口同时提供 HTTP API 和前端静态资源（`cmd/platform` 组装依赖），便于本地单实例演示与部署。
 - **调度器纯计算**：`scheduler` 只读取显式传入的领域快照、策略、当前时刻与预留，直接或间接不依赖 SQL、HTTP 或 Kubernetes 客户端；在线模拟与离线调度基准（`bench`）共用同一套纯调度器。
-- **单写事务**：`service` 持有进程内写锁并划定事务范围，`store` 通过单连接 SQLite（WAL、外键约束、`synchronous=FULL`、`BEGIN IMMEDIATE`）在同一写事务内完成终态更新、槽位归还、队列重调度与事件历史记录，保障不变量一致。
+- **单写事务**：`service` 持有进程内写锁并划定事务范围，在同一写事务内协调 `scheduler` 重调度与 `store` 事务读写；`store` 通过单连接 SQLite（WAL、外键约束、`synchronous=FULL`、`BEGIN IMMEDIATE`）持久化终态更新、槽位归还、放行结果与事件历史，保障不变量一致。
 - **接口与扩展边界**：`httpapi` 将请求映射为服务操作、转换 HTTP 响应并单独处理静态资源，真实路由响应在契约测试中按 [OpenAPI 契约](api/openapi.yaml) 校验；`jobmanifest` 提供纯函数的离线 Job 映射，供设计示例与后续集群派发共用；集群访问模块 `k8s` 将通过入口注入接口或回调与 `service` 协作，不直接读写平台数据库。
 
 完整决策状态、模块依赖与一致性规则见[系统架构](docs/architecture.md)（[§1 决策状态](docs/architecture.md#1-决策状态) · [§2 后端模块与依赖](docs/architecture.md#2-后端模块与依赖)）与[目录规划](docs/project-structure.md)。
@@ -73,7 +73,7 @@ flowchart LR
 
 | 维度 | 选择 | 理由 | 放弃的方案（文档已记载） |
 |---|---|---|---|
-| 后端形态 | Go 模块化单体（单 Go 模块、标准库 `net/http` / `flag` / `slog` / `testing`） | 单实例即可在本地完成演示，任务状态与资源更新易于放在同一事务内；纯调度器与外围解耦并可被离线基准直接复用；优先使用标准库减少外部依赖 | 独立常驻执行器进程（目录规划明确由 `cmd/platform` 组装，不单独创建常驻执行器进程）；`testify` 断言库与 `golangci-lint`（改用标准库 `testing`/`httptest` 与 `go.mod` 锁定的 `staticcheck`） |
+| 后端形态 | Go 模块化单体（单 Go 模块、标准库 `net/http` / `flag` / `slog` / `testing`） | 单实例即可在本地完成演示，任务状态与资源更新易于放在同一事务内；纯调度器与外围解耦并可被离线基准直接复用；优先使用标准库减少外部依赖 | `testify` 断言库与 `golangci-lint`（改用标准库 `testing`/`httptest` 与 `go.mod` 锁定的 `staticcheck`） |
 | 数据存储 | 纯 Go 驱动的 SQLite（`modernc.org/sqlite`，单连接 + WAL + `BEGIN IMMEDIATE`） | 本地持久化，省去单独部署数据库；纯 Go 驱动使构建和运行无需 C 编译器；单连接配 `BEGIN IMMEDIATE` 与进程内写锁保证写事务串行化，连接封装在 `store` 内部便于后续独立调整 | SQLite `:memory:` 内存库（测试也不采用，因其不支持 WAL、行为与真实文件不同）；读写分离连接池（暂不拆分，待确有并发读需求时仅在存储层内调整） |
 | 前端技术栈 | React + TypeScript（strict）+ Vite + Ant Design + TanStack Query | Vite 提供开发代理与静态构建；TanStack Query 管理服务端查询、轮询和失效刷新；Ant Design 覆盖表格、表单、抽屉、提示与确认框（全部组件接入后 JS 产物约 1.06 MB / gzip 338 kB，本机托管可接受） | 前端路由 React Router 与独立任务详情页（确认详情在单页控制台抽屉中展示，出现独立 URL 需求后再加路由）；额外状态管理库与测试 mock 库 MSW（前端测试通过注入桩 `fetch` 模拟后端） |
 | 接口契约 | [api/openapi.yaml](api/openapi.yaml) + `openapi-typescript` + `openapi-fetch`，Go 端手写并用 `kin-openapi` 契约测试 | 契约作为前后端唯一事实来源，前端调用路径、参数与响应受生成类型约束，Go 端真实路由响应在测试中按同一契约校验，防止契约与实现漂移 | `oapi-codegen` 生成 Go 服务端代码（Go handler 与类型保持手写）；Spectral 与 Redocly 校验工具 |
@@ -92,7 +92,7 @@ flowchart LR
 | `make e2e` | Playwright 驱动无头 Chromium 在真实平台上验证 AC-01 至 AC-04 和申请 0 个 GPU 的字段错误（缺少产物时自动构建） | Go、Node.js、Bash，并先执行 `npm --prefix web run e2e:install` 安装无头 Chromium（Linux/WSL2 装系统库可能需 `sudo`） |
 | `make bench-sched` | 复用在线调度器在内存中重放人工算例及两种拓扑、5 个种子的随机负载，输出 Markdown 调度基准报告 | Go；无需启动平台、C 编译器、浏览器或集群 |
 | `node scripts/task-reliability.mjs` | 在临时工作树中复跑四种植入缺陷实验（约 9 分钟），见[任务可靠性验证证据](docs/evidence/task-reliability.md) | Git、Go、Node.js、CGO 及 C 编译器；无需前端依赖、浏览器或集群 |
-| `scripts/kind/test-design.sh <运行编号>` | 在本地专用 kind 集群上复跑 Job 截止时间、终止宽限与删除保护实验（约 9 分钟），先按[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md#从零复跑)建群，见[Job 集群实验证据](docs/evidence/k8s-design.md#环境与复跑) | Docker、kind、kubectl、Node.js、Bash |
+| `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-design.sh "$(date +%Y%m%d%H%M%S)"` | 在本地专用 kind 集群上复跑 Job 截止时间、终止宽限与删除保护实验（约 9 分钟），先按[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md#从零复跑)建群，见[Job 集群实验证据](docs/evidence/k8s-design.md#环境与复跑) | Docker、kind、kubectl（专用 `kind-mini-ai-gate` 上下文）、Node.js、Bash |
 
 [CI 工作流](.github/workflows/ci.yml) 在每次 PR 和推送到 `main` 时依次执行 `make deps`、`make check`、`make smoke`、`npm --prefix web run e2e:install` 与 `make e2e`，无需 Kubernetes 集群。更多命令见 `make help` 和[使用指南](docs/guide.md#数据库重置与日常维护)。
 
