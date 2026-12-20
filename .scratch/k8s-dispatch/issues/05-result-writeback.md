@@ -87,3 +87,15 @@ MINI_AI_K8S_PREVIEW=1 .local/bin/platform --mode=k8s --kube-context=kind-mini-ai
 
 - 留给 06：`SyncTask` 已处理缓存观测和创建回报的 `RemoveProtection`，两条路径都在 `Observer.syncTask` 执行锁外动作。请在同一出口接入取消删除，先带 UID 前置条件 Foreground 删除，再用 `removeProtection` 做带校验的 JSON Patch。Job 名称只用于定位任务，仍须核对三个归属标签与已记录 UID。保留终态迟到 Pod 的补录，在 CANCELED 分支接入迟到 Job 清理。`RecordJobResult` 只处理 RUNNING 的成功和失败，取消须在确认集群清空后从 CANCELING 结束，事件复用 `round`、`gpus`，排队取消继续为 null。将 `TestKubernetesCompleteRejectsEveryExistingStatusBeforeConflicts` 中临时写入的 CANCELING 改为真实取消请求。
 - 留给 07：正式证据请独立采集。核对 `execution.failureReason` 与 FAILED 事件的 `details.reason` 均等于 Job 的 Failed 条件的 reason，按 `details.released.round` 和 `details.released.gpus` 核对归还。结束事件之后可能补入 POD_STARTED，须按事件类型计数。截止时间从 Job 的 `status.startTime` 起算，区别 FailureTarget 和 Failed，并核对 A 的 `endedAt` 与 B 的 `admittedAt`。成功 Job 从完成时刻核对 300 秒 TTL。05 的预览自测不作为正式证据。
+
+### 外部审查与复核
+
+沿用 04 的记法，A 为原实现者，B 代表用户转交的独立审查。
+
+- 实现者 A，发现者 B（P3）。用 fake clientset 和真实 SQLite 连续 3 次复现同秒创建的替代 Pod 已成功，详情却仍为旧节点的 Pending。仅让成功 Pod 的名称排在前面，首次补录就正确，但从缓存移除它后又退回旧节点。现对 COMPLETED 任务优先选已记录 Job UID 下的成功 Pod，缓存只剩旧 Pod 时保留成功快照。启动事件仍独立取最早可见的启动时间，运行中任务的排序规则不变。
+- 实现者 A，发现者 A（P3 的同批观测）。成功条件和多个 Pod 同一次同步到达时，原先按 RUNNING 选取快照，复现了任务已完成而阶段仍为 Failed。现先在内存中确定本次状态，再选快照。复验排除了其他 Job 的成功 Pod，详情显示替代节点，启动事件保留首次启动的节点。
+- 实现者 A，提出者 B（S1）。当前服务入口已过滤非法结果，但直接给 `Tx.RecordJobResult` 传入 CANCELED，复现了写入成功且追加 COMPLETED 事件。服务与存储现共用 `TaskStatus.IsJobResult`，仅接受 COMPLETED 和 FAILED。存储回归确认拒绝取消且没有新增事件。
+- 实现者 A，提出者 B（S2）。加入回归后，`cachedDispatch` 的 7 处调用只有故障注入使用数据库路径。改为具名夹具，调用方按需使用字段。
+- 实现者 A，提出者 B（S3）。归属冲突、终态任务标签冲突和终态条件测试共 3 处只允许 list 和 watch，已共用 `requireOnlyListWatch`。允许直接读取或只禁止补丁的用例保留各自断言。
+
+12 个定向用例在竞态检查下连续通过 10 轮。`make check`、`make smoke`、`make e2e` 和四个可靠性实验补丁的 `git apply --check` 通过。本轮未重跑 kind。
