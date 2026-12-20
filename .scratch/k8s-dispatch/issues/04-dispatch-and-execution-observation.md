@@ -83,3 +83,15 @@ MINI_AI_K8S_PREVIEW=1 .local/bin/platform --mode=k8s --kube-context=kind-mini-ai
 - 留给 05：在 `observeJob` 和 `domain.ObservedJob` 补充 Job 条件与删除保护信息。缓存认领和创建回报均经过 `Service.SyncTask`，记录 UID 后应在同一次同步中继续判断终态，并处理回报返回的锁外动作。终态分支需允许已记录 UID 的迟到 Pod 进入 `recordPods`，保留当前阶段与首次启动事件分开选取的规则。扩展 `TestObserverRecoversClaimFromCacheWithoutAnotherCreate` 验证已有 Complete 的情形。放行入队已由 `scheduleQuota` 注册 `Tx.AfterCommit`，勿重复入队。执行契约、读取和详情已有 `failureReason`，仍须写入失败原因并验证失败展示。
 - 留给 06：创建或直接读取后的第二次 `SyncTask` 当前只检查错误。接入取消时还要执行它返回的删除动作。CANCELING 已可记录迟到的 UID，CANCELED 目前会提前返回，需补齐迟到 Job 清理。取消意图提交后可用 `Tx.AfterCommit` 通知队列，回调仅入队。取消确认仍需绕过缓存直接列举。HTTP 入口现为 `handler.changeTask`，返回 202 时避免解引用空的 `EndedAt`。
 - 留给 07：正式证据请从 `execution.jobName`、`jobUid`、`podPhase`、`podNode`、`observedAt` 核对执行信息。JOB_CREATED 带 `details.jobUid`，POD_STARTED 带 `details.nodeName`，按 task 容器的 `startedAt` 核对时间。事件按写入顺序排列。04 的两次预览自测仅作开发验证，正式证据仍须独立采集，更新设计说明时同步摘要、分工图和第 4 问的开发进展。
+
+### 外部审查与复核
+
+沿用常规票分工，原实现者为 A，用户转交的独立审查记为 B。
+
+- 实现者 A，发现者 B（归属异常重试）。fake clientset 中同名 Job 的轮次标签为 2。已记录 UID 的 RUNNING 任务在 250 毫秒虚拟时间内产生 6 条重试告警。原先缓存校验直接返回错误，跳过了服务的任务重读。现将身份冲突传给服务，在锁内按状态和 UID 处理。相同条件下只告警一次，未记录 UID 时仍退避重试。两组都没有修改对象或认领错误的 Job。
+- 实现者 A，发现者 B（展示说明）。对照规格和组件测试，列表已用执行标签显示 Pod 阶段。已修正架构 §4，明确详情显示阶段原文，资源视图不显示 Pod 阶段。保留页面行为。
+- 实现者 A，提出者 B（容器名）。清单生成与启动观测各自写死了 `"task"`。现共用 `jobmanifest.TaskContainerName`，清单契约断言与观测测试的容器名仍用独立字面量。
+- 实现者 A，提出者 B（时间参数）。核对列表、详情、提交和任务变更四处调用后，将等待时长的计算基准改名为 `asOf`。提交和变更响应也会传入事件时间。`execution.observedAt` 仍取持久化快照的变化时间。
+- 实现者 A，发现者 B（同秒替代 Pod）。fake clientset 和真实 SQLite 复现了旧 Pod 正在删除或已失败时，快照仍显示旧节点，启动事件已指向新节点。创建时间相同时改为优先选未进入删除流程且未到终态的 Pod，最后按名称排序。仍从所有归属相符的 Pod 中选首次启动时间。
+
+用 Go overlay 在修复前的实现上复跑新增测试，两项行为问题均复现。修复后两项回归和首次启动事件用例在竞态检查下连续通过 10 轮。`make check`、`make smoke`、`make e2e` 和四个可靠性实验补丁的 `git apply --check` 通过。本轮未重跑 kind。
