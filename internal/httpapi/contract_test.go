@@ -12,45 +12,18 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers"
-	"github.com/getkin/kin-openapi/routers/legacy"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi/httpapitest"
 )
 
-func loadContract(t *testing.T) (*openapi3.T, routers.Router) {
-	t.Helper()
-	doc, err := openapi3.NewLoader().LoadFromFile("../../api/openapi.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	router, err := legacy.NewRouter(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return doc, router
-}
-
-// serveContractJSON serves req and checks the response against the operation
-// the contract defines for it, then decodes the body into out.
 func serveContractJSON(t *testing.T, handler http.Handler, req *http.Request, out any) int {
 	t.Helper()
-	_, router := loadContract(t)
-	route, _, err := router.FindRoute(req)
-	if err != nil {
-		t.Fatalf("%s %s: %v", req.Method, req.URL.Path, err)
-	}
-	res := httptest.NewRecorder()
-	handler.ServeHTTP(res, req)
-	body := res.Body.Bytes()
-	validateJSONResponse(t, route, req, res.Result())
-	if err := json.Unmarshal(body, out); err != nil {
-		t.Fatal(err)
-	}
-	return res.Code
+	return httpapitest.ServeContractJSON(t, handler, req, out)
 }
 
 func TestHTTPContract(t *testing.T) {
-	doc, router := loadContract(t)
+	doc, router := httpapitest.LoadContract(t)
 	// Even a file at the exact request path must not shadow an API or health response.
 	web := fstest.MapFS{
 		"healthz":     {Data: []byte("static")},
@@ -140,7 +113,7 @@ func TestHTTPContract(t *testing.T) {
 			if tc.status == 405 && resp.Header.Get("Allow") != "GET, HEAD" {
 				t.Errorf("Allow = %q, want GET, HEAD", resp.Header.Get("Allow"))
 			}
-			validateJSONResponse(t, route, req, resp)
+			httpapitest.ValidateJSONResponse(t, route, req, resp)
 			if tc.code != "" {
 				var body struct{ Code string }
 				if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
@@ -162,34 +135,6 @@ func TestHTTPContract(t *testing.T) {
 			}
 		}
 	}
-}
-
-func validateJSONResponse(t *testing.T, route *routers.Route, req *http.Request, resp *http.Response) {
-	t.Helper()
-	responseSchema(t, route, resp.StatusCode)
-	if err := openapi3filter.ValidateResponse(t.Context(), &openapi3filter.ResponseValidationInput{
-		RequestValidationInput: &openapi3filter.RequestValidationInput{Request: req, Route: route},
-		Status:                 resp.StatusCode,
-		Header:                 resp.Header,
-		Body:                   resp.Body,
-		Options:                &openapi3filter.Options{IncludeResponseStatus: true},
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// ValidateResponse skips body validation when the contract omits the schema.
-func responseSchema(t *testing.T, route *routers.Route, status int) *openapi3.Schema {
-	t.Helper()
-	ref := route.Operation.Responses.Status(status)
-	if ref == nil || ref.Value == nil {
-		t.Fatalf("undocumented status %d", status)
-	}
-	media := ref.Value.Content["application/json"]
-	if media == nil || media.Schema == nil || media.Schema.Value == nil {
-		t.Fatalf("missing JSON response schema for status %d", status)
-	}
-	return media.Schema.Value
 }
 
 func TestSubmitContractRejectsIncompleteOrMismatchedErrors(t *testing.T) {
@@ -216,12 +161,12 @@ func TestTaskChangeContractRejectsIncompleteOrMismatchedErrors(t *testing.T) {
 
 func assertContractRejects(t *testing.T, path string, status int, bodies ...string) {
 	t.Helper()
-	_, router := loadContract(t)
+	_, router := httpapitest.LoadContract(t)
 	route, _, err := router.FindRoute(httptest.NewRequest("POST", path, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	schema := responseSchema(t, route, status)
+	schema := httpapitest.ResponseSchema(t, route, status)
 	for _, raw := range bodies {
 		var body any
 		if err := json.Unmarshal([]byte(raw), &body); err != nil {
@@ -237,7 +182,7 @@ func assertContractRejects(t *testing.T, path string, status int, bodies ...stri
 // type, and under an allOf that rejects null, strict validators reject null
 // even though kin-openapi accepts it.
 func TestContractNullableSchemasDeclareTheirType(t *testing.T) {
-	doc, _ := loadContract(t)
+	doc, _ := httpapitest.LoadContract(t)
 	seen := make(map[*openapi3.Schema]bool)
 	var visit func(path string, ref *openapi3.SchemaRef)
 	visit = func(path string, ref *openapi3.SchemaRef) {

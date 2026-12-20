@@ -192,10 +192,12 @@ func (h *handler) changeTask(change func(context.Context, string) (service.TaskC
 		if result.Task.Status == domain.Canceling {
 			status = http.StatusAccepted
 		}
+		// Only queued tasks need an observation time. WaitSeconds uses the
+		// stored admission or end time for every successful change response.
 		writeJSON(w, status, struct {
 			Changed bool     `json:"changed"`
 			Task    taskView `json:"task"`
-		}{result.Changed, h.viewTask(result.Task, time.Now())})
+		}{result.Changed, h.viewTask(result.Task, time.Time{})})
 	}
 }
 

@@ -122,9 +122,17 @@ func TestQuotaQueueReasonContract(t *testing.T) {
 }
 
 func TestQuotaCancellationContract(t *testing.T) {
-	p := newTestPlatform(t, "--mode=k8s", "--kube-context=test")
+	now := testCapacity.ObservedAt
+	p := testPlatformWith(t, []string{"--mode=k8s", "--kube-context=test"}, withTickingClock(&now))
 	h := p.handler(httpapi.Options{})
+	if err := p.tasks.UpdateCapacity(t.Context(), domain.ClusterCapacity{ObservedAt: now}); err != nil {
+		t.Fatal(err)
+	}
 	a, _, queued := submitABC(t, h)
+	// Capacity returns three clock ticks after A was submitted.
+	if err := p.tasks.UpdateCapacity(t.Context(), testCapacity); err != nil {
+		t.Fatal(err)
+	}
 	changeTask(t, h, queued.ID, "cancel", true)
 	events := compactEvents(t, getTaskDetail(t, h, queued.ID).Events)
 	if len(events) != 2 || events[1].Kind != "CANCELED" || string(events[1].Details) != `{"released":null}` {
@@ -133,7 +141,7 @@ func TestQuotaCancellationContract(t *testing.T) {
 	// No cluster cleanup between requests.
 	for _, changed := range []bool{true, false} {
 		task := expectChange(t, h, a.ID, "cancel", 202, changed)
-		if task.Status != "CANCELING" || task.EndedAt != nil || task.AdmittedAt == nil {
+		if task.Status != "CANCELING" || task.EndedAt != nil || task.AdmittedAt == nil || task.WaitSeconds != 3 {
 			t.Fatalf("canceling: %+v", task)
 		}
 		servicetest.CheckQuotaInvariants(t, p.tasks)
@@ -147,7 +155,7 @@ func TestQuotaCancellationContract(t *testing.T) {
 	}
 	task := changeTask(t, h, a.ID, "cancel", false)
 	events = compactEvents(t, getTaskDetail(t, h, a.ID).Events)
-	if task.Status != "CANCELED" || task.EndedAt == nil || len(events) != 4 || events[3].Kind != "CANCELED" ||
+	if task.Status != "CANCELED" || task.EndedAt == nil || task.WaitSeconds != 3 || len(events) != 4 || events[3].Kind != "CANCELED" ||
 		string(events[3].Details) != `{"released":{"gpus":4,"round":1}}` {
 		t.Fatalf("finished cancellation: %+v, %s", task, events)
 	}

@@ -41,6 +41,18 @@ const admitted: Task = {
   queueReason: null,
   waitSeconds: 0,
 };
+const admissionEvents: components["schemas"]["TaskEvent"][] = [
+  {
+    kind: "SUBMITTED",
+    occurredAt: admitted.submittedAt,
+    details: { name: admitted.name, requestedGpus: admitted.requestedGpus },
+  },
+  {
+    kind: "ADMITTED",
+    occurredAt: admitted.admittedAt!,
+    details: { round: 1, gpus: admitted.requestedGpus },
+  },
+];
 const queued: Task = {
   ...admitted,
   id: "b0123456-8910-4000-8000-000000000002",
@@ -77,21 +89,7 @@ test("放行后显示任务数和额度，区分放行与 Job 确认，详情按
     tasks: async (req) =>
       Response.json(
         req.url.endsWith(admitted.id)
-          ? {
-              ...admitted,
-              events: [
-                {
-                  kind: "SUBMITTED",
-                  occurredAt: admitted.submittedAt,
-                  details: { name: "A", requestedGpus: 4 },
-                },
-                {
-                  kind: "ADMITTED",
-                  occurredAt: admitted.admittedAt,
-                  details: { round: 1, gpus: 4 },
-                },
-              ],
-            }
+          ? { ...admitted, events: admissionEvents }
           : taskPage(admitted, queued),
       ),
   });
@@ -177,6 +175,7 @@ test.each([true, false])(
           return Response.json({
             ...canceling,
             events: [
+              ...admissionEvents,
               {
                 kind: "CANCEL_REQUESTED",
                 occurredAt: admitted.admittedAt,
@@ -197,7 +196,13 @@ test.each([true, false])(
     expect(overviewValue("已放行额度").textContent).toBe("4");
     fireEvent.click(screen.getByRole("button", { name: "A · a0123456" }));
     const detail = within(await screen.findByRole("dialog"));
-    expect(await detail.findByText("取消请求")).toBeTruthy();
+    await detail.findByText("取消请求");
+    const events = detail.getAllByRole("listitem");
+    expect(events.map((e) => e.querySelector("strong")?.textContent)).toEqual([
+      "提交",
+      "放行",
+      "取消请求",
+    ]);
     expect(detail.getByText("取消中")).toBeTruthy();
   },
 );

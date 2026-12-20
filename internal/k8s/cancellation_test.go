@@ -2,7 +2,6 @@ package k8s_test
 
 import (
 	"bytes"
-	"encoding/json"
 	"log/slog"
 	"net/http/httptest"
 	"reflect"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi/httpapitest"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service/servicetest"
 )
 
@@ -66,27 +66,30 @@ func TestRepeatedHTTPCancellationWhileClusterRetainsJob(t *testing.T) {
 			return true, nil, nil
 		})
 		h := httpapi.NewHandler(nil, f.svc, httpapi.Options{Mode: domain.ModeK8s, Logger: slog.Default()})
-		for _, changed := range []bool{true, false} {
+		for _, want := range []struct {
+			changed bool
+			jobUID  any
+		}{{true, nil}, {false, "job-A"}} {
 			req := httptest.NewRequest("POST", "/api/tasks/"+taskID+"/cancel", nil)
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, req)
 			var response struct {
 				Changed bool
-				Task    struct{ Status string }
+				Task    struct {
+					Status    string
+					EndedAt   *time.Time
+					Execution map[string]any
+				}
 			}
-			if rec.Code != 202 || json.Unmarshal(rec.Body.Bytes(), &response) != nil ||
-				response.Changed != changed || response.Task.Status != "CANCELING" {
-				t.Fatalf("cancel: %d %s", rec.Code, rec.Body)
+			status := httpapitest.ServeContractJSON(t, h, req, &response)
+			if status != 202 || response.Changed != want.changed || response.Task.Status != "CANCELING" ||
+				response.Task.EndedAt != nil || response.Task.Execution == nil || response.Task.Execution["jobUid"] != want.jobUID {
+				t.Fatalf("cancel: %d %+v, want %+v", status, response, want)
 			}
-			if changed {
+			if want.changed {
 				f.observer.RunWorker()
 				synctest.Wait()
 			}
 		}
 		f.observer.Stop()
-		if task, err := f.svc.GetTask(t.Context(), taskID); err != nil || task.Status != domain.Canceling || task.JobUID != "job-A" {
-			t.Fatalf("retained Job: %+v, %v", task, err)
-		}
 		servicetest.CheckQuotaInvariants(t, f.svc)
 	})
 }
@@ -256,7 +259,8 @@ func TestCancellationRequiresEmptyDirectListsBeforeReleasingQuota(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				f := cachedDispatch(t, slog.Default())
+				var logs bytes.Buffer
+				f := cachedDispatch(t, slog.New(slog.NewTextHandler(&logs, nil)))
 				f.client.ClearActions()
 				// Neither object is in the informer cache. The server can still
 				// see one, even a Pod whose Job has already disappeared.
@@ -283,6 +287,16 @@ func TestCancellationRequiresEmptyDirectListsBeforeReleasingQuota(t *testing.T) 
 				task, err := f.svc.GetTask(t.Context(), taskID)
 				if err != nil || task.Status != tc.want || (task.JobUID == "job-A") != tc.job {
 					t.Fatalf("after first list: %+v, %v", task, err)
+				}
+				if tc.pod {
+					if task.JobUID != "" || task.PodPhase != "" || task.PodNode != "" {
+						t.Fatalf("recorded an unverified Pod: %+v", task)
+					}
+					for _, field := range []string{"level=WARN", taskID, "Pod", "Job UID"} {
+						if !bytes.Contains(logs.Bytes(), []byte(field)) {
+							t.Fatalf("ownership warning missing %q: %s", field, logs.String())
+						}
+					}
 				}
 				servicetest.CheckQuotaInvariants(t, f.svc)
 				if tc.fail != "" {

@@ -114,6 +114,9 @@ func (s *Service) syncCancellation(ctx context.Context, tx *store.Tx, task domai
 	case obs.Job != nil:
 		return domain.TaskAction{Kind: domain.DeleteJob}, nil
 	case len(obs.Pods) > 0:
+		if task.JobUID == "" {
+			s.logger.WarnContext(ctx, "cannot verify Pod ownership without a recorded Job UID during cancellation", "task", task.ID, "pods", len(obs.Pods))
+		}
 		return domain.TaskAction{}, nil
 	case !obs.FromDirectList:
 		return domain.TaskAction{Kind: domain.DirectList}, nil
