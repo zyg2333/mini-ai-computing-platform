@@ -239,8 +239,15 @@ func TestObserverClaimsOnlyMatchingLiveJobsAfterCreateError(t *testing.T) {
 	}
 }
 
+type cachedDispatchFixture struct {
+	svc      *service.Service
+	client   *fake.Clientset
+	observer *k8s.Observer
+	dbPath   string
+}
+
 // Start with the informer cache populated, before the worker processes any item.
-func cachedDispatch(t *testing.T, logger *slog.Logger, objects ...runtime.Object) (*service.Service, *fake.Clientset, *k8s.Observer, string) {
+func cachedDispatch(t *testing.T, logger *slog.Logger, objects ...runtime.Object) cachedDispatchFixture {
 	t.Helper()
 	svc, client, path := dispatchFixture(t, service.WithLogger(logger))
 	for _, obj := range objects {
@@ -260,7 +267,16 @@ func cachedDispatch(t *testing.T, logger *slog.Logger, objects ...runtime.Object
 	if _, err := svc.Submit(ctx, "demo", 2); err != nil {
 		t.Fatal(err)
 	}
-	return svc, client, o, path
+	return cachedDispatchFixture{svc: svc, client: client, observer: o, dbPath: path}
+}
+
+func requireOnlyListWatch(t *testing.T, actions []ktesting.Action) {
+	t.Helper()
+	for _, action := range actions {
+		if action.GetVerb() != "list" && action.GetVerb() != "watch" {
+			t.Fatalf("unexpected cluster request: %v", action)
+		}
+	}
 }
 
 func TestObserverRetriesCachedIdentityConflictOnlyBeforeClaim(t *testing.T) {
@@ -271,31 +287,27 @@ func TestObserverRetriesCachedIdentityConflictOnlyBeforeClaim(t *testing.T) {
 				logger := slog.New(slog.NewTextHandler(&logs, nil))
 				job := managedJob()
 				job.Labels["mini-ai-platform.io/round"] = "2"
-				svc, client, o, _ := cachedDispatch(t, logger, job)
+				f := cachedDispatch(t, logger, job)
 				if uid != "" {
 					claim := domain.TaskObservation{Job: &domain.ObservedJob{Round: 1, UID: uid}}
-					if _, err := svc.SyncTask(t.Context(), taskID, claim); err != nil {
+					if _, err := f.svc.SyncTask(t.Context(), taskID, claim); err != nil {
 						t.Fatal(err)
 					}
 				}
 				synctest.Wait()
-				o.RunWorker()
+				f.observer.RunWorker()
 				time.Sleep(250 * time.Millisecond)
 				synctest.Wait()
-				o.Stop()
+				f.observer.Stop()
 
 				warnings := bytes.Count(logs.Bytes(), []byte("level=WARN"))
 				if !bytes.Contains(logs.Bytes(), []byte(taskID)) || (uid != "" && warnings != 1) || (uid == "" && warnings < 2) {
 					t.Fatalf("unexpected warnings for recorded UID %q: %s", uid, logs.String())
 				}
-				if task, err := svc.GetTask(t.Context(), taskID); err != nil || task.JobUID != uid {
+				if task, err := f.svc.GetTask(t.Context(), taskID); err != nil || task.JobUID != uid {
 					t.Fatalf("unexpected claim: %+v, %v", task, err)
 				}
-				for _, a := range client.Actions() {
-					if a.GetVerb() != "list" && a.GetVerb() != "watch" {
-						t.Fatalf("unexpected cluster request: %v", a)
-					}
-				}
+				requireOnlyListWatch(t, f.client.Actions())
 			})
 		})
 	}
@@ -331,9 +343,9 @@ func TestObserverPrefersActivePodWhenCreationTimesTie(t *testing.T) {
 			} else {
 				predecessor.Status.Phase = corev1.PodFailed
 			}
-			svc, _, o, _ := cachedDispatch(t, slog.Default(), job, predecessor, replacement)
-			o.RunWorker()
-			detail := awaitTask(t, svc, func(task domain.Task) bool { return task.PodPhase != "" })
+			f := cachedDispatch(t, slog.Default(), job, predecessor, replacement)
+			f.observer.RunWorker()
+			detail := awaitTask(t, f.svc, func(task domain.Task) bool { return task.PodPhase != "" })
 			if detail.Task.PodPhase != "Running" || detail.Task.PodNode != "new-node" ||
 				len(detail.Events) != 4 || detail.Events[3].Kind != domain.PodStarted || detail.Events[3].Details.NodeName != "new-node" {
 				t.Fatalf("snapshot=%s on %s, events=%+v", detail.Task.PodPhase, detail.Task.PodNode, detail.Events)
@@ -349,10 +361,10 @@ func TestObserverKeepsLateSuccessfulReplacementPod(t *testing.T) {
 		old := pendingPod(job)
 		replacement := old.DeepCopy()
 		old.DeletionTimestamp = new(metav1.Unix(1760000001, 0))
-		svc, client, o, _ := cachedDispatch(t, slog.Default(), job, old)
-		o.RunWorker()
+		f := cachedDispatch(t, slog.Default(), job, old)
+		f.observer.RunWorker()
 		synctest.Wait()
-		if task, err := svc.GetTask(ctx, taskID); err != nil || task.Status != domain.Completed || task.PodPhase != "Pending" {
+		if task, err := f.svc.GetTask(ctx, taskID); err != nil || task.Status != domain.Completed || task.PodPhase != "Pending" {
 			t.Fatalf("before replacement: %+v, %v", task, err)
 		}
 
@@ -362,12 +374,12 @@ func TestObserverKeepsLateSuccessfulReplacementPod(t *testing.T) {
 		replacement.Status.ContainerStatuses = []corev1.ContainerStatus{{
 			Name: "task", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{StartedAt: metav1.Unix(1760000002, 0)}},
 		}}
-		pods := client.CoreV1().Pods(namespace)
+		pods := f.client.CoreV1().Pods(namespace)
 		if _, err := pods.Create(ctx, replacement, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		detail, err := svc.TaskDetail(ctx, taskID)
+		detail, err := f.svc.TaskDetail(ctx, taskID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -375,7 +387,7 @@ func TestObserverKeepsLateSuccessfulReplacementPod(t *testing.T) {
 			detail.Events[4].Kind != domain.PodStarted || detail.Events[4].Details.NodeName != "new-node" {
 			t.Fatalf("late start: %+v", detail)
 		}
-		servicetest.CheckQuotaInvariants(t, svc)
+		servicetest.CheckQuotaInvariants(t, f.svc)
 		if detail.Task.PodPhase != "Succeeded" || detail.Task.PodNode != "new-node" {
 			t.Fatalf("snapshot=%s on %s, POD_STARTED on %s", detail.Task.PodPhase, detail.Task.PodNode, detail.Events[4].Details.NodeName)
 		}
@@ -384,7 +396,7 @@ func TestObserverKeepsLateSuccessfulReplacementPod(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		if task, err := svc.GetTask(ctx, taskID); err != nil || task.PodPhase != "Succeeded" || task.PodNode != "new-node" {
+		if task, err := f.svc.GetTask(ctx, taskID); err != nil || task.PodPhase != "Succeeded" || task.PodNode != "new-node" {
 			t.Fatalf("after deleting successful Pod: %+v, %v", task, err)
 		}
 	})

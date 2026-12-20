@@ -36,28 +36,24 @@ func TestTerminalTaskWarnsWhenSameNameJobHasWrongTaskLabel(t *testing.T) {
 				} else {
 					job.Labels[key] = label
 				}
-				svc, client, o, _ := cachedDispatch(t, slog.New(slog.NewTextHandler(&logs, nil)), job)
+				f := cachedDispatch(t, slog.New(slog.NewTextHandler(&logs, nil)), job)
 				// Terminal tasks are absent from active scans. Only the Job event
 				// can route this conflict to the task whose name is occupied.
 				original := &domain.ObservedJob{UID: "job-A", Round: 1, Result: domain.Completed}
-				if _, err := svc.SyncTask(t.Context(), taskID, domain.TaskObservation{Job: original}); err != nil {
+				if _, err := f.svc.SyncTask(t.Context(), taskID, domain.TaskObservation{Job: original}); err != nil {
 					t.Fatal(err)
 				}
-				before := servicetest.ReadSnapshot(t, svc)
-				o.RunWorker()
+				before := servicetest.ReadSnapshot(t, f.svc)
+				f.observer.RunWorker()
 				synctest.Wait()
-				o.Stop()
+				f.observer.Stop()
 				if !bytes.Contains(logs.Bytes(), []byte("level=WARN")) || !bytes.Contains(logs.Bytes(), []byte(taskID)) {
 					t.Fatalf("missing ownership warning for the original task: %s", logs.String())
 				}
-				if !reflect.DeepEqual(servicetest.ReadSnapshot(t, svc), before) {
+				if !reflect.DeepEqual(servicetest.ReadSnapshot(t, f.svc), before) {
 					t.Fatal("conflicting Job changed the terminal task")
 				}
-				for _, a := range client.Actions() {
-					if a.GetVerb() != "watch" && a.GetVerb() != "list" {
-						t.Fatalf("unexpected cluster request: %v", a)
-					}
-				}
+				requireOnlyListWatch(t, f.client.Actions())
 			})
 		})
 	}
@@ -73,9 +69,9 @@ func TestProtectionRetryDoesNotRepeatCompletion(t *testing.T) {
 	} {
 		t.Run(string(apierrors.ReasonForError(tc.err)), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				svc, client, o, _ := cachedDispatch(t, slog.Default(), completedJob())
+				f := cachedDispatch(t, slog.Default(), completedJob())
 				attempts := 0
-				client.PrependReactor("patch", "jobs", func(a ktesting.Action) (bool, runtime.Object, error) {
+				f.client.PrependReactor("patch", "jobs", func(a ktesting.Action) (bool, runtime.Object, error) {
 					attempts++
 					if attempts == 1 {
 						return true, nil, tc.err
@@ -83,27 +79,27 @@ func TestProtectionRetryDoesNotRepeatCompletion(t *testing.T) {
 					return false, nil, nil
 				})
 				synctest.Wait()
-				o.RunWorker()
+				f.observer.RunWorker()
 				synctest.Wait()
-				before := servicetest.ReadSnapshot(t, svc)
+				before := servicetest.ReadSnapshot(t, f.svc)
 				if attempts != 1 || before.Tasks[0].Status != domain.Completed {
 					t.Fatalf("after first patch: %d attempts, %+v", attempts, before)
 				}
-				servicetest.CheckQuotaInvariants(t, svc)
+				servicetest.CheckQuotaInvariants(t, f.svc)
 				time.Sleep(250 * time.Millisecond)
 				synctest.Wait()
-				o.Stop()
-				if attempts != tc.want || !reflect.DeepEqual(servicetest.ReadSnapshot(t, svc), before) {
-					t.Fatalf("expected %d attempts and unchanged state, got %d, %+v", tc.want, attempts, servicetest.ReadSnapshot(t, svc))
+				f.observer.Stop()
+				if attempts != tc.want || !reflect.DeepEqual(servicetest.ReadSnapshot(t, f.svc), before) {
+					t.Fatalf("expected %d attempts and unchanged state, got %d, %+v", tc.want, attempts, servicetest.ReadSnapshot(t, f.svc))
 				}
-				requireGuardedPatches(t, client.Actions())
+				requireGuardedPatches(t, f.client.Actions())
 				if tc.want == 2 {
-					job, err := client.BatchV1().Jobs(namespace).Get(t.Context(), jobName, metav1.GetOptions{})
+					job, err := f.client.BatchV1().Jobs(namespace).Get(t.Context(), jobName, metav1.GetOptions{})
 					if err != nil || slices.Contains(job.Finalizers, protection) {
 						t.Fatalf("retry failed to remove protection: %v, %v", job, err)
 					}
 				}
-				servicetest.CheckQuotaInvariants(t, svc)
+				servicetest.CheckQuotaInvariants(t, f.svc)
 			})
 		})
 	}
@@ -149,37 +145,37 @@ func TestObserverPatchesOnlyAfterCompletionCommits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
 		var logs bytes.Buffer
-		svc, client, o, path := cachedDispatch(t, slog.New(slog.NewTextHandler(&logs, nil)), completedJob())
-		servicetest.WithWriteFailure(t, path, "INSERT ON task_events WHEN NEW.kind='COMPLETED'", func(marker string) {
-			o.RunWorker()
+		f := cachedDispatch(t, slog.New(slog.NewTextHandler(&logs, nil)), completedJob())
+		servicetest.WithWriteFailure(t, f.dbPath, "INSERT ON task_events WHEN NEW.kind='COMPLETED'", func(marker string) {
+			f.observer.RunWorker()
 			synctest.Wait()
 			if !bytes.Contains(logs.Bytes(), []byte(marker)) {
 				t.Fatalf("missing injected completion failure: %s", logs.String())
 			}
 		})
-		if task, err := svc.GetTask(ctx, taskID); err != nil || task.Status != domain.Running || task.JobUID != "" {
+		if task, err := f.svc.GetTask(ctx, taskID); err != nil || task.Status != domain.Running || task.JobUID != "" {
 			t.Fatalf("rolled back result: %+v, %v", task, err)
 		}
-		for _, action := range client.Actions() {
+		for _, action := range f.client.Actions() {
 			if action.GetVerb() == "patch" {
 				t.Fatal("sent patch after rollback")
 			}
 		}
-		jobs := client.BatchV1().Jobs(namespace)
+		jobs := f.client.BatchV1().Jobs(namespace)
 		if job, err := jobs.Get(ctx, jobName, metav1.GetOptions{}); err != nil || !slices.Contains(job.Finalizers, protection) {
 			t.Fatalf("lost protection: %+v, %v", job, err)
 		}
 		time.Sleep(250 * time.Millisecond)
 		synctest.Wait()
-		o.Stop()
-		if task, err := svc.GetTask(ctx, taskID); err != nil || task.Status != domain.Completed {
+		f.observer.Stop()
+		if task, err := f.svc.GetTask(ctx, taskID); err != nil || task.Status != domain.Completed {
 			t.Fatalf("retry result: %+v, %v", task, err)
 		}
-		servicetest.CheckQuotaInvariants(t, svc)
+		servicetest.CheckQuotaInvariants(t, f.svc)
 		if job, err := jobs.Get(ctx, jobName, metav1.GetOptions{}); err != nil || !slices.Equal(job.Finalizers, []string{"example.com/other"}) {
 			t.Fatalf("expected only the other finalizer after retry: %+v, %v", job, err)
 		}
-		requireGuardedPatches(t, client.Actions())
+		requireGuardedPatches(t, f.client.Actions())
 	})
 }
 
@@ -247,14 +243,14 @@ func TestOnlyTerminalConditionsOfTheRecordedJobReleaseQuota(t *testing.T) {
 					job.UID = "job-B"
 				}
 				job.Status.Conditions = []batchv1.JobCondition{{Type: tc.condition, Status: tc.status, Reason: "DeadlineExceeded"}}
-				svc, client, o, _ := cachedDispatch(t, slog.New(slog.NewTextHandler(&logs, nil)), job)
-				if _, err := svc.SyncTask(t.Context(), taskID, domain.TaskObservation{Job: &domain.ObservedJob{Round: 1, UID: "job-A"}}); err != nil {
+				f := cachedDispatch(t, slog.New(slog.NewTextHandler(&logs, nil)), job)
+				if _, err := f.svc.SyncTask(t.Context(), taskID, domain.TaskObservation{Job: &domain.ObservedJob{Round: 1, UID: "job-A"}}); err != nil {
 					t.Fatal(err)
 				}
-				o.RunWorker()
+				f.observer.RunWorker()
 				synctest.Wait()
-				o.Stop()
-				detail, err := svc.TaskDetail(t.Context(), taskID)
+				f.observer.Stop()
+				detail, err := f.svc.TaskDetail(t.Context(), taskID)
 				if err != nil || detail.Task.Status != tc.want || detail.Task.JobUID != "job-A" {
 					t.Fatalf("Job result: %+v, %v", detail, err)
 				}
@@ -268,12 +264,8 @@ func TestOnlyTerminalConditionsOfTheRecordedJobReleaseQuota(t *testing.T) {
 				if tc.replacement && !bytes.Contains(logs.Bytes(), []byte("job-B")) {
 					t.Fatalf("missing UID warning: %s", logs.String())
 				}
-				for _, a := range client.Actions() {
-					if a.GetVerb() != "watch" && a.GetVerb() != "list" {
-						t.Fatalf("unexpected Job mutation: %v", a)
-					}
-				}
-				servicetest.CheckQuotaInvariants(t, svc)
+				requireOnlyListWatch(t, f.client.Actions())
+				servicetest.CheckQuotaInvariants(t, f.svc)
 			})
 		})
 	}
