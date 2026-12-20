@@ -89,9 +89,11 @@
 |---|---|
 | 本地开发 | Vite 将 `/api` 和 `/healthz` 代理到 Go。`--web-dir` 默认为空，仅提供 API 和健康检查，后端开发无需构建页面 |
 | 正式演示 | `make run` 构建后以 `--web-dir web/dist` 启动，同一端口优先匹配 API 和健康检查。静态目录通过 `os.OpenRoot` 打开，不读取站点外的文件。SQLite 置于站点外的可写目录 |
+| 演示脚本 | [`scripts/demo.mjs`](../scripts/demo.mjs) 通过 HTTP 驱动模拟平台。`make demo` 为六场景和碎片示例各启一个临时实例，`--url` 在确认空库、默认拓扑和默认策略后对已有实例执行其中一组。仅供人工演示，不进 CI |
 | 冒烟测试 | `make smoke` 用临时数据库和本机临时端口验证健康检查、系统信息、首页和 SIGTERM 退出。CI 在 `make check` 通过后单独运行 |
 | 浏览器端到端 | `make e2e` 用 Playwright 和 Chromium 验证 AC-01 至 AC-04 及申请 0 个 GPU 时的字段错误。复用冒烟测试的构建产物，独立使用并清理临时数据库和本机临时端口。CI 在冒烟测试后运行 |
-| 容器交付（待实现） | 交付阶段优先考虑将程序与 `web/dist/` 放进同一镜像 |
+| 容器交付（已实现） | 多阶段构建将静态 Go 二进制与前端产物放进 distroless 非 root 镜像。沿用静态目录参数 `--web-dir /web/dist`，监听 `:8080`，SQLite 数据库保存在卷内的 `/data/platform.db` |
+| 容器冒烟 | CI 在浏览器测试后运行 `make image` 和 `make smoke-image`。通过本机临时端口核对健康状态、Git 版本和首页，检查 `docker stop` 后容器退出码为 0，再用同一镜像和命名卷重建容器，按原 ID 查回任务 |
 | 单文件分发 | 确认有独立分发需要后再评估 `go:embed`。可用 `fs.FS` 切换静态资源来源并复用路由测试 |
 
 当前不提供 SPA 回退。若启用前端路由，只让页面导航回退到 `index.html`，保留未知 API 的错误响应和缺失静态资源的 404。

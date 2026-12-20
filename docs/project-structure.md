@@ -22,7 +22,7 @@
 mini-ai-computing-platform/
 ├── AGENTS.md、README.md、GLOSSARY.md   协作约定、复现入口、领域词表
 ├── Makefile                           本地和 CI 共用命令
-├── Dockerfile                         [选] 多阶段构建，容器交付时建立
+├── Dockerfile                         多阶段构建平台二进制、前端静态资源和运行镜像
 ├── .github/                           PR 模板与无集群 CI。kind 验证只在本地按脚本运行
 ├── .scratch/<feature>/                功能规格 spec.md 与票据 issues/
 ├── api/openapi.yaml                   对外 HTTP 契约
@@ -47,10 +47,12 @@ mini-ai-computing-platform/
 │   ├── src/pages/、src/router.tsx     [选] 出现独立 URL 需求时建立
 │   ├── e2e/                           AC-01 至 AC-04 主路径及 AC-06 中申请 0 个 GPU 的字段错误
 │   └── dist/                          [产] 前端构建产物
-├── scripts/                           冒烟、E2E 启动与中断测试、植入缺陷实验、演示与架构检查脚本。kind/ 下为集群实验脚本
+├── scripts/                           本机与容器冒烟、E2E 启动与中断测试、植入缺陷实验、演示与架构检查脚本。kind/ 下为集群实验脚本
 ├── deploy/kind/                       kind 集群声明与实验清单
 ├── docs/
 │   ├── requirements.md、architecture.md、project-structure.md
+│   ├── guide.md                       操作走查、配置与本地开发指南
+│   ├── images/                        控制台与文档截图
 │   ├── adr/                           难以撤销的决策及理由
 │   ├── agents/                        技能使用的任务跟踪与领域文档约定
 │   ├── evidence/                      精选的实验证据
