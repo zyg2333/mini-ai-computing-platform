@@ -17,7 +17,7 @@
 | 普通开发环境复现 | 部分完成 | [Docker 路径](#docker-路径) · [本地工具链](#本地工具链) · [使用指南](docs/guide.md)（一键演示脚本未开始） | REQ-010、REQ-017 |
 | 可运行的系统 | 已完成 | [本地工具链](#本地工具链) · [操作走查](docs/guide.md#操作走查) | REQ-001–REQ-006、REQ-010、REQ-012–REQ-016 |
 | 自动化测试 | 部分完成 | [测试方法](#测试方法) · [CI 工作流](.github/workflows/ci.yml) · [任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md)（需求验证对照表未开始） | REQ-007、REQ-018、REQ-019 |
-| Kubernetes 设计说明 | 部分完成 | [Kubernetes 设计说明](docs/k8s-design.md) · [独立 Job YAML](docs/k8s-design.md#独立示例)（正文与 YAML 已完成，开篇摘要与分工图未开始） | REQ-008 |
+| Kubernetes 设计说明 | 已完成 | [Kubernetes 设计说明摘要与分工图](docs/k8s-design.md#摘要) · [独立 Job YAML](docs/k8s-design.md#独立示例) | REQ-008 |
 | AI 使用说明 | 已完成 | [AI 使用说明](docs/ai-usage.md) | REQ-011 |
 | 选定的深入方向（Kubernetes 执行模式） | 进行中 | [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md)（设计与 Job 映射已完成，派发、回写与对账开发中） | REQ-021 |
 
@@ -109,7 +109,7 @@ flowchart LR
 
 ## Kubernetes 设计
 
-[Kubernetes 设计说明](docs/k8s-design.md)回答了 REQ-008 的五个问题（任务到 Job 字段映射、GPU 声明与集群调度、Pending 排查、运行状态观测以及平台调度与 `kube-scheduler` 分工），并附一份与 `internal/jobmanifest` 金标准逐字节核对的[独立 Job YAML 示例](docs/k8s-design.md#独立示例)。选择增加可选 Kubernetes 执行模式的决策记录见 [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md)，集群实测证据见[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)与[Job 集群实验证据](docs/evidence/k8s-design.md)。开篇摘要与分工图尚未补充。
+[Kubernetes 设计说明](docs/k8s-design.md#摘要)在开篇摘要中简答 REQ-008 的五个问题并给出平台与 `kube-scheduler` 分工图，正文附详细说明及与 `internal/jobmanifest` 金标准逐字节核对的[独立 Job YAML 示例](docs/k8s-design.md#独立示例)（集群派发与回写尚未接入平台，当前只实现离线 Job 映射）。选择增加可选 Kubernetes 执行模式的决策记录见 [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md)，集群实测证据见[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)与[Job 集群实验证据](docs/evidence/k8s-design.md)。
 
 ## AI 使用说明
 
@@ -121,10 +121,10 @@ flowchart LR
   - **原因**：先稳固模拟模式基线与评审复现材料，再把集群派发与对账接入平台主流程。
   - **风险**：当前尚未验证平台与集群之间的双写收敛和重启对账；此外模拟 GPU 不含 device plugin，无法证明真实 GPU 设备分配可用。
   - **下一步**：在平台接入集群派发、观测回写、取消清理与重启对账，补齐 kind 端到端实测证据后开放 `--mode=k8s`。
-- **部分评审材料与演示脚本尚未交付（未开始）**：需求验证对照表、Kubernetes 设计说明开篇摘要与分工图以及一键六场景演示脚本尚未完成。
-  - **原因**：分步交付，优先重构入口文档并保留完整操作指南。
-  - **风险**：当前核对 Kubernetes 设计、逐需求测试映射或执行无页面按钮的接口场景（如重复完成与操作不存在的任务）需要直接查阅设计正文、证据文档或手工调用 API。
-  - **下一步**：依次补齐 Kubernetes 设计说明摘要、需求验证对照表和一键演示脚本，并在完成度表同步更新入口。
+- **部分评审材料与演示脚本尚未交付（未开始）**：需求验证对照表与一键六场景演示脚本尚未完成。
+  - **原因**：分步交付，优先补齐核心说明文档与容器运行路径。
+  - **风险**：当前核对逐需求测试映射或执行无页面按钮的接口场景（如重复完成与操作不存在的任务）需要直接查阅测试源码、证据文档或手工调用 API。
+  - **下一步**：依次补齐需求验证对照表和一键演示脚本，并在完成度表同步更新入口。
 - **SQLite 轮询与写入并发读延迟（未测量）**：任务可靠性验证覆盖了单机并发完成/取消、事务回滚、重启恢复和四种植入缺陷，但未测量多客户端轮询与写入并发时的 SQLite 读延迟，也未覆盖进程强杀、断电、并发提交及 HTTP/页面层并发（见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)）。
   - **原因**：当前存储使用单连接 SQLite 简化写串行化；接入 Kubernetes 观测回调后才会出现第二个持续写入者，届时压测更具代表性。
   - **风险**：在大量历史任务和高频轮询叠加持续写入时，单连接可能抬高查询读延迟。
