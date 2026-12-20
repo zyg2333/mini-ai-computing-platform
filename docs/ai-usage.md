@@ -10,7 +10,7 @@
 
 ## 从需求到验收
 
-我采用了 Matt Pocock 的开发流程。以[任务完成后归还 GPU 槽位](../.scratch/task-lifecycle-completion/issues/02-complete-running-task.md)为例，如果同一个完成请求来了两次，平台会不会把已经分给下一项任务的槽位收回去？
+我借鉴了 Matt Pocock 的做法，先通过访谈澄清需求，写成规格，再拆分任务、逐项实现。实现后，我请另一个模型独立审查。以[任务完成后归还 GPU 槽位](../.scratch/task-lifecycle-completion/issues/02-complete-running-task.md)为例，如果同一个完成请求来了两次，平台会不会把已经分给下一项任务的槽位收回去？
 
 1. **澄清需求。** 我让模型先读已有需求和设计，再围绕没有说清的情况追问。我决定哪些操作应改变状态，哪些只需返回当前结果。
 2. **写下验收标准。** 模型把决定整理成规格，我逐项审定其中的验收场景。比如，两个模拟节点共有 6 个 GPU 槽位，任务 A、B 分别占满 4 个和 2 个，C 等待 1 个。完成 A 后，C 应自动开始运行，剩余 3 个空闲槽位。再次完成 A，C 仍占用原来的槽位，空闲数仍是 3。
@@ -21,7 +21,7 @@
 
 | 问题 | 怎样发现 | 怎样处理 | 证据 |
 |---|---|---|---|
-| 任务尚未分配 GPU 时，接口允许位置为空，但严格的校验器会拒绝 `null` | 独立审查时，Redocly 对任务详情中的位置字段报错 | 为可空的位置单独声明对象类型，并增加契约测试，检查所有可空字段是否显式声明类型 | [审查记录](../.scratch/task-lifecycle-console/issues/05-task-detail-drawer-and-linking.md#comments) · [修复提交](https://github.com/zyg2333/mini-ai-computing-platform/commit/83495195105dc83ea01a3e32f208152de0c36df0) |
+| OpenAPI 契约漏掉了两种合法的 `null`。各接口共用的任务视图中，只有运行中的任务才有当前位置 `placement`。排队时取消任务，结束事件中也没有可归还的槽位 `released` | 独立审查时 Redocly 报错，严格校验器拒绝 `null`。两个字段都用 `allOf` 引用了非空的 `Placement`，却没有在 `nullable` 同层声明 `type` | 改用显式声明对象类型的 `NullablePlacement`。新增契约测试，从 `components.schemas` 递归检查可空结构是否声明了类型 | [审查记录](../.scratch/task-lifecycle-console/issues/05-task-detail-drawer-and-linking.md#comments) · [修复提交](https://github.com/zyg2333/mini-ai-computing-platform/commit/83495195105dc83ea01a3e32f208152de0c36df0) |
 | 状态筛选测试每次都在整张任务表里找按钮，反复计算无关按钮的可访问名称 | [`965f414`](https://github.com/zyg2333/mini-ai-computing-platform/commit/965f4147c16bdc061b4dd8563292559147c3e506) 合入后，持续集成（CI）中该测试偶尔超过 5 秒，本地单核并发运行也能复现 | 把查询范围缩到“按状态筛选”按钮组，保留原断言和超时限制。相同单核条件下连续三次通过 | [PR #4 的修复与复测](https://github.com/zyg2333/mini-ai-computing-platform/pull/4) |
 | 前端测试环境 jsdom 计算按钮图标字号时，沿父元素逐层反复解析 `inherit` | [`679b94c`](https://github.com/zyg2333/mini-ai-computing-platform/commit/679b94c55469f232203a032e7a0732143c8cf281) 只改了文档，CI 却再次在按角色查找按钮时超时 | 仅在测试主题中把图标字号改为等效的 `1em`，保留可访问性检查和超时限制 | [修复提交 `b9a5587`](https://github.com/zyg2333/mini-ai-computing-platform/commit/b9a55870f5277284354cb377287c8404dc304171) |
 | 验证 Kubernetes 删除保护时，脚本的 30 秒定时器到期，却无法证明 Job 已保留满 30 秒 | 在本地 kind 集群实测时，两次采样时间只相差 29.230 秒，核对程序拒绝了这轮结果 | 脚本改为核对实际采样间隔，不足时补等。复测记录到 30.001 秒 | [实验与修复记录](../.scratch/k8s-design/issues/04-kind-ttl-and-finalizer.md#comments) |
@@ -38,7 +38,7 @@
 |---|---|
 | 自动化测试 | `make check` 包含单元测试、服务与存储集成测试、HTTP 接口与契约测试、前端组件测试。服务层测试和离线算例共同验证调度规则。例如，服务层测试会检查重复完成 A 后任务状态、槽位归属和事件记录是否保持不变。 |
 | 浏览器测试 | `make e2e` 用 Chromium 在实际运行的平台上提交任务、观察排队、完成 A 并确认 C 自动运行，还检查申请 0 个 GPU 时的提示。重复完成由服务和接口测试覆盖。 |
-| 离线基准 | `make bench-sched` 用相同负载比较不同调度策略的平均等待、最长等待和全部完成用时，核对默认策略的取舍。 |
+| 离线基准 | `make bench-sched` 用相同负载比较不同调度策略的平均等待、最大等待和全部完成用时，核对默认策略的取舍。 |
 | 集群实测 | 在本地 kind 集群用模拟 GPU 验证 Job 的截止时间、终止宽限和删除保护。平台自动派发和状态回写尚未完成，真实 GPU 分配也未验证。 |
 | 人工验收 | 按[操作走查](guide.md#操作走查)核对页面与资源变化，另行检查[非默认节点容量下的输入提示和窄屏详情面板](../.scratch/task-lifecycle-console/issues/08-e2e-main-path-and-ci.md#comments)。 |
 
