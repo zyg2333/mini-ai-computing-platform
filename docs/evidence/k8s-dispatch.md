@@ -13,10 +13,10 @@ node scripts/kind/check-dispatch.mjs ".local/reports/k8s-dispatch/$run"
 go test ./internal/k8s -run '^TestObserverPatchesOnlyAfterCompletionCommits$' -count=1
 ```
 
-- [入口](../../scripts/kind/test-dispatch.sh)只接受未用过的至少三位数字。脚本核对当前上下文，向本地 kind 重新取得专用凭据，检查所有可列举的命名空间资源中没有 `mini-ai-platform.io/managed-by=mini-ai-platform` 的对象。前后均执行门禁条件 1 校验。平台二进制、凭据和空数据库在临时目录，原始证据在 `.local/reports/k8s-dispatch/<编号>/`。001 只调试了额度场景，平台四条路径全部取自 002。002 采集期间增强了离线核对，日志开头的核对脚本摘要对应启动时的版本，复核以仓库内的脚本为准。
+- [入口](../../scripts/kind/test-dispatch.sh)只接受未用过的至少三位数字。脚本核对当前上下文，向本地 kind 重新取得专用凭据，检查所有可列举的命名空间资源中没有 `mini-ai-platform.io/managed-by=mini-ai-platform` 的对象。前后均执行门禁条件 1 校验。平台二进制、凭据和空数据库在临时目录，原始证据在 `.local/reports/k8s-dispatch/<编号>/`。001 只调试了额度场景，平台四条路径全部取自 002。002 采集期间和审查后增强了离线核对，日志开头的脚本摘要对应启动时的版本。审查后用仓库内的核对脚本重放 002，另用 005 验证清理，没有重采四条路径。
 - 平台以 `--mode=k8s --kube-context=kind-mini-ai-gate --namespace=mini-ai-gate --run-seconds=60 --addr=127.0.0.1:0 --web-dir=web/dist` 启动，另传临时 `--db`。[驱动脚本](../../scripts/kind/dispatch.mjs)用 `POST /api/tasks` 提交名称和申请量，读 `GET /api/tasks/{id}` 与 `GET /api/cluster`，取消用 `POST /api/tasks/{id}/cancel`。每次 HTTP 请求限 5 秒，等待条件、绝对截止时刻、观察和退出结果见 `run.log`。约 6 分钟，成功 Job 的 TTL 等待与其他场景重叠。
 - 出现 `Open http://…` 后打开该网址，在 `success` 运行和 `deadline-A` 等待时分别查看任务表，可用浏览器截图保留页面。002 使用 Chromium 的截图命令打开该地址，逐张目视核对 `running.png` 和 `pending.png`。截图独立于复跑脚本，离线程序不判断页面，浏览器端到端用例仍只覆盖模拟模式。
-- [离线核对](../../scripts/kind/check-dispatch.mjs)读取各步骤的 JSON 响应、`poll.jsonl` 和独立的 `jobs.jsonl`、`pods.jsonl`。后两者从空列表的资源版本开始监听，每条都保留接收时刻和原始对象。按任务 ID 关联 Job 和 Pod，核对身份和 UID。HTTP 观察时刻、平台持久化时间、集群条件时间和监听通知时间各有精度，跨来源的毫秒差不能证明内部事务顺序。
+- [离线核对](../../scripts/kind/check-dispatch.mjs)读取各步骤的 JSON 响应、`poll.jsonl` 和独立的 `jobs.jsonl`、`pods.jsonl`。后两者从空列表的资源版本开始监听，每条都保留接收时刻和原始对象。按任务 ID 关联 Job 和 Pod，核对身份和 UID。HTTP 观察时刻、平台持久化时间、集群条件时间和监听通知时间各有精度，跨来源的毫秒差不能证明内部事务顺序。离线程序按毫秒比较回写和解除保护，允许同毫秒。若删除通知晚于记录的取消时间会提示，晚于首次 HTTP 终态观察则证据不足，不能判为通过。
 
 ## 额度放行
 
@@ -79,6 +79,8 @@ go test ./internal/k8s ./internal/scheduler -run '^TestDependencyDirection$' -co
 | 5 · 073 | 重启与连接恢复后两次列表版本为 1762 和 1778，分类均为 Mismatch、Missing、Match、Match、Extra。空列表和列举失败各返回四条 Unknown |
 
 **待实测项 6（验收例 15）通过。** 三次门禁实测均退出 0，独立复核和两个依赖方向测试通过。另在 002 中已有托管对象时运行 `scripts/kind/test-dispatch.sh 003`，预检列出两个 Job 和两个 Pod，按预期在启动平台前拒绝。验收例 16 的 `make check`、`make smoke` 和 `make e2e` 通过，默认模式仍为模拟，CI 无需集群。
+
+**中断和清理。** 004 在 Pod Running 时向实验脚本发送 SIGTERM。005 在 A 已 Pending 时向本轮临时平台进程发送 SIGTERM，HTTP 连接中断。两次均按预期退出 1，`cleanup.json` 为空列表，节点校验通过。005 使用修复后的清理流程，脚本停止平台后按 `targets.json` 中的本轮任务 ID 和阻塞标签独立清理，删除请求带 UID 前置条件。23:28:50.012 确认阻塞 Job、两个托管 Job 和关联 Pod 均已消失。这项检查只验证实验环境清理，未重启平台。
 
 复跑结束后，可用 `kubectl --context kind-mini-ai-gate -n mini-ai-gate get jobs,pods` 和 `scripts/kind/verify.sh` 检查清理结果。在专用配置下运行 `scripts/kind/clean.sh` 会删除整个实验集群。
 

@@ -18,7 +18,13 @@ cleanup() {
         kill -TERM "$platform" || result=1
         wait "$platform" || result=1
     fi
+    if [[ -s $run/targets.json ]]; then
+        node scripts/kind/dispatch.mjs "$run" --cleanup || result=1
+    fi
     scripts/kind/verify.sh || result=1
+    if (( result == 0 )); then
+        node scripts/kind/check-dispatch.mjs "$run" || result=1
+    fi
     rm -rf "$gate_tmp"
     echo "[$(date -Is)] Run ${run##*/} exit $result"
     exit "$result"
@@ -62,5 +68,4 @@ driver=$!
 result=0
 wait "$driver" || result=$?
 driver=
-(( result == 0 )) || exit "$result"
-node scripts/kind/check-dispatch.mjs "$run"
+exit "$result"

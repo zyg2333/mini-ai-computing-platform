@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { blockerStartedAt, controlledBy, worker } from "./design-pod.mjs";
 import { watchEvents } from "./watch-events.mjs";
@@ -15,7 +15,7 @@ const taskKey = prefix + "task-id";
 const now = () => new Date().toISOString();
 const log = (...args) => console.log(now(), ...args);
 const save = (file, data) => writeFileSync(report + "/" + file + ".json", JSON.stringify(data, null, 2) + "\n");
-const tasks = new Set();
+const tasks = [];
 const watches = [];
 const abort = new AbortController();
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => abort.abort(new Error(sig)));
@@ -56,7 +56,8 @@ async function api(path, file, method = "GET", payload) {
 async function submit(name, requestedGpus) {
     abort.signal.throwIfAborted();
     const task = await api("tasks", name, "POST", { name, requestedGpus });
-    tasks.add(task.id);
+    tasks.push(task.id);
+    save("targets", { tasks, blockerID });
     log(name, task.id, task.status);
     return task.id;
 }
@@ -168,26 +169,52 @@ async function cancellation(jobs, pods) {
     await quota("cancel.after");
 }
 
+// Run after the server has stopped, including on HTTP failure. Never remove
+// a replacement Job by name, or a finalizer owned by another controller.
+function removeJob({ metadata }) {
+    const { name, uid, labels, finalizers = [] } = metadata;
+    const index = finalizers.indexOf(prefix + "result-sync");
+    if (index >= 0) {
+        const path = "/metadata/finalizers/" + index;
+        kubectl(["patch", "job", name, "--type=json", "-p", JSON.stringify([
+            { op: "test", path: "/metadata/uid", value: uid },
+            { op: "test", path: "/metadata/labels", value: labels },
+            { op: "test", path, value: prefix + "result-sync" },
+            { op: "remove", path },
+        ])]);
+    }
+    if (!metadata.deletionTimestamp) {
+        log("cleanup", name, uid);
+        kubectl(["delete", "--raw", "/apis/batch/v1/namespaces/" + namespace + "/jobs/" + name, "-f", "-"],
+            JSON.stringify({ propagationPolicy: "Foreground", preconditions: { uid } }));
+    }
+}
+
 async function cleanup() {
-    // The platform owns its finalizers. Let it cancel active tasks before removing finished Jobs.
-    for (const id of tasks) {
-        const { status } = await detail(id);
-        if (["RUNNING", "QUEUED"].includes(status)) await cancel(id);
+    const targets = JSON.parse(readFileSync(report + "/targets.json", "utf8"));
+    const errors = [];
+    const selectors = [blockerKey + "=" + targets.blockerID, manager];
+    for (const selector of selectors) {
+        try {
+            for (const job of objects("jobs", selector).items) {
+                const { name, labels } = job.metadata;
+                const id = labels[taskKey];
+                if (selector === manager && !(targets.tasks.includes(id) && labels[prefix + "round"] === "1" &&
+                    name === "mini-ai-t" + id + "-r1")) continue;
+                try { removeJob(job); } catch (error) { errors.push(error); }
+            }
+        } catch (error) { errors.push(error); }
     }
-    kubectl(["delete", "jobs", "-l", blockerSelector, "--cascade=foreground", "--timeout=30s"]);
-    assert.deepEqual(objects("jobs,pods", blockerSelector).items, []);
-    for (const id of tasks) {
-        const selector = manager + "," + taskKey + "=" + id + "," + prefix + "round=1";
-        kubectl(["delete", "jobs", "-l", selector, "--field-selector", "metadata.name=mini-ai-t" + id + "-r1",
-            "--cascade=foreground", "--timeout=30s"]);
-    }
-    const left = objects("jobs,pods", manager);
-    save("cleanup", left);
-    assert.deepEqual(left.items, []);
+    await wait("cleanup of blocker and platform objects", Date.now() + 30000, () => {
+        const items = selectors.flatMap(selector => objects("jobs,pods", selector).items);
+        save("cleanup", { items });
+        return errors.length || !items.length;
+    });
+    if (errors.length) throw new AggregateError(errors, "cleanup failed");
     log("no managed Jobs or Pods");
 }
 
-try {
+async function run() {
     await admission();
     const jobs = observe("jobs", "/apis/batch/v1");
     const pods = observe("pods", "/api/v1");
@@ -205,7 +232,9 @@ try {
         jobs.get(success)?.type === "DELETED" && pods.get(success)?.type === "DELETED");
     save("ttl.empty", objects("jobs,pods", manager + "," + taskKey + "=" + success));
     await detail(success, "success.final");
-} finally {
-    for (const watch of watches) watch.stop();
-    await cleanup();
 }
+
+if (url === "--cleanup") await cleanup();
+else await run().finally(() => {
+    for (const watch of watches) watch.stop();
+});

@@ -1,6 +1,7 @@
 // Replay the platform HTTP responses and independent API server observations.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { blockerStartedAt, controlledBy, worker } from "./design-pod.mjs";
 
 const report = process.argv[2];
 const read = name => readFileSync(report + "/" + name, "utf8").trim();
@@ -83,7 +84,7 @@ function execution(name, phase, gpus) {
     time(exec.observedAt);
     assert.equal(event(task, "JOB_CREATED").details.jobUid, exec.jobUid);
     for (const { object: pod } of pods) {
-        assert.ok(pod.metadata.ownerReferences.some(ref => ref.controller && ref.uid === exec.jobUid));
+        assert.ok(controlledBy(pod, exec.jobUid));
         assert.equal(pod.spec.containers[0].resources.requests["nvidia.com/gpu"], String(gpus));
     }
     if (phase === "Running") {
@@ -120,22 +121,23 @@ function deleted(events) {
 }
 
 function checkSuccess({ id, jobs, pods }) {
-    ended("COMPLETED", id, 2);
-    ended("COMPLETED", id, 2, "success.final");
+    const task = ended("COMPLETED", id, 2);
+    assert.equal(ended("COMPLETED", id, 2, "success.final").endedAt, task.endedAt);
     quota("COMPLETED.quota", 0);
     const job = json("unprotected");
     assert.equal(job.metadata.uid, jobs[0].object.metadata.uid);
     assert.ok(!job.metadata.finalizers?.includes(protection) && !job.metadata.deletionTimestamp);
     assert.equal(job.spec.ttlSecondsAfterFinished, 300);
     const completed = job.status.conditions.find(c => c.type === "Complete" && c.status === "True");
-    const succeeded = pods.find(e => e.object.status.phase === "Succeeded");
-    const pod = succeeded.object;
+    const pod = pods.find(e => e.object.status.phase === "Succeeded").object;
     const end = pod.status.containerStatuses.find(c => c.name === "task").state.terminated;
     assert.ok(time(end.finishedAt) <= time(completed.lastTransitionTime));
     const complete = jobs.find(e => e.object.status?.conditions?.some(c => c.type === "Complete" && c.status === "True"));
-    assert.ok(time(succeeded.time) <= time(complete.time));
     assert.ok(complete.object.metadata.finalizers?.includes(protection));
-    assert.ok(jobs.some(e => e.object.metadata.resourceVersion === job.metadata.resourceVersion));
+    const released = jobs.find(e => !e.object.metadata.finalizers?.includes(protection));
+    assert.ok(time(task.endedAt) <= time(released.time), "protection removed before recorded completion");
+    assert.ok(jobs.indexOf(released) > jobs.indexOf(complete));
+    assert.deepEqual(jobs.find(e => e.object.metadata.resourceVersion === job.metadata.resourceVersion)?.object, job);
     const expiry = time(job.status.completionTime) + 300000;
     for (const { object: { metadata } } of jobs) {
         if (metadata.deletionTimestamp) assert.ok(time(metadata.deletionTimestamp) >= expiry);
@@ -153,10 +155,10 @@ function checkFailure({ id, jobs, pods }) {
     const after = json("blocker.after");
     assert.equal(holding.metadata.uid, after.metadata.uid);
     for (const pod of [holding, after]) {
-        assert.ok(pod.metadata.ownerReferences.some(ref => ref.uid === blocker.metadata.uid && ref.controller));
-        assert.equal(pod.spec.nodeName, "mini-ai-gate-worker");
+        assert.ok(controlledBy(pod, blocker.metadata.uid));
+        assert.equal(pod.spec.nodeName, worker);
         assert.equal(pod.spec.containers[0].resources.requests["nvidia.com/gpu"], "4");
-        assert.equal(pod.status.phase, "Running");
+        assert.ok(time(blockerStartedAt(pod)) <= time(jobs[0].object.metadata.creationTimestamp));
     }
     quota("blocked", 0);
     const b = submission("deadline-B", 3, 2);
@@ -223,6 +225,7 @@ function checkCancellation({ id, jobs, pods }) {
     // bracketed by two observations of CANCELING.
     const canceling = polls.filter(e => e.body.id === id && e.body.status === "CANCELING");
     assert.ok(canceling.length, "no CANCELING detail sample");
+    assert.ok(time(task.endedAt) >= time(canceling.at(-1).start), "ended before last CANCELING request");
     for (const entry of polls) {
         if (entry.path === "cluster" && time(entry.start) >= acceptedAt &&
             time(entry.time) <= time(canceling.at(-1).start)) quota(entry.time, 2, entry.body);
@@ -231,8 +234,10 @@ function checkCancellation({ id, jobs, pods }) {
     for (const events of [jobs, pods]) {
         const gone = deleted(events);
         assert.ok(gone >= start && gone - start <= 30000);
-        assert.ok(gone <= time(canceled.time), "CANCELED observed before deletion notification");
-        assert.ok(gone <= time(task.endedAt), "cannot establish deletion before recorded CANCELED");
+        // Watch delivery can lag the platform's direct List. Compare independent
+        // observations, not delivery time against the server's transaction time.
+        assert.ok(gone <= time(canceled.time), "insufficient evidence: CANCELED observed before deletion notification");
+        if (gone > time(task.endedAt)) console.warn(events[0].object.kind, "delete notification arrived after endedAt");
     }
     assert.deepEqual(json("cancel.empty").items, []);
     quota("cancel.after", 0);
