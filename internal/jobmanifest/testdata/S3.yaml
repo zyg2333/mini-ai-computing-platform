@@ -1,0 +1,40 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  annotations:
+    mini-ai-platform.io/task-name: "no"
+  finalizers:
+  - mini-ai-platform.io/result-sync
+  labels:
+    mini-ai-platform.io/managed-by: mini-ai-platform
+    mini-ai-platform.io/round: "1"
+    mini-ai-platform.io/task-id: 9d58a71a-76d6-49c9-8144-74a9054e33b6
+  name: mini-ai-t9d58a71a-76d6-49c9-8144-74a9054e33b6-r1
+  namespace: mini-ai-platform
+spec:
+  activeDeadlineSeconds: 120
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        mini-ai-platform.io/managed-by: mini-ai-platform
+        mini-ai-platform.io/round: "1"
+        mini-ai-platform.io/task-id: 9d58a71a-76d6-49c9-8144-74a9054e33b6
+    spec:
+      containers:
+      - command:
+        - sleep
+        - "60"
+        image: busybox@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
+        imagePullPolicy: Never
+        name: task
+        resources:
+          limits:
+            nvidia.com/gpu: "1"
+          requests:
+            nvidia.com/gpu: "1"
+      nodeSelector:
+        mini-ai-platform.io/gpu-node: "true"
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 5
+  ttlSecondsAfterFinished: 300
