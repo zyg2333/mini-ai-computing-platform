@@ -301,17 +301,20 @@ func TestObserverRetriesCachedIdentityConflictOnlyBeforeClaim(t *testing.T) {
 	}
 }
 
-func TestObserverPrefersActivePodWhenCreationTimesTie(t *testing.T) {
-	job := managedJob()
-	created := metav1.Unix(1760000000, 0)
-	old := &corev1.Pod{
+func pendingPod(job *batchv1.Job) *corev1.Pod {
+	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: "pod-aaa", Namespace: namespace, Labels: job.Labels, CreationTimestamp: created,
+			Name: "pod-aaa", Namespace: namespace, Labels: job.Labels, CreationTimestamp: metav1.Unix(1760000000, 0),
 			OwnerReferences: []metav1.OwnerReference{{Kind: "Job", Name: jobName, UID: job.UID, Controller: new(true)}},
 		},
 		Spec:   corev1.PodSpec{NodeName: "old-node"},
 		Status: corev1.PodStatus{Phase: corev1.PodPending},
 	}
+}
+
+func TestObserverPrefersActivePodWhenCreationTimesTie(t *testing.T) {
+	job := managedJob()
+	old := pendingPod(job)
 	replacement := old.DeepCopy()
 	replacement.Name = "pod-zzz"
 	replacement.Spec.NodeName = "new-node"
@@ -337,6 +340,54 @@ func TestObserverPrefersActivePodWhenCreationTimesTie(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestObserverKeepsLateSuccessfulReplacementPod(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		job := completedJob()
+		old := pendingPod(job)
+		replacement := old.DeepCopy()
+		old.DeletionTimestamp = new(metav1.Unix(1760000001, 0))
+		svc, client, o, _ := cachedDispatch(t, slog.Default(), job, old)
+		o.RunWorker()
+		synctest.Wait()
+		if task, err := svc.GetTask(ctx, taskID); err != nil || task.Status != domain.Completed || task.PodPhase != "Pending" {
+			t.Fatalf("before replacement: %+v, %v", task, err)
+		}
+
+		replacement.Name = "pod-zzz"
+		replacement.Spec.NodeName = "new-node"
+		replacement.Status.Phase = corev1.PodSucceeded
+		replacement.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name: "task", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{StartedAt: metav1.Unix(1760000002, 0)}},
+		}}
+		pods := client.CoreV1().Pods(namespace)
+		if _, err := pods.Create(ctx, replacement, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		detail, err := svc.TaskDetail(ctx, taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if detail.Task.Status != domain.Completed || len(detail.Events) != 5 || detail.Events[3].Kind != domain.TaskCompleted ||
+			detail.Events[4].Kind != domain.PodStarted || detail.Events[4].Details.NodeName != "new-node" {
+			t.Fatalf("late start: %+v", detail)
+		}
+		servicetest.CheckQuotaInvariants(t, svc)
+		if detail.Task.PodPhase != "Succeeded" || detail.Task.PodNode != "new-node" {
+			t.Fatalf("snapshot=%s on %s, POD_STARTED on %s", detail.Task.PodPhase, detail.Task.PodNode, detail.Events[4].Details.NodeName)
+		}
+
+		if err := pods.Delete(ctx, replacement.Name, metav1.DeleteOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if task, err := svc.GetTask(ctx, taskID); err != nil || task.PodPhase != "Succeeded" || task.PodNode != "new-node" {
+			t.Fatalf("after deleting successful Pod: %+v, %v", task, err)
+		}
+	})
 }
 
 // Acceptance example 20. The API server has the Job but the SQLite transaction

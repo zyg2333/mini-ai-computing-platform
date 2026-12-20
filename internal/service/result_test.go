@@ -58,6 +58,29 @@ func TestTerminalJobObservationOnlyRemovesMatchingProtection(t *testing.T) {
 	}
 }
 
+func TestCompletionSelectsSuccessfulPodInSameObservation(t *testing.T) {
+	ctx := t.Context()
+	svc := startQuota(t, filepath.Join(t.TempDir(), "platform.db"), domain.RunnableFirst, observedNodes)
+	task := submit(t, svc, "replacement", 1)
+	obs := domain.TaskObservation{
+		Job: &domain.ObservedJob{Round: 1, UID: "job-A", Result: domain.Completed},
+		Pods: []domain.ObservedPod{
+			{JobUID: "job-B", Phase: "Succeeded", Node: "foreign"},
+			{JobUID: "job-A", Phase: "Failed", Node: "first", StartedAt: task.SubmittedAt},
+			{JobUID: "job-A", Phase: "Succeeded", Node: "replacement", StartedAt: task.SubmittedAt.Add(time.Second)},
+		},
+	}
+	if _, err := svc.SyncTask(ctx, task.ID, obs); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := svc.TaskDetail(ctx, task.ID)
+	if err != nil || detail.Task.Status != domain.Completed || detail.Task.PodPhase != "Succeeded" || detail.Task.PodNode != "replacement" ||
+		len(detail.Events) != 5 || detail.Events[3].Kind != domain.PodStarted || detail.Events[3].Details.NodeName != "first" ||
+		detail.Events[4].Kind != domain.TaskCompleted {
+		t.Fatalf("completion with multiple Pods: %+v, %v", detail, err)
+	}
+}
+
 func TestLatePodAddsStartAfterCompletionWithoutScheduling(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "platform.db")

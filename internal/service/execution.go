@@ -69,13 +69,13 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 		} else if job == nil && task.Status == domain.Running {
 			s.logger.WarnContext(ctx, "recorded Job absent from cache", "task", id, "uid", task.JobUID)
 		}
-		if err := s.recordPods(ctx, tx, task, observation.Pods, at); err != nil {
-			return err
+		finishing := task.Status == domain.Running && job != nil && (job.Result == domain.Completed || job.Result == domain.Failed)
+		if finishing {
+			if err := task.TransitionTo(s.mode, job.Result); err != nil {
+				return err
+			}
 		}
-		if task.Status != domain.Running || job == nil || (job.Result != domain.Completed && job.Result != domain.Failed) {
-			return nil
-		}
-		if err := task.TransitionTo(s.mode, job.Result); err != nil {
+		if err := s.recordPods(ctx, tx, task, observation.Pods, at); err != nil || !finishing {
 			return err
 		}
 		if task.Status == domain.Failed {
@@ -109,7 +109,7 @@ func (s *Service) ActiveTaskIDs(ctx context.Context) ([]string, error) {
 // A replacement Pod can be Pending while its predecessor already ran.
 // Keep the latest phase, but use the earliest visible start and its own node.
 func (s *Service) recordPods(ctx context.Context, tx *store.Tx, task domain.Task, pods []domain.ObservedPod, at time.Time) error {
-	var latest, first *domain.ObservedPod
+	var latest, succeeded, first *domain.ObservedPod
 	for i := range pods {
 		pod := &pods[i]
 		if pod.JobUID != task.JobUID {
@@ -119,9 +119,17 @@ func (s *Service) recordPods(ctx context.Context, tx *store.Tx, task domain.Task
 		if latest == nil {
 			latest = pod
 		}
+		if succeeded == nil && pod.Phase == "Succeeded" {
+			succeeded = pod
+		}
 		if !pod.StartedAt.IsZero() && (first == nil || pod.StartedAt.Before(first.StartedAt)) {
 			first = pod
 		}
+	}
+	// After completion, prefer the successful Pod. If it has left the cache,
+	// keep its stored snapshot even while a predecessor is still visible.
+	if task.Status == domain.Completed && (succeeded != nil || task.PodPhase == "Succeeded") {
+		latest = succeeded
 	}
 	if latest != nil && (task.PodPhase != latest.Phase || task.PodNode != latest.Node) {
 		if err := tx.RecordPod(ctx, task.ID, *latest, at); err != nil {
