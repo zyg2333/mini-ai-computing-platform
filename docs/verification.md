@@ -1,6 +1,6 @@
 # 验证对照表
 
-**如何查 CI 结果**　单元、HTTP、浏览器和离线检查以 `v0.1.0` 所在提交在 `main` 上的 push CI 运行为准。打开 [v0.1.0 指向的提交](https://github.com/zyg2333/mini-ai-computing-platform/commit/v0.1.0) 复制提交 SHA。即使提交页没有显示检查状态，也可在 [Actions 的 main 分支运行列表](https://github.com/zyg2333/mini-ai-computing-platform/actions?query=branch%3Amain) 中按该 SHA 找到对应的 CI 运行，核对分支为 `main`、事件为 `push`，再查看各步骤的结果。标签创建后即可按此方法查询。
+**如何查 CI 结果**　单元、HTTP、浏览器和离线检查以 `v0.1.0` 指向的提交在 `main` 上的 push CI 运行为准。打开 [v0.1.0 的提交历史](https://github.com/zyg2333/mini-ai-computing-platform/commits/v0.1.0)，复制第一条提交的完整 SHA。在 [Actions 的 main 分支运行列表](https://github.com/zyg2333/mini-ai-computing-platform/actions?query=branch%3Amain) 中按 SHA 前缀找到对应的 CI 运行，核对完整 SHA、分支 `main` 和事件 `push`，再查看各步骤的结果。
 
 **CI 之外的证据**　CI 会测试实验的判定逻辑和基准报告的生成逻辑。以下工作单独执行，以各自的记录为准。
 
