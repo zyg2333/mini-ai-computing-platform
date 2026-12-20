@@ -51,6 +51,8 @@ mini-ai-computing-platform/
 ├── deploy/kind/                       kind 集群声明与实验清单
 ├── docs/
 │   ├── requirements.md、architecture.md、project-structure.md
+│   ├── guide.md                       操作走查、配置与本地开发指南
+│   ├── images/                        控制台与文档截图
 │   ├── adr/                           难以撤销的决策及理由
 │   ├── agents/                        技能使用的任务跟踪与领域文档约定
 │   ├── evidence/                      精选的实验证据

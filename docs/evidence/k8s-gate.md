@@ -1,5 +1,7 @@
 # Kubernetes 可行性实验
 
+> 说明：本文为开发与实验记录，文中的阶段编号和运行编号是开发阶段与实验运行的编号。
+
 ## 条件 1–5 实测汇总
 
 [工单 08](../../.scratch/k8s-feasibility/issues/08-evidence-summary-and-handoff.md) 记录条件 2–5 的开发者判定与复核，2026-12-17 已全部收到。本记录不作 K/S 路线判定，判定结果见 [ADR-0001](../adr/0001-kubernetes-execution-mode.md)。

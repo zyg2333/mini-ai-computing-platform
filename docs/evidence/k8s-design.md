@@ -1,5 +1,7 @@
 # 06 kind 实测 · Job 截止时间、终止宽限与删除保护
 
+> 说明：本文为开发与实验记录，文中的阶段编号和运行编号是开发阶段与实验运行的编号。
+
 [工单 03](../../.scratch/k8s-design/issues/03-kind-deadline-and-grace.md)使用独立 [S1](../../internal/jobmanifest/testdata/S1.yaml)，[工单 04](../../.scratch/k8s-design/issues/04-kind-ttl-and-finalizer.md)使用托管 [S2](../../internal/jobmanifest/testdata/S2.yaml)。两份 Job 均来自[规格](../../.scratch/k8s-design/spec.md)审定的金标准。结论限于这些清单和下述集群，平台未参与实验。
 
 ## 环境与复跑
