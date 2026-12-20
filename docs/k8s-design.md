@@ -73,7 +73,7 @@
 | finalizer | `mini-ai-platform.io/result-sync` | 无 |
 | 由谁使用 | 平台派发（08K） | 本文示例与本阶段的 kind 实验 |
 | 平台是否监听、认领 | 按托管者标签监听，身份吻合时认领 | 不在平台的监听范围内，不认领、不清理 |
-| 结束后的清理 | 结束 300 秒后由 TTL 发起删除，删除保护挡住删除，平台持久化结果后移除 finalizer，Job 随即消失 | 结束 300 秒后由 TTL 删除，不依赖平台进程 |
+| 结束后的清理 | 平台持久化结果后移除 finalizer，Job 结束 300 秒后由 TTL 发起删除。若 TTL 先到期，Job 带上删除时间戳，删除保护挡住最终删除，直到平台回写并移除 finalizer，之后 Job 在级联删除完成后消失 | 结束 300 秒后由 TTL 删除，不依赖平台进程 |
 
 独立示例不带删除保护，是为了让评审人复制到自己的集群后能自行删除。带 `result-sync` 的 Job 在没有平台进程的集群里会一直卡在 Terminating。
 
@@ -141,7 +141,9 @@ kubectl create namespace mini-ai-platform
 sed 's/imagePullPolicy: Never/imagePullPolicy: IfNotPresent/' internal/jobmanifest/testdata/S1.yaml | kubectl create -f -
 ```
 
-映射不加 toleration。GPU 节点带污点（例如部分 GPU 集群给节点加的 `nvidia.com/gpu` 污点）时，除非集群启用了为扩展资源自动补上容忍的 ExtendedResourceToleration 准入插件，否则这个 Pod 不会被调度到这些节点。名称固定，同一时刻只能存在一个 S1。Job 结束 300 秒后自行删除，提前清理可执行 `kubectl delete job mini-ai-t9d58a71a-76d6-49c9-8144-74a9054e33b6-r1 -n mini-ai-platform`。
+映射不加 toleration。节点带效果为 `NoSchedule` 或 `NoExecute` 的污点时，这个 Pod 不会被调度到该节点；`PreferNoSchedule` 只是软偏好，不阻止调度。集群启用 ExtendedResourceToleration 准入插件时，会为申请 `nvidia.com/gpu` 的 Pod 自动补上对同名 `NoSchedule` 污点的容忍，其他污点仍然生效。
+
+Job 结束 300 秒后由 TTL 自行删除，不需要手动清理。名称固定，三份金标准也同名：创建时若返回 `AlreadyExists`，说明集群中已有同名 Job，它可能是带删除保护的托管样例或别人的对象，不要按名称删除它。
 
 **证据**：金标准测试（S1–S3 与金标准逐字节相同；独立解析核对名称、三个标签、注解、申请 GPU 数和清理字段；托管形态去掉两处差异后与独立形态相同；本节代码块与 S1 一致）；门禁原型实测（054、058：`mini-ai-t<任务ID>-r<执行轮次>` 的名称和三个归属标签可创建并按同名认领）；未验证（S1 在集群上的执行、截止时间计入 Pending 和 5 秒终止宽限待 03 实测；托管 Job 的 TTL 与删除保护待 04 实测）。
 
@@ -151,7 +153,7 @@ sed 's/imagePullPolicy: Never/imagePullPolicy: IfNotPresent/' internal/jobmanife
 
 **kube-scheduler 选择节点。** Pod 创建后没有 `nodeName`，由 kube-scheduler 处理：
 
-1. **过滤**：排除不满足调度约束的节点，包括标签不匹配 nodeSelector 的节点、带有 Pod 不能容忍的污点的节点，以及资源不足的节点。资源是否足够按单个节点计算：节点的 `allocatable` 减去已绑定且未进入终态的 Pod 的请求之和，须不少于本 Pod 的请求。
+1. **过滤**：排除不满足调度约束的节点，包括标签不匹配 nodeSelector 的节点、带有 Pod 不能容忍的 `NoSchedule` 或 `NoExecute` 污点的节点，以及资源不足的节点。`PreferNoSchedule` 污点只在打分时降低节点的优先级。资源是否足够按单个节点计算：节点的 `allocatable` 减去已绑定且未进入终态的 Pod 的请求之和，须不少于本 Pod 的请求。
 2. **打分**：在剩下的节点中按打分插件选一个。
 3. **绑定**：把选中的节点写入 Pod 的 `spec.nodeName`。没有可用节点时，Pod 保持 Pending，带 `PodScheduled=False` 条件和 FailedScheduling 事件，等集群变化后重试。
 
@@ -194,11 +196,11 @@ kubectl describe pod "$pod" -n "$ns"           # 末尾的 Events
 |---|---|---|
 | `Insufficient nvidia.com/gpu` | 没有一个节点的空闲 GPU 够用 | 比较各节点的可分配量与已分配量。总空闲量足够而单节点都不够时，就是集群一侧的资源碎片 |
 | `didn't match Pod's node affinity/selector` | 节点缺少平台 GPU 节点标签 | 查看节点标签 |
-| `had untolerated taint(s)` | 节点有 Pod 不能容忍的污点 | 查看节点污点。门禁中只有控制面带污点，属于正常排除 |
+| `had untolerated taint(s)` | 节点有 Pod 不能容忍的 `NoSchedule` 或 `NoExecute` 污点 | 查看节点污点的键和效果。门禁中只有控制面带污点，属于正常排除 |
 
 ```bash
 kubectl get nodes -L mini-ai-platform.io/gpu-node
-kubectl get nodes -o custom-columns='NAME:.metadata.name,GPU:.status.allocatable.nvidia\.com/gpu,TAINTS:.spec.taints[*].key'
+kubectl get nodes -o custom-columns='NAME:.metadata.name,GPU:.status.allocatable.nvidia\.com/gpu,TAINT_KEYS:.spec.taints[*].key,TAINT_EFFECTS:.spec.taints[*].effect'
 kubectl describe node <节点名>    # Allocated resources 一节中 nvidia.com/gpu 的 Requests
 ```
 
@@ -230,7 +232,7 @@ kubectl get job -n "$ns" -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name
 
 ## 4. 平台如何获取任务在 Kubernetes 中的实际运行状态
 
-平台的 Kubernetes 执行模式尚未实现，以下是 08K、09K 的设计，各部分已在门禁原型中实测过对应的集群行为。
+平台的 Kubernetes 执行模式尚未实现，以下是 08K、09K 的设计。门禁原型只实测过其中的正常监听、重启后的只读对账和 GPU 释放时机，其余部分的证据状态见本问末尾的证据行。
 
 **监听。** 平台用 informer 在平台命名空间内按标签 `mini-ai-platform.io/managed-by=mini-ai-platform` 监听 Job 和 Pod，按 `mini-ai-platform.io/gpu-node=true` 监听 Node 的可分配量。监听只接收变化通知，不轮询对象状态。收到通知后按名称和三个归属标签核对身份，只处理平台自己的托管 Job。监听因 410 Expired 断流时，重新列举后再继续监听。
 
@@ -284,7 +286,7 @@ kubectl get job -n "$ns" -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name
 6. **执行轮次本期恒为 1。** 平台不重试，Job 被外部删除时也不重新派发。轮次何时递增由 08K、09K 决定。
 7. **`sleep N` 只是工作负载的替身。** 截止时间与运行秒数绑定只适用于演示，真实部署需要独立的最长运行时间策略（平台默认值或用户指定），本期不实现。同一次运行中所有任务的时长相同。
 8. **只支持批处理 Job，不支持推理服务等常驻负载。** 任务模型依赖终态：额度在任务进入终态时归还，队列靠归还推进。常驻服务不会自然结束，还涉及副本数、扩缩容和按副本占用额度，与“每项任务最多归还一次”不兼容。
-9. **不加 toleration 和 affinity。** 集群未启用 ExtendedResourceToleration 准入插件时，带污点的 GPU 节点不会接收平台的 Pod。平台也无法表达机型、拓扑等放置偏好。
+9. **不加 toleration 和 affinity。** GPU 节点带 `NoSchedule` 或 `NoExecute` 污点时，平台的 Pod 不会被调度到这些节点。ExtendedResourceToleration 准入插件只自动容忍与申请资源同名的 `NoSchedule` 污点，其他污点仍需另行处理。平台也无法表达机型、拓扑等放置偏好。
 10. **清理行为尚未在集群上核实。** 托管 Job 在 TTL 到期后被删除保护挡住（待 04 实验 2），以及取消或删除时 Pod 约 5 秒内被强制终止（待 03 实验 3），目前都只是设计。BusyBox 的 `sleep` 作为 PID 1 不处理 SIGTERM，按设计要等满终止宽限才被强制结束，宽限设为 5 秒就是为了不必等默认的 30 秒。
 
 ### 扩展方向
