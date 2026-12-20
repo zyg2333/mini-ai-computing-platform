@@ -38,6 +38,16 @@ export function taskLabel(task: Task) {
   return `${task.name} · ${task.id.slice(0, 8)}`;
 }
 
+export function requestedGpusText(
+  count: Task["requestedGpus"],
+  context: "table" | "detail" | "event",
+) {
+  if (count === null) return "申请量超出浏览器精确显示范围";
+  if (context === "event") return `申请 ${count} 个 GPU`;
+  if (context === "detail") return `${count} GPU`;
+  return String(count);
+}
+
 export function slotsText({ nodeName, slots }: Placement) {
   const range =
     slots.length > 1 && slots.at(-1) === slots[0] + slots.length - 1;

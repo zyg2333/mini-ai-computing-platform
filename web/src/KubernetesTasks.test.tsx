@@ -1,5 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import { createApiClient } from "./api/client";
 import type { components } from "./api/schema";
 import {
   overviewValue,
@@ -183,16 +184,53 @@ test("只有任务列表返回时，无槽位的已放行任务也不能手动�
   expect(screen.queryByText(/全局空闲|单节点最多空闲/)).toBeNull();
 });
 
-test("没有合格节点时，列表、详情和提交事件保留 int64 申请量的原文", async () => {
-  const large = "9223372036854775807";
-  const task = {
-    ...queued,
-    queueReason: {
-      ...queued.queueReason!,
-      totalFree: 0,
-      maxNodeAllocatable: 0,
-    },
-  };
+const large = "9223372036854775807";
+const withoutNodes = {
+  ...queued,
+  queueReason: {
+    ...queued.queueReason!,
+    totalFree: 0,
+    maxNodeAllocatable: 0,
+  },
+};
+
+function largeRequestResponse(response: unknown, status = 200) {
+  return new Response(
+    JSON.stringify(response).replaceAll(
+      '"requestedGpus":5',
+      '"requestedGpus":' + large,
+    ),
+    { status, headers: { "Content-Type": "application/json" } },
+  );
+}
+
+test("提交和取消的响应保留 int64 申请量的原文", async () => {
+  const api = createApiClient(async (req) =>
+    req.url.endsWith("/cancel")
+      ? largeRequestResponse({
+          changed: true,
+          task: {
+            ...withoutNodes,
+            status: "CANCELED",
+            queueReason: null,
+            endedAt: withoutNodes.submittedAt,
+          },
+        })
+      : largeRequestResponse(withoutNodes, 201),
+  );
+  const submitted = await api.submitTask({ name: "B", requestedGpus: large });
+  const canceled = await api.changeTask({
+    id: submitted.id,
+    operation: "cancel",
+  });
+  expect([submitted.requestedGpus, canceled.task.requestedGpus]).toEqual([
+    large,
+    large,
+  ]);
+});
+
+function renderLargeRequest() {
+  const task = withoutNodes;
   renderApp({
     system,
     cluster: async () => Response.json(quotaCluster([])),
@@ -209,19 +247,35 @@ test("没有合格节点时，列表、详情和提交事件保留 int64 申请�
             ],
           }
         : taskPage(task);
-      return new Response(
-        JSON.stringify(response).replaceAll(
-          '"requestedGpus":5',
-          '"requestedGpus":' + large,
-        ),
-        { headers: { "Content-Type": "application/json" } },
-      );
+      return largeRequestResponse(response);
     },
   });
+}
+
+test("没有合格节点时，列表、详情和提交事件保留 int64 申请量的原文", async () => {
+  renderLargeRequest();
   const open = await screen.findByText("B · b0123456");
   expect(taskRow("B · b0123456").getByText(large)).toBeTruthy();
   fireEvent.click(open);
   const detail = within(await screen.findByRole("dialog"));
   expect(await detail.findByText(large + " GPU")).toBeTruthy();
   expect(detail.getByText("B，申请 " + large + " 个 GPU")).toBeTruthy();
+});
+
+test("浏览器不能提供数字原文时，提示不会被拼成 GPU 数量", async () => {
+  const parse = JSON.parse;
+  vi.stubGlobal("JSON", {
+    stringify: JSON.stringify,
+    parse(text: string, reviver?: (key: string, value: unknown) => unknown) {
+      return parse(text, reviver && ((key, value) => reviver(key, value)));
+    },
+  });
+  renderLargeRequest();
+  const open = await screen.findByText("B · b0123456");
+  fireEvent.click(open);
+  const detail = within(await screen.findByRole("dialog"));
+  const warning = "申请量超出浏览器精确显示范围";
+  expect(await detail.findByText(warning)).toBeTruthy();
+  expect(detail.getByText("B，" + warning)).toBeTruthy();
+  expect(taskRow("B · b0123456").getByText(warning)).toBeTruthy();
 });

@@ -15,6 +15,7 @@ import type { components } from "../../api/schema";
 import {
   localTime,
   quotaStatusLabels,
+  requestedGpusText,
   statusLabels,
   type Task,
   taskLabel,
@@ -50,7 +51,7 @@ function columns(
     },
     {
       title: "GPU",
-      dataIndex: "requestedGpus",
+      render: (_, task) => requestedGpusText(task.requestedGpus, "table"),
       width: 88,
       align: "right",
       ...sortable("requestedGpus"),

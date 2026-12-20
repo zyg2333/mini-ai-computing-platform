@@ -4,7 +4,13 @@ import type { TaskResponse } from "../../api/client";
 import { QueryNotice, QueryTime } from "../../components/QueryNotice";
 import type { FreshQuery } from "../../lib/useFreshQuery";
 import { useMediaQuery } from "../../lib/useMediaQuery";
-import { localTime, slotsText, taskLocation, waitDuration } from "./display";
+import {
+  localTime,
+  requestedGpusText,
+  slotsText,
+  taskLocation,
+  waitDuration,
+} from "./display";
 
 type TaskDetail = TaskResponse<"TaskDetail">;
 type TaskEvent = TaskResponse<"TaskEvent">;
@@ -19,7 +25,7 @@ const eventLabels: Record<TaskEvent["kind"], string> = {
 function eventText(event: TaskEvent) {
   switch (event.kind) {
     case "SUBMITTED":
-      return `${event.details.name}，申请 ${event.details.requestedGpus} 个 GPU`;
+      return `${event.details.name}，${requestedGpusText(event.details.requestedGpus, "event")}`;
     case "ADMITTED":
       return "round" in event.details
         ? `第 ${event.details.round} 轮，取得 ${event.details.gpus} 个 GPU 额度`
@@ -76,7 +82,7 @@ export function TaskDetailDrawer({
             )}
           </div>
           <div className="task-facts">
-            <span>{task.requestedGpus} GPU</span>
+            <span>{requestedGpusText(task.requestedGpus, "detail")}</span>
             <span>等待 {waitDuration(task.waitSeconds)}</span>
           </div>
           <ol className="timeline">

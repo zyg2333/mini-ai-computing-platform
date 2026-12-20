@@ -2,6 +2,7 @@ import type { NotificationArgsProps } from "antd";
 import {
   ApiError,
   type TaskOperation,
+  type TaskResponse,
   type TaskSubmission,
 } from "../../api/client";
 import type { components } from "../../api/schema";
@@ -83,7 +84,7 @@ export function submissionFeedback(
 
 export function changeFeedback(
   { task, operation }: TaskAction,
-  result: components["schemas"]["TaskChange"] | undefined,
+  result: TaskResponse<"TaskChange"> | undefined,
   error: Error | null,
 ): NotificationArgsProps & { canRetry?: boolean } {
   const action = operationLabels[operation];

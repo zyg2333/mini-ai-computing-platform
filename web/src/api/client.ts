@@ -44,11 +44,11 @@ async function readResponse<T>(
 }
 
 // 没有合格节点时，任意正 int64 申请都可能入队。保留超出 JS 安全
-// 整数范围的数字原文，列表、详情和提交事件都只展示该值。
+// 整数范围的数字原文，浏览器无法提供原文时用 null 表示精确值不可用。
 type ExactRequests<T> = T extends object
   ? {
       [K in keyof T]: K extends "requestedGpus"
-        ? T[K] | string
+        ? T[K] | string | null
         : ExactRequests<T[K]>;
     }
   : T;
@@ -57,12 +57,14 @@ export type TaskResponse<K extends keyof components["schemas"]> = ExactRequests<
   components["schemas"][K]
 >;
 
-async function readTaskResponse<K extends "TaskList" | "TaskDetail">(
+async function readTaskResponse<
+  K extends "Task" | "TaskChange" | "TaskList" | "TaskDetail",
+>(
   request: Promise<{ data?: string; error?: ErrorBody }>,
 ): Promise<TaskResponse<K>> {
   const text = await readResponse(request);
   try {
-    return JSON.parse(
+    const data: TaskResponse<K> = JSON.parse(
       text,
       (key: string, value: unknown, context?: { source?: string }) => {
         if (
@@ -70,11 +72,13 @@ async function readTaskResponse<K extends "TaskList" | "TaskDetail">(
           typeof value === "number" &&
           !Number.isSafeInteger(value)
         ) {
-          return context?.source ?? "超出浏览器精确显示范围";
+          return context?.source ?? null;
         }
         return value;
       },
     );
+    if (!data) throw new TypeError("Empty task response");
+    return data;
   } catch (cause) {
     throw new ApiError(undefined, { cause });
   }
@@ -110,8 +114,9 @@ export function createApiClient(fetch?: ClientOptions["fetch"]) {
       );
     },
     submitTask({ requestedGpus, ...fields }: TaskSubmission) {
-      return readResponse(
+      return readTaskResponse<"Task">(
         client.POST("/api/tasks", {
+          parseAs: "text",
           body: { ...fields, requestedGpus: Number(requestedGpus) },
           bodySerializer: (task) => serializeTask(task, requestedGpus),
           signal: AbortSignal.timeout(requestTimeoutMs),
@@ -119,8 +124,9 @@ export function createApiClient(fetch?: ClientOptions["fetch"]) {
       );
     },
     changeTask({ id, operation }: { id: string; operation: TaskOperation }) {
-      return readResponse(
+      return readTaskResponse<"TaskChange">(
         client.POST(`/api/tasks/{id}/${operation}`, {
+          parseAs: "text",
           params: { path: { id } },
           signal: AbortSignal.timeout(requestTimeoutMs),
         }),

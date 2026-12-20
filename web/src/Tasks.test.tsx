@@ -767,6 +767,7 @@ test("提交进行中时禁用按钮，重复点击和按回车只发一次请�
 });
 
 test.each([
+  ["只收到 JSON null", async () => Response.json(null, { status: 201 })],
   [
     "连接失败",
     async () => {
