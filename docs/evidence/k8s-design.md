@@ -55,6 +55,12 @@ scripts/kind/test-design.sh "$(date +%Y%m%d%H%M%S)" --interrupt
 
 宽限为 5 秒，退出码为 137，`finishedAt` 与宽限截止时刻的绝对差为 0 秒，符合不超过 3 秒的判据。后续事件中的 `deletionTimestamp` 变为 07:56:16，判定使用首次观察到的字段值。从发起删除到收到 DELETED 共 5.781 秒，只作观察。011 的 `deadline.cleanup.json` 和 `grace.cleanup.json` 均无残留 Job 或 Pod，两次清理后节点校验均通过。
 
+## 修复后复测（012、013）
+
+2026-12-20，`scripts/kind/test-design.sh 012 --interrupt` 通过，对照 Job 的 UID 保持不变。`scripts/kind/test-design.sh 013` 在确认阻塞容器 `hold` 已有有效的 `running.startedAt` 后创建 S1。S1 的 Pod 未绑定节点，两个失败条件分别出现在第 120、121 秒。终止宽限为 5 秒，退出码 137，`finishedAt` 与首次记录的宽限截止时刻均为 08:18:54。两轮均清理完毕，节点校验通过。
+
+300 秒内始终没有失败条件的情形用模拟时钟验证。运行 `node --test scripts/kind/design-deadline.test.mjs` 可离线核对最后一次查询耗尽观察时间时保留最近成功快照、提前报错、延迟出现的失败条件及阻塞容器状态不完整等情况。
+
 ## 离线核对与未验证项
 
 保留本地原始输出时，可用[核对脚本](../../scripts/kind/check-design.mjs)重算 011 的两个判据。复跑后将 011 换成新编号。

@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
+import { blockerStartedAt, observeDeadline } from "./design-deadline.mjs";
 
 const [, , report, mode] = process.argv;
 const namespace = "mini-ai-platform";
@@ -20,9 +21,9 @@ for (const sig of ["SIGINT", "SIGTERM"]) {
     process.on(sig, () => abort.abort(new Error(sig)));
 }
 
-function kubectl(args, input) {
+function kubectl(args, { input, timeout } = {}) {
     return execFileSync("kubectl", [...context, "--request-timeout=10s", ...args], {
-        input, encoding: "utf8", stdio: ["pipe", "pipe", "inherit"],
+        input, timeout, encoding: "utf8", stdio: ["pipe", "pipe", "inherit"],
     }).trim();
 }
 const get = (...args) => kubectl(["-n", namespace, "get", ...args]);
@@ -47,7 +48,8 @@ function preflight(stage) {
 }
 
 // Keep the intended identity even if create succeeds but its reply is lost.
-function fixture(job, key, id) {
+function prepareJob(source, key, id) {
+    const job = structuredClone(source);
     job.metadata.namespace = namespace;
     job.metadata.name ??= job.metadata.generateName + id;
     for (const meta of [job.metadata, job.spec.template.metadata ??= {}]) {
@@ -72,7 +74,7 @@ async function submit(target, file, interrupt = false) {
     save(file + ".input", target.job);
     console.log(now(), "create", target.name, target.selector);
     target.submitted = true;
-    const reply = kubectl(["create", "-f", "-", "-o", interrupt ? "name" : "json"], JSON.stringify(target.job));
+    const reply = kubectl(["create", "-f", "-", "-o", interrupt ? "name" : "json"], { input: JSON.stringify(target.job) });
     if (interrupt) {
         console.log(now(), reply, "created, sending SIGINT before recording UID");
         process.kill(process.pid, "SIGINT");
@@ -114,7 +116,7 @@ async function remove(target) {
     const requestedAt = now();
     console.log(requestedAt, "delete", name, "uid=" + target.uid);
     kubectl(["delete", "--raw", "/apis/batch/v1/namespaces/" + namespace + "/jobs/" + name, "-f", "-"],
-        JSON.stringify(options));
+        { input: JSON.stringify(options) });
     return { requestedAt, uid: target.uid };
 }
 
@@ -139,9 +141,9 @@ async function cleanup(stage, ...targets) {
 }
 
 async function drill() {
-    const control = fixture(manifest("deploy/kind/manifests/control.yaml"), prefix + "design-control", randomUUID());
+    const control = prepareJob(manifest("deploy/kind/manifests/control.yaml"), prefix + "design-control", randomUUID());
     control.job.spec.suspend = true;
-    const target = fixture(structuredClone(sample), runKey, randomUUID());
+    const target = prepareJob(sample, runKey, randomUUID());
     try {
         await submit(control, "control");
         preflight("interrupt");
@@ -176,12 +178,16 @@ async function waitFor(description, deadline, probe) {
     throw new Error("Insufficient evidence: timed out waiting for " + description);
 }
 
+function controlledBy(pod, job) {
+    return pod.metadata.ownerReferences?.some(ref => ref.controller && ref.uid === job.uid);
+}
+
 async function occupyWorker(blocker) {
     await submit(blocker, "blocker");
     const pod = await waitFor("4-GPU blocker Running", Date.now() + 90000, () => {
         const pods = json("pods", "-l", blocker.selector).items;
-        return pods.find(p => p.metadata.ownerReferences?.some(ref => ref.controller && ref.uid === blocker.uid)
-            && p.spec.nodeName === worker && !p.metadata.deletionTimestamp && p.status.phase === "Running"
+        return pods.find(p => controlledBy(p, blocker)
+            && p.spec.nodeName === worker && blockerStartedAt(p)
             && p.spec.containers[0].resources.requests["nvidia.com/gpu"] === "4");
     });
     save("blocker.running", pod);
@@ -213,7 +219,7 @@ function watchPods(stage, target) {
             appendFileSync(report + "/" + stage + ".pods.jsonl", JSON.stringify(event) + "\n");
             assert.ok(["ADDED", "MODIFIED", "DELETED"].includes(event.type), "watch gap or error");
             const pod = event.object;
-            assert.ok(pod.metadata.ownerReferences.some(ref => ref.controller && ref.uid === target.uid));
+            assert.ok(controlledBy(pod, target));
             console.log(event.time, event.type, pod.metadata.name, pod.status.phase, pod.spec.nodeName ?? "unbound",
                 "deletionTimestamp=" + (pod.metadata.deletionTimestamp ?? "-"));
             latest = event;
@@ -230,9 +236,10 @@ function watchPods(stage, target) {
 }
 
 function inspectPending(pod) {
-    const name = pod.metadata.name;
+    const { name, labels } = pod.metadata;
+    const selector = ["task-id", "round"].map(key => prefix + key + "=" + labels[prefix + key]).join(",");
     writeFileSync(report + "/pending.txt", [
-        get("pods", "-l", prefix + "task-id=" + sample.metadata.labels[prefix + "task-id"] + "," + prefix + "round=1", "-o", "wide"),
+        get("pods", "-l", selector, "-o", "wide"),
         kubectl(["-n", namespace, "describe", "pod", name]),
         get("nodes", "-L", prefix + "gpu-node"),
         kubectl(["describe", "node", worker]),
@@ -240,8 +247,8 @@ function inspectPending(pod) {
 }
 
 async function deadline(target, watch) {
-    const job = (timeout = 10000) => {
-        const current = json("job", target.name, "--request-timeout=" + timeout + "ms");
+    const job = timeout => {
+        const current = JSON.parse(kubectl(["-n", namespace, "get", "job", target.name, "-o", "json"], { timeout }));
         checkIdentity(target, current);
         return current;
     };
@@ -252,20 +259,16 @@ async function deadline(target, watch) {
     save("deadline.start", started);
     const limit = Date.parse(started.status.startTime) + 300000;
     console.log(now(), "startTime=" + started.status.startTime, "limit=" + new Date(limit).toISOString());
-    let inspected = false, current = started;
-    for (;;) {
-        signal.throwIfAborted();
+    let inspected = false;
+    const current = await observeDeadline(started, limit, remaining => {
+        const snapshot = job(remaining);
         const event = watch.latest();
         if (!inspected && event?.object.status.conditions?.some(c => c.type === "PodScheduled" && c.status === "False")) {
             inspectPending(event.object);
             inspected = true;
         }
-        const remaining = limit - Date.now();
-        if (remaining <= 0) break;
-        current = job(Math.min(10000, remaining));
-        if (current.status.conditions?.some(c => c.type === "Failed" && c.status === "True")) break;
-        await sleep(Math.min(1000, limit - Date.now()), null, { signal });
-    }
+        return snapshot;
+    }, signal);
     save("deadline.final", current);
     if (!current.status.conditions?.some(c => ["FailureTarget", "Failed"].includes(c.type) && c.status === "True")) {
         throw new Error("FAIL deadline: no failure condition within 300s of startTime");
@@ -289,12 +292,12 @@ async function grace(target, watch) {
 async function experiment(stage, observe) {
     preflight(stage);
     const id = randomUUID();
-    const target = fixture(structuredClone(sample), runKey, id);
+    const target = prepareJob(sample, runKey, id);
     const targets = [target];
     let watch;
     try {
         if (stage === "deadline") {
-            const blocker = fixture(manifest("deploy/kind/manifests/gpu-4.yaml"), runKey, id);
+            const blocker = prepareJob(manifest("deploy/kind/manifests/gpu-4.yaml"), runKey, id);
             targets.push(blocker);
             await occupyWorker(blocker);
         }

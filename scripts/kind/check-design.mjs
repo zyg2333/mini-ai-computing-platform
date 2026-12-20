@@ -1,6 +1,7 @@
 // Recheck the saved API objects without a cluster.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { blockerStartedAt } from "./design-deadline.mjs";
 
 const [, , report, stage] = process.argv;
 const read = name => readFileSync(report + "/" + name, "utf8").trim();
@@ -8,14 +9,14 @@ const json = name => JSON.parse(read(name + ".json"));
 const worker = "mini-ai-gate-worker";
 const runKey = "mini-ai-platform.io/design-run";
 
-function owned(pod, job) {
+function assertJobPod(pod, job, expectedGPUs) {
     assert.ok(job.metadata.uid && pod.metadata.uid);
     assert.ok(pod.metadata.ownerReferences.some(ref => ref.controller && ref.uid === job.metadata.uid));
     assert.equal(pod.metadata.labels[runKey], job.metadata.labels[runKey]);
-    assert.equal(pod.spec.containers[0].resources.requests["nvidia.com/gpu"], "4");
+    assert.equal(pod.spec.containers[0].resources.requests["nvidia.com/gpu"], expectedGPUs);
 }
 
-function podHistory(job) {
+function podHistory(job, expectedGPUs) {
     const before = json(stage + ".before");
     assert.deepEqual(before.items, []);
     assert.ok(before.metadata.resourceVersion, "missing pre-create resourceVersion");
@@ -26,7 +27,7 @@ function podHistory(job) {
     for (const { object: pod, time } of history) {
         assert.ok(Date.parse(time) >= previous, "missing or out-of-order Pod observation time");
         previous = Date.parse(time);
-        owned(pod, job);
+        assertJobPod(pod, job, expectedGPUs);
         assert.equal(pod.metadata.uid, history[0].object.metadata.uid, "unexpected replacement Pod");
     }
     for (const event of history.slice(1, -1)) assert.equal(event.type, "MODIFIED");
@@ -35,14 +36,14 @@ function podHistory(job) {
 
 function deadline(job) {
     const blocker = json("blocker.running");
-    owned(blocker, json("blocker.created"));
+    assertJobPod(blocker, json("blocker.created"), "4");
     assert.equal(blocker.metadata.labels[runKey], job.metadata.labels[runKey], "blocker from another run");
     assert.equal(blocker.spec.nodeName, worker);
-    assert.equal(blocker.status.phase, "Running");
-    const running = blocker.status.containerStatuses[0].state.running;
-    assert.ok(Date.parse(running.startedAt) <= Date.parse(job.metadata.creationTimestamp),
+    const startedAt = blockerStartedAt(blocker);
+    assert.ok(startedAt, "Insufficient evidence: missing running 4-GPU holder or its start time");
+    assert.ok(Date.parse(startedAt) <= Date.parse(job.metadata.creationTimestamp),
         "4-GPU blocker started after S1 creation");
-    const history = podHistory(job);
+    const history = podHistory(job, "4");
     assert.ok(history.some(e => e.object.status.phase === "Pending"), "missing Pending observation");
     for (const { object: pod } of history) assert.ok(!pod.spec.nodeName, "FAIL deadline: Pod was bound");
 
@@ -67,7 +68,7 @@ function deadline(job) {
 }
 
 function grace(job) {
-    const history = podHistory(job);
+    const history = podHistory(job, "4");
     const { requestedAt, uid } = json("grace.delete");
     assert.equal(uid, job.metadata.uid);
     assert.ok(Number.isFinite(Date.parse(requestedAt)), "missing deletion request time");

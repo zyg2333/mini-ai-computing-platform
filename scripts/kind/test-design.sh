@@ -9,7 +9,7 @@ if [[ $# != 1 && ! ( $# == 2 && $2 == --interrupt ) ]]; then
 fi
 open_kind_report k8s-design "$1"
 echo "mode=${2:-experiments}"
-sha256sum scripts/kind/{gate.bash,verify.sh,test-design.sh,design.mjs,check-design.mjs} \
+sha256sum scripts/kind/{gate.bash,verify.sh,test-design.sh,design.mjs,design-deadline.mjs,check-design.mjs} \
     internal/jobmanifest/testdata/S1.yaml deploy/kind/manifests/{gpu-4,control}.yaml
 scripts/kind/verify.sh
 gate_tmp=$(mktemp -d)
