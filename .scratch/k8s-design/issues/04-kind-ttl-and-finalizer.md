@@ -24,3 +24,5 @@
 - [ ] 结束前检查本次新增的文件，包括被 Git 忽略的文件，清理临时产物
 
 ## Comments
+
+- 来自 01：实验 2 直接使用 `internal/jobmanifest/testdata/S2.yaml`，只在提交副本上注入本轮标签。S2 申请 2 个 GPU，与 S1 同名。核对本轮标签、UID、托管者 `mini-ai-platform`、任务 ID 和轮次后，只移除本轮对象的 `mini-ai-platform.io/result-sync`。

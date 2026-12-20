@@ -23,3 +23,5 @@
 - [ ] `make check` 通过
 
 ## Comments
+
+- 来自 01：第 1 问嵌入 `internal/jobmanifest/testdata/S1.yaml`。验收例 5 直接读取这份金标准，逐字节比较并只忽略末尾换行。独立样例无托管者标签和 finalizer，保留 300 秒 TTL。

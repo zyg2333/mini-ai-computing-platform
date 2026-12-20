@@ -34,3 +34,5 @@
 - [ ] 结束前检查本次新增的文件，包括被 Git 忽略的文件，清理临时产物
 
 ## Comments
+
+- 来自 01：实验 1、3 直接使用 `internal/jobmanifest/testdata/S1.yaml`，只在提交副本上注入本轮标签。S1 申请 4 个 GPU，无托管者标签和 finalizer，与 S2 同名。清理时核对任务 ID、轮次、本轮标签和 UID。
