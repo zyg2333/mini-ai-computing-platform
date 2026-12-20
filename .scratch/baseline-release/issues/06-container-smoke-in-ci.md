@@ -27,3 +27,4 @@
 
 - 来自 03：容器冒烟可复用 Makefile 的 `$(IMAGE)`（mini-ai-computing-platform）和 `$(GIT_VERSION)`（在配方的 shell 中求值），映射容器端口 8080，挂专用命名卷到 `/data`。预演中重建后立即请求曾遇到连接重置（curl 56），两次启动都要在有限时间内轮询 `/healthz` 至 200，覆盖拒绝连接和连接重置。
 - 来自 03：上文的 `GIT_VERSION` 已更名为 `GIT_VERSION_SHELL_EXPR`。在 Makefile 配方中用 `version=$(GIT_VERSION_SHELL_EXPR) || exit 1` 取值，后续命令在同一 shell 中用 `"$$version"` 读取版本。
+- 来自 05：在 `docs/verification.md` 的 REQ-017 下另加容器冒烟行，保留 `make smoke` 的本机检查。列出实际脚本路径、`make image` 与 `make smoke-image`、HTTP 层级和 Docker 等前提，说明版本、首页、正常退出及保留命名卷重建后的任务查询。同步更新 README 的测试方法和 CI 步骤。
