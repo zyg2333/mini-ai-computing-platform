@@ -25,6 +25,27 @@ start_gate_run() {
     git rev-parse HEAD
 }
 
+record_gate_sources() {
+    local sources=(cmd/k8s-gate/*.go internal/k8s/*.go internal/jobmanifest/*.go go.mod go.sum
+                   scripts/kind/{gate.bash,verify.sh} "$@")
+    git status --porcelain -- "${sources[@]}"
+    sha256sum "${sources[@]}"
+}
+
+# A stale -run pattern can exit successfully without exercising a single test.
+run_gate_tests() {
+    local package=$1 test_name
+    shift
+    local IFS='|'
+    KUBECONFIG=/dev/null go test -count=1 -v -run "^($*)$" "$package" | tee -a "$run/fake.log"
+    for test_name in "$@"; do
+        if ! grep -q "^--- PASS: $test_name " "$run/fake.log"; then
+            echo "Expected $test_name to pass in $package" >&2
+            return 1
+        fi
+    done
+}
+
 # Allocate a fresh evidence directory. Never reuse a report.
 open_gate_report() {
     open_kind_report k8s-gate "Usage: $0 RUN_NUMBER" "$@"

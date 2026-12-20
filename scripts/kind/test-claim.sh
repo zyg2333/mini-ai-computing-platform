@@ -5,13 +5,13 @@ source "$(dirname "$0")/gate.bash"
 
 start_gate_run "$@"
 template=deploy/kind/manifests/watch.yaml.tmpl
-git status --short -- cmd/k8s-gate go.mod go.sum scripts/kind "$template"
-sha256sum cmd/k8s-gate/*.go go.mod go.sum scripts/kind/{test-claim.sh,check-claim.mjs,gate.bash} "$template"
+record_gate_sources scripts/kind/{test-claim.sh,check-claim.mjs} "$template"
 scripts/kind/verify.sh
 gate_tmp=$(mktemp -d)
 trap 'rm -rf "$gate_tmp"' EXIT
 gate=$gate_tmp/k8s-gate
-KUBECONFIG=/dev/null go test -count=1 -v -run 'Test(CreateOrClaim|ReleaseHold)' ./cmd/k8s-gate | tee "$run/fake.log"
+run_gate_tests ./internal/k8s TestCreateOrClaim TestJobOwnership TestReleaseHold
+run_gate_tests ./cmd/k8s-gate TestCreateOrClaimHTTP TestGateIdentityArguments TestJobName TestWatchJobIdentity
 go build -o "$gate" ./cmd/k8s-gate
 sha256sum "$gate"
 use_gate_credentials "$gate_tmp"

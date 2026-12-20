@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/zyg2333/mini-ai-computing-platform/internal/jobmanifest"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/k8s"
 
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -20,7 +22,8 @@ import (
 )
 
 const (
-	namespace = "mini-ai-gate"
+	namespace      = "mini-ai-gate"
+	managedByValue = "mini-ai-gate"
 	// kind gives its kubeconfig cluster entry and context the same name.
 	gateCluster = "kind-mini-ai-gate"
 	gateContext = gateCluster
@@ -44,6 +47,16 @@ func run(ctx context.Context, args []string) error {
 	if !watch && !reconcile && !claim && !release {
 		return fmt.Errorf("usage: k8s-gate watch | reconcile EXPECTED.json | claim TASK_ID ROUND | release-hold TASK_ID ROUND UID")
 	}
+	var id jobmanifest.Identity
+	if claim || release {
+		round, err := strconv.ParseInt(args[2], 10, 64)
+		if err != nil {
+			return fmt.Errorf("invalid round: %w", err)
+		}
+		if id, err = jobmanifest.NewIdentity(args[1], round, managedByValue); err != nil {
+			return err
+		}
+	}
 	config, err := gateConfig()
 	if err != nil {
 		return err
@@ -53,7 +66,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return WatchResources(ctx, client, os.Stdout)
+		return k8s.WatchResources(ctx, client, namespace, managedByValue, os.Stdout)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -67,43 +80,33 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return Reconcile(ctx, client.Jobs(namespace), data, os.Stdout)
+		return k8s.Reconcile(ctx, client.Jobs(namespace), managedByValue, data, os.Stdout)
 	}
-	round, err := strconv.Atoi(args[2])
-	if err != nil || round < 0 || args[1] == "" {
-		return fmt.Errorf("expected a task ID and a non-negative round")
-	}
-	id := JobIdentity{TaskID: args[1], Round: round}
 	if release {
 		client, err := batchclient.NewForConfig(config)
 		if err != nil {
 			return err
 		}
-		return ReleaseHold(ctx, client.Jobs(namespace), id, types.UID(args[3]))
+		return k8s.ReleaseHold(ctx, client.Jobs(namespace), id, types.UID(args[3]))
 	}
 	return RunClaim(ctx, config, id, os.Stdout)
 }
 
-func RunClaim(ctx context.Context, config *rest.Config, id JobIdentity, out io.Writer) error {
+func RunClaim(ctx context.Context, config *rest.Config, id jobmanifest.Identity, out io.Writer) error {
 	config = rest.CopyConfig(config)
-	config.Wrap(func(next http.RoundTripper) http.RoundTripper {
-		return statusTransport{next}
-	})
+	config.Wrap(k8s.TrackRequestStatus)
 	client, err := batchclient.NewForConfig(config)
 	if err != nil {
 		return err
 	}
-	result, err := CreateOrClaim(ctx, client.Jobs(namespace), id)
-	if result.Outcome == "" {
-		return err
-	}
+	result, err := k8s.CreateOrClaim(ctx, client.Jobs(namespace), shortJob(id))
 	if writeErr := json.NewEncoder(out).Encode(result); writeErr != nil {
 		return writeErr
 	}
 	if err != nil {
 		return err
 	}
-	if result.Outcome != jobCreated && result.Outcome != jobClaimed {
+	if result.Outcome != k8s.JobCreated && result.Outcome != k8s.JobClaimed {
 		return fmt.Errorf("cannot claim %s: %s", result.Name, result.Outcome)
 	}
 	return nil

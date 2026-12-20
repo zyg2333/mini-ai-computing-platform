@@ -1,4 +1,4 @@
-package main
+package k8s
 
 import (
 	"context"
@@ -17,8 +17,9 @@ import (
 	"k8s.io/client-go/tools/cache"
 )
 
-// WatchResources writes one line per notification until canceled or a watch gap occurs.
-func WatchResources(parent context.Context, client kubernetes.Interface, out io.Writer) error {
+// WatchResources verifies gate watch continuity. It ignores the initial list
+// and fails on relist, so it must not drive the platform's work queue.
+func WatchResources(parent context.Context, client kubernetes.Interface, namespace, managedBy string, out io.Writer) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var wg sync.WaitGroup
@@ -63,8 +64,8 @@ func WatchResources(parent context.Context, client kubernetes.Interface, out io.
 		object                        runtime.Object
 	}{
 		{core, "nodes", "", gpuNodeLabel + "=true", &corev1.Node{}},
-		{client.BatchV1().RESTClient(), "jobs", namespace, managedSelector, &batchv1.Job{}},
-		{core, "pods", namespace, managedSelector, &corev1.Pod{}},
+		{client.BatchV1().RESTClient(), "jobs", namespace, managedSelector(managedBy), &batchv1.Job{}},
+		{core, "pods", namespace, managedSelector(managedBy), &corev1.Pod{}},
 	} {
 		var informer cache.SharedInformer
 		lw := cache.NewFilteredListWatchFromClient(target.client, target.resource, target.namespace, func(opts *metav1.ListOptions) {

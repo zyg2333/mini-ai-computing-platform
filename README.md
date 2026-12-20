@@ -130,7 +130,7 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 
 ## Kubernetes 设计
 
-[Kubernetes 设计说明](docs/k8s-design.md#摘要)在开篇摘要中简答 REQ-008 的五个问题并给出平台与 `kube-scheduler` 分工图，正文附详细说明及与 `internal/jobmanifest` 金标准逐字节核对的[独立 Job YAML 示例](docs/k8s-design.md#独立示例)（集群派发与回写尚未接入平台，当前只实现离线 Job 映射）。选择增加可选 Kubernetes 执行模式的决策记录见 [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md)，集群实测证据见[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)与[Job 集群实验证据](docs/evidence/k8s-design.md)。
+[Kubernetes 设计说明](docs/k8s-design.md#摘要)在开篇摘要中简答 REQ-008 的五个问题并给出平台与 `kube-scheduler` 分工图，正文附详细说明及与 `internal/jobmanifest` 金标准逐字节核对的[独立 Job YAML 示例](docs/k8s-design.md#独立示例)（平台尚未接入集群派发与回写）。选择增加可选 Kubernetes 执行模式的决策记录见 [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md)，集群实测证据见[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)与[Job 集群实验证据](docs/evidence/k8s-design.md)。
 
 ## AI 使用说明
 
@@ -138,10 +138,10 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 
 ## 已知限制与未完成项
 
-- **Kubernetes 执行模式（进行中）**：设计与离线 Job 映射已完成，独立与托管 Job 清单的截止时间、终止宽限和删除保护已在本地 kind 模拟 GPU 集群上单独验证（[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)、[Job 集群实验证据](docs/evidence/k8s-design.md)），但平台进程的派发、观测回写、取消清理和重启对账正在开发，`--mode=k8s` 当前会拒绝启动。
-  - **原因**：先稳固模拟模式基线与评审复现材料，再把集群派发与对账接入平台主流程。
+- **Kubernetes 执行模式（进行中）**：独立门禁程序可以创建或认领 Job、观察集群变化、只读核对任务状态。Job 的截止时间、终止宽限和删除保护已在本地 kind 模拟 GPU 集群上验证（[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)、[Job 集群实验证据](docs/evidence/k8s-design.md)）。平台仍只运行模拟任务，`--mode=k8s` 会拒绝启动。
+  - **原因**：平台尚未接入集群资源视图、任务派发、结果回写和取消清理。
   - **风险**：当前尚未验证平台与集群之间的双写收敛和重启对账；此外模拟 GPU 不含 device plugin，无法证明真实 GPU 设备分配可用。
-  - **下一步**：先接入集群派发、结果回写（完成或失败）与取消清理，这三条路径都有 kind 实测证据后开放 `--mode=k8s`，届时仅支持在本机运行，不支持容器内运行；再补崩溃恢复、外部删除和重启对账的证据。被放行但 Pod 一直 Pending 的任务会占住额度，以截止时间到期失败兜底。
+  - **下一步**：先接入集群连接和节点资源视图，再验证派发、结果回写（完成或失败）与取消清理。这三条路径都有 kind 实测证据后开放 `--mode=k8s`，届时仅支持在本机运行，不支持容器内运行；再补崩溃恢复、外部删除和重启对账的证据。被放行但 Pod 一直 Pending 的任务会占住额度，以截止时间到期失败兜底。
 - **SQLite 轮询与写入并发读延迟（未测量）**：任务可靠性验证覆盖了单机并发完成/取消、事务回滚、重启恢复和四种植入缺陷，但未测量多客户端轮询与写入并发时的 SQLite 读延迟，也未覆盖进程强杀、断电、并发提交及 HTTP/页面层并发（见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)）。
   - **原因**：当前存储使用单连接 SQLite 简化写串行化。Kubernetes 模式的观测写入只在 Job、Pod 状态变化时发生，并由单个 worker 串行执行，写入频率有上限，因此不再安排这项实验。
   - **风险**：在大量历史任务和高频轮询叠加持续写入时，单连接可能抬高查询读延迟。

@@ -1,4 +1,4 @@
-package main
+package k8s
 
 import (
 	"context"
@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+
+	"github.com/zyg2333/mini-ai-computing-platform/internal/jobmanifest"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -53,18 +55,18 @@ type ReconcileReport struct {
 }
 
 type expectation struct {
-	id    JobIdentity
+	id    jobmanifest.Identity
 	index int // Position in the report, preserving the order in the expected file.
 }
 
 // Reconcile takes a fresh snapshot and writes one report even on a failed LIST.
-func Reconcile(ctx context.Context, jobs JobLister, expectedJSON []byte, out io.Writer) error {
+func Reconcile(ctx context.Context, jobs JobLister, managedBy string, expectedJSON []byte, out io.Writer) error {
 	var report ReconcileReport
-	byName, err := report.loadExpected(expectedJSON)
+	byName, err := report.loadExpected(expectedJSON, managedBy)
 	if err != nil {
 		return err
 	}
-	list, err := jobs.List(ctx, metav1.ListOptions{LabelSelector: managedSelector})
+	list, err := jobs.List(ctx, metav1.ListOptions{LabelSelector: managedSelector(managedBy)})
 	if err == nil && list.Continue != "" {
 		err = errors.New("incomplete Job list")
 	}
@@ -78,10 +80,10 @@ func Reconcile(ctx context.Context, jobs JobLister, expectedJSON []byte, out io.
 	return errors.Join(err, json.NewEncoder(out).Encode(report))
 }
 
-func (r *ReconcileReport) loadExpected(expectedJSON []byte) (map[string]expectation, error) {
+func (r *ReconcileReport) loadExpected(expectedJSON []byte, managedBy string) (map[string]expectation, error) {
 	var expected []struct {
 		TaskID string   `json:"taskID"`
-		Round  *int     `json:"round"` // Zero is valid, omission isn't.
+		Round  int64    `json:"round"`
 		Name   string   `json:"name"`
 		State  JobState `json:"state"`
 	}
@@ -94,14 +96,11 @@ func (r *ReconcileReport) loadExpected(expectedJSON []byte) (map[string]expectat
 	r.Results = make([]ReconcileResult, len(expected))
 	byName := make(map[string]expectation, len(expected))
 	for i, want := range expected {
-		if want.TaskID == "" || want.Round == nil || *want.Round < 0 {
-			return nil, fmt.Errorf("expected Job %d requires a task ID and a non-negative round", i+1)
-		}
-		id := JobIdentity{TaskID: want.TaskID, Round: *want.Round}
-		name, err := id.Name()
+		id, err := jobmanifest.NewIdentity(want.TaskID, want.Round, managedBy)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("expected Job %d: %w", i+1, err)
 		}
+		name := id.Name
 		if want.Name != name {
 			return nil, fmt.Errorf("expected Job name %q, got %q", name, want.Name)
 		}
@@ -127,7 +126,7 @@ func (r *ReconcileReport) compare(byName map[string]expectation, jobs []batchv1.
 			Name: job.Name, Actual: jobState(job), UID: job.UID, ResourceVersion: job.ResourceVersion,
 		}
 		want, found := byName[job.Name]
-		if !found || !want.id.Matches(job.Labels) {
+		if !found || !matchesOwnership(want.id.Labels, job.Labels) {
 			result.Outcome = reconcileExtra
 			if found {
 				// The expected identity is missing, but the name is occupied.

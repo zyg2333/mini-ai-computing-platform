@@ -1,4 +1,4 @@
-package main
+package k8s
 
 import (
 	"context"
@@ -9,8 +9,9 @@ import (
 	"slices"
 	"sync/atomic"
 
+	"github.com/zyg2333/mini-ai-computing-platform/internal/jobmanifest"
+
 	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -21,11 +22,11 @@ import (
 type ClaimOutcome string
 
 const (
-	jobCreated     ClaimOutcome = "Created"
-	jobClaimed     ClaimOutcome = "Claimed"
-	claimConflict  ClaimOutcome = "Conflict"
-	jobTerminating ClaimOutcome = "Terminating"
-	claimUnknown   ClaimOutcome = "Unknown"
+	JobCreated     ClaimOutcome = "Created"
+	JobClaimed     ClaimOutcome = "Claimed"
+	ClaimConflict  ClaimOutcome = "Conflict"
+	JobTerminating ClaimOutcome = "Terminating"
+	ClaimUnknown   ClaimOutcome = "Unknown"
 )
 
 type RequestStatus struct {
@@ -44,17 +45,14 @@ type ClaimResult struct {
 
 // CreateOrClaim makes a single create attempt. Only AlreadyExists permits
 // reading the current owner. A failed read never justifies a second create.
-func CreateOrClaim(ctx context.Context, jobs batchclient.JobInterface, id JobIdentity) (ClaimResult, error) {
-	name, err := id.Name()
-	if err != nil {
-		return ClaimResult{}, err
-	}
+func CreateOrClaim(ctx context.Context, jobs batchclient.JobInterface, desired *batchv1.Job) (ClaimResult, error) {
+	name := desired.Name
 	var postCode atomic.Int32
 	postCtx := context.WithValue(ctx, statusKey{}, &postCode)
-	job, err := jobs.Create(postCtx, shortJob(name, id), metav1.CreateOptions{})
-	result := ClaimResult{Outcome: claimUnknown, Name: name, RequestStatus: requestStatus(ctx, postCode.Load(), err)}
+	job, err := jobs.Create(postCtx, desired, metav1.CreateOptions{})
+	result := ClaimResult{Outcome: ClaimUnknown, Name: name, RequestStatus: requestStatus(ctx, postCode.Load(), err)}
 	if err == nil {
-		result.Outcome = jobCreated
+		result.Outcome = JobCreated
 		result.UID, result.ResourceVersion = job.UID, job.ResourceVersion
 		return result, nil
 	}
@@ -71,11 +69,11 @@ func CreateOrClaim(ctx context.Context, jobs batchclient.JobInterface, id JobIde
 	result.UID, result.ResourceVersion = job.UID, job.ResourceVersion
 	switch {
 	case job.DeletionTimestamp != nil:
-		result.Outcome = jobTerminating
-	case !id.Matches(job.Labels):
-		result.Outcome = claimConflict
+		result.Outcome = JobTerminating
+	case job.Name != name || !matchesOwnership(desired.Labels, job.Labels):
+		result.Outcome = ClaimConflict
 	default:
-		result.Outcome = jobClaimed
+		result.Outcome = JobClaimed
 	}
 	return result, nil
 }
@@ -83,6 +81,12 @@ func CreateOrClaim(ctx context.Context, jobs batchclient.JobInterface, id JobIde
 // The typed client drops the HTTP code. Keep each response scoped to its
 // own request, including when decoding the body fails.
 type statusKey struct{}
+
+// TrackRequestStatus wraps the gate client to include HTTP codes in ClaimResult.
+func TrackRequestStatus(next http.RoundTripper) http.RoundTripper {
+	return statusTransport{next}
+}
+
 type statusTransport struct{ http.RoundTripper }
 
 func (t statusTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -123,19 +127,15 @@ func requestStatus(ctx context.Context, code int32, err error) RequestStatus {
 
 // ReleaseHold is a separate fixture cleanup step. A normal claim never writes
 // to an existing job, even if it sees the gate's test finalizer.
-func ReleaseHold(ctx context.Context, jobs batchclient.JobInterface, id JobIdentity, uid types.UID) error {
+func ReleaseHold(ctx context.Context, jobs batchclient.JobInterface, id jobmanifest.Identity, uid types.UID) error {
 	const hold = "mini-ai-platform.io/gate-hold"
-	name, err := id.Name()
-	if err != nil {
-		return err
-	}
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		job, err := jobs.Get(ctx, name, metav1.GetOptions{})
+		job, err := jobs.Get(ctx, id.Name, metav1.GetOptions{})
 		if err != nil {
 			return err
 		}
-		if uid == "" || job.UID != uid || !id.Matches(job.Labels) || job.DeletionTimestamp == nil {
-			return fmt.Errorf("refusing to release hold: %s is not the terminating fixture with UID %s", name, uid)
+		if uid == "" || job.UID != uid || job.Name != id.Name || !matchesOwnership(id.Labels, job.Labels) || job.DeletionTimestamp == nil {
+			return fmt.Errorf("refusing to release hold: %s is not the terminating fixture with UID %s", id.Name, uid)
 		}
 		if !slices.Contains(job.Finalizers, hold) {
 			return nil
@@ -145,26 +145,4 @@ func ReleaseHold(ctx context.Context, jobs batchclient.JobInterface, id JobIdent
 		_, err = jobs.Update(ctx, job, metav1.UpdateOptions{})
 		return err
 	})
-}
-
-func shortJob(name string, id JobIdentity) *batchv1.Job {
-	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: id.Labels()},
-		Spec: batchv1.JobSpec{
-			BackoffLimit: new(int32(0)),
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: id.Labels()},
-				Spec: corev1.PodSpec{
-					NodeSelector:  map[string]string{gpuNodeLabel: "true"},
-					RestartPolicy: corev1.RestartPolicyNever,
-					Containers: []corev1.Container{{
-						Name:            "short",
-						Image:           "busybox@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5",
-						ImagePullPolicy: corev1.PullNever,
-						Command:         []string{"sleep", "5"},
-					}},
-				},
-			},
-		},
-	}
 }

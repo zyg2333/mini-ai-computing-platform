@@ -1,4 +1,4 @@
-package main
+package k8s
 
 import (
 	"bytes"
@@ -67,7 +67,7 @@ func TestWatchTerminatingAndBlockedPods(t *testing.T) {
 		var out bytes.Buffer
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
-		if err := WatchResources(ctx, watchClient(t, addedPod+events), &out); err != nil {
+		if err := WatchResources(ctx, watchClient(t, addedPod+events), namespace, managedByValue, &out); err != nil {
 			t.Fatal(err)
 		}
 		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
@@ -90,7 +90,7 @@ func TestWatchReportsFailureDuringShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
-		err := WatchResources(ctx, watchClient(t, addedPod), interruptedOutput{cancel})
+		err := WatchResources(ctx, watchClient(t, addedPod), namespace, managedByValue, interruptedOutput{cancel})
 		if !errors.Is(err, io.ErrClosedPipe) {
 			t.Fatalf("lost output error on shutdown: %v", err)
 		}
@@ -103,7 +103,7 @@ func TestWatchRejectsRelistAfterExpiration(t *testing.T) {
 		var out bytes.Buffer
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
-		err := WatchResources(ctx, watchClient(t, addedPod+expired), &out)
+		err := WatchResources(ctx, watchClient(t, addedPod+expired), namespace, managedByValue, &out)
 		if err == nil || !strings.Contains(err.Error(), "pods watch lost continuity") {
 			t.Fatalf("expected a watch gap error, got %v", err)
 		}
