@@ -35,3 +35,4 @@
 
 - 来自 01：`k8s.ReleaseHold` 仅清理正在删除的门禁夹具，使用 Update 移除 `gate-hold`。平台须先提交终态，再用带 UID、归属标签和目标位置校验的 JSON Patch 移除 `result-sync`，无需等到 Job 开始删除。
 - 来自 03：放行事件已用 `TaskQuota`（`round`、`gpus`），结束事件的 `released` 复用该形态。`Tx.AdmittedGPUs` 在事务内汇总 RUNNING 和 CANCELING。首次终态须在同一事务调用 `schedule`，提交成功后使 `scheduled` 对应本轮 `observed`，回滚保留上次已提交的队列解释。补齐验收例 12 的结束后放行、22 的结束事件，并扩展 `servicetest.CheckQuotaInvariants` 核对每项终态只有一条结束事件。`failure_reason` 列已建。
+- 来自 04：在 `observeJob` 和 `domain.ObservedJob` 补充 Job 条件与删除保护信息。缓存认领和创建回报均经过 `Service.SyncTask`，记录 UID 后应在同一次同步中继续判断终态，并处理回报返回的锁外动作。终态分支需允许已记录 UID 的迟到 Pod 进入 `recordPods`，保留当前阶段与首次启动事件分开选取的规则。扩展 `TestObserverRecoversClaimFromCacheWithoutAnotherCreate` 验证已有 Complete 的情形。放行入队已由 `scheduleQuota` 注册 `Tx.AfterCommit`，勿重复入队。执行契约、读取和详情已有 `failureReason`，仍须写入失败原因并验证失败展示。

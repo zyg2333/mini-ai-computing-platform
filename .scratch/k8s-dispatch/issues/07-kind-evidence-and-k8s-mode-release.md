@@ -28,3 +28,4 @@
 ## Comments
 
 - 来自 02：预览开关是 `cmd/platform/main.go` 中的 `previewEnv`，在 `observeCluster` 里检查。删除它时，一并删除测试中的 `t.Setenv(previewEnv, …)`，并把 `docs/guide.md` 和 README 中“`--mode=k8s` 尚未就绪，平台会拒绝启动”的说法改掉。kind 自测中，可分配量变化要等 kubelet 更新 allocatable（约 6 秒），节点暂停约 53 秒后才变为 NotReady，写证据脚本的等待条件时要考虑这两个时长。
+- 来自 04：正式证据请从 `execution.jobName`、`jobUid`、`podPhase`、`podNode`、`observedAt` 核对执行信息。JOB_CREATED 带 `details.jobUid`，POD_STARTED 带 `details.nodeName`，按 task 容器的 `startedAt` 核对时间。事件按写入顺序排列。04 的两次预览自测仅作开发验证，正式证据仍须独立采集，更新设计说明时同步摘要、分工图和第 4 问的开发进展。
