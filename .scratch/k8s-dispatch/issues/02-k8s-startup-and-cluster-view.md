@@ -26,3 +26,5 @@
 - [ ] 审查发现按 `agent-prompts.md` 第 6 节追加到本票 Comments，逐条写明实现者和发现者（A、B、C）
 
 ## Comments
+
+- 来自 01：平台 informer 只与门禁共享命名空间和标签选择器的构造方式。平台使用配置的命名空间及托管者 `mini-ai-platform`，Node 用 `k8s.GPUNodeLabel` 过滤。门禁 `WatchResources` 忽略首次列举并在需要重新列举时退出。平台须处理首次同步，断流（含 410）后重新列举、入队并继续监听。

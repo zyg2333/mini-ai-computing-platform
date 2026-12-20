@@ -26,3 +26,5 @@
 - [ ] 审查发现按 `agent-prompts.md` 第 6 节追加到本票 Comments，逐条写明实现者和发现者（A、B、C）
 
 ## Comments
+
+- 来自 01：`k8s.CreateOrClaim` 接收调用方构造的 Job，门禁只在 AlreadyExists 后读取，同名对象正在删除时优先报告 Terminating。平台用 `jobmanifest.NewJob` 的 Managed 形态，还须处理创建超时后的直接读取和缓存命中认领，核对名称、三个归属标签及删除时间戳。保留门禁超时返回 Unknown 的行为。
