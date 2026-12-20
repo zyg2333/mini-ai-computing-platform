@@ -39,7 +39,7 @@ mini-ai-computing-platform/
 │   ├── httpapi/                       路由、中间件、静态资源与契约测试
 │   ├── bench/                         随机负载、虚拟时钟、事件重放、指标与 Markdown 报告。RandomSeeds() 提供固定种子，testdata 放人工算例
 │   ├── jobmanifest/                   任务到 Job 的映射，派发与 REQ-008 示例共用
-│   └── k8s/                           [K] 集群客户端、Job 创建与认领、事件监听、删除保护
+│   └── k8s/                           [K] 集群客户端、informer 与单 worker 工作队列、Job 创建与认领、删除与删除保护
 ├── web/
 │   ├── src/api/                       契约生成的类型（提交 Git）与请求封装
 │   ├── src/features/                  按业务划分的组件与数据钩子，如 tasks、cluster
@@ -83,7 +83,7 @@ mini-ai-computing-platform/
 
 前端调用方向为应用入口与路由装配页面，页面组合布局和业务功能，功能调用请求封装及通用组件。`features/` 不回引 `pages/`。两项业务的关联状态优先提升到它们共同的页面。只在有独立 URL 的需求出现时采用 React Router。基准报告先走命令行。
 
-Kubernetes 执行模式由 `cmd/platform` 组装，不单独创建常驻执行器进程。`domain` 定义同步状态，`service` 协调派发、取消与恢复，`store` 持久化。门禁原型的创建、认领与观察代码在实施 REQ-021 时按平台所需接口迁入 `internal/k8s`。
+Kubernetes 执行模式由 `cmd/platform` 组装，不单独创建常驻执行器进程。`domain` 定义同步状态以及观测和动作类型，`service` 在锁内判定派发、回写、取消与恢复的结果，`store` 持久化，`internal/k8s` 只通过入口注入的同步接口调用服务。门禁原型的创建、认领与观察代码在实施 REQ-021 时按平台所需接口迁入 `internal/k8s`。
 
 ## 4. 结构怎样演进
 
