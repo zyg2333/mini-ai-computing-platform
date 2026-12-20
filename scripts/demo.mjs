@@ -81,7 +81,10 @@ async function request(url, path, method = "GET", body) {
     headers: body && { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  const data = await response.json().catch(() => null);
+  const data = await response.json().catch((cause) => {
+    if (cause instanceof SyntaxError) return null;
+    throw new Error(`${method} ${path} HTTP ${response.status} 读取响应失败`, { cause });
+  });
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     throw new Error(`${method} ${path} HTTP ${response.status} 未返回有效的 JSON 对象`);
   }
@@ -290,6 +293,10 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error("演示失败", [error.message, error.cause?.message].filter(Boolean).join(" "));
+  const messages = [];
+  for (let current = error; current; current = current.cause) {
+    messages.push(current.message || current.code);
+  }
+  console.error("演示失败", messages.filter(Boolean).join(" "));
   process.exitCode ||= 1;
 });
