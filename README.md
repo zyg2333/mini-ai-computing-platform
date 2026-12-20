@@ -95,11 +95,14 @@ make run
 | `make check` | 检查代码、格式和类型，运行上述测试，重新生成前端类型并检查差异 |
 | `make bench-sched` | 在内存中重放人工算例和两种拓扑下的随机负载，向标准输出打印 Markdown 调度基准报告 |
 | `node scripts/task-reliability.mjs` | 在临时工作树中复跑 REQ-019 的四种植入缺陷，约需 9 分钟，需要 Git 和支持竞态检查的 CGO 环境，见[任务可靠性验证证据](docs/evidence/task-reliability.md) |
+| `scripts/kind/test-design.sh <运行编号>` | 在已建好的门禁 kind 集群上复跑 Job 截止时间、终止宽限和删除保护三项实验，约需 9 分钟，见[06 kind 实测](docs/evidence/k8s-design.md#环境与复跑) |
 | `make smoke` | 构建并用临时数据库和临时端口验证首页、健康检查、系统信息及 SIGTERM 正常退出 |
 | `make e2e` | 用 Playwright 驱动 Chromium 在真实平台上验证 AC-01 至 AC-04 和申请 0 个 GPU 的错误提示 |
 | `make help` | 列出全部命令和说明 |
 
 [CI](.github/workflows/ci.yml) 在 PR 和推送到 `main` 时依次运行 `make deps`、`make check`、`make smoke`，然后安装无头 Chromium 并运行 `make e2e`。修改契约后用 `make gen` 更新并提交 `web/src/api/schema.d.ts`，不要手动编辑生成文件。
+
+有意修改 Job 映射时，用 `go test ./internal/jobmanifest -run '^TestGoldenJobs$' -update` 重新生成 `internal/jobmanifest/testdata/` 中的金标准，逐字段审阅 diff 后随 PR 提交，不要静默覆盖。S1 同时嵌入[设计说明](docs/k8s-design.md#独立示例)，修改后同步文档中的代码块，`make check` 会核对两者。
 
 浏览器测试单独运行，日常 `make check` 无需安装浏览器或额外的系统库。首次运行或升级 Playwright 后，在 `make deps` 之后安装无头 Chromium。在 Linux 或 WSL 中，安装系统库可能需要 sudo 权限。
 
@@ -118,6 +121,6 @@ make e2e
 - 静态资源的打包方式尚未确定，容器构建留到交付阶段。目前需要本地工具链构建，运行时要保留 `web/dist/`。
 - 可靠性验证未覆盖进程强杀、断电和并发提交，也未覆盖 HTTP 层和页面层的并发。轮询与写入并发时的读延迟留到基线发布阶段测量。详见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)。
 - 离线调度基准使用固定负载参数和 5 个种子，节点保护仅供离线比较。复现方式和验证范围见[离线调度基准证据](docs/evidence/scheduling-benchmark.md)。
-- [Kubernetes 设计说明](docs/k8s-design.md)已回答 REQ-008 的五个问题，并附一份独立 Job YAML。[06 kind 实测（011、013、017）](docs/evidence/k8s-design.md)确认该示例能运行，截止时间计入 Pending，删除时 5 秒终止宽限生效。[06 kind 实测（019、022）](docs/evidence/k8s-design.md)确认托管 Job 的 TTL 到期后，Pod 先消失，Job 保留至脚本移除 `result-sync`。平台结果回写待 08K 验证。
+- [Kubernetes 设计说明](docs/k8s-design.md)已回答 REQ-008 的五个问题，并附一份独立 Job YAML。[06 kind 实测（011、013、017）](docs/evidence/k8s-design.md)确认该示例能运行，截止时间计入 Pending，删除时 5 秒终止宽限生效。[06 kind 实测（019、022、024）](docs/evidence/k8s-design.md)确认托管 Job 的 TTL 到期后，Pod 先消失，Job 保留至脚本移除 `result-sync`。平台结果回写待 08K 验证。
 
 更多背景见[需求与验收标准](docs/requirements.md)、[系统架构](docs/architecture.md)和[目录规划](docs/project-structure.md)。
