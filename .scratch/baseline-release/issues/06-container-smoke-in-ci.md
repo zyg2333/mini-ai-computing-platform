@@ -22,3 +22,7 @@
 - [ ] `make check` 不依赖 Docker，保持不变
 - [ ] 架构文档 §5 补一行容器冒烟；目录规划 §2 中 `scripts/` 的说明补上容器冒烟
 - [ ] README 测试方法补上 `make smoke-image`；在验证对照表 REQ-017 一行补上容器冒烟（对照表尚未建立时，在 Comments 中留给 05）
+
+## Comments
+
+- 来自 03：容器冒烟可复用 Makefile 的 `$(IMAGE)`（mini-ai-computing-platform）和 `$(GIT_VERSION)`（在配方的 shell 中求值），映射容器端口 8080，挂专用命名卷到 `/data`。预演中重建后立即请求曾遇到连接重置（curl 56），两次启动都要在有限时间内轮询 `/healthz` 至 200，覆盖拒绝连接和连接重置。
