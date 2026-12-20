@@ -16,48 +16,52 @@ scripts/kind/test-design.sh "$(date +%Y%m%d%H%M%S)" --interrupt
 
 [入口](../../scripts/kind/test-design.sh)核对当前 context，并向 kind 重新获取专用凭据。运行编号至少三位且不重复。原始输出在本地 `.local/reports/k8s-design/<运行编号>/`，含 `run.log`、`nodes.json`、提交副本、API 响应、带接收时间的 Pod watch 事件和清理快照。以下时刻均为 UTC。
 
-[实验脚本](../../scripts/kind/design.mjs)在缺少 `mini-ai-platform` 命名空间时创建它。每项实验前检查同名 Job 和带平台托管者标签的命名空间资源，发现冲突就停止。脚本只给提交副本中的 Job 和 Pod 模板添加本轮随机标签 `mini-ai-platform.io/design-run`。从创建前空 Pod 列表的资源版本开始 watch，按控制者 UID 核对归属。删除前核对名称、归属标签和 UID，并在后台级联删除请求中携带 UID 前置条件。每项结束时检查本轮 Job 和 Pod 均已消失，再核对节点。脚本保留命名空间和集群供复跑。
+入口在缺少 `mini-ai-platform` 命名空间时创建它。[实验脚本](../../scripts/kind/design.mjs)在每项实验前检查同名 Job 和带平台托管者标签的命名空间资源，发现冲突就停止。脚本只给提交副本中的 Job 和 Pod 模板添加本轮随机标签 `mini-ai-platform.io/design-run`。从创建前空 Pod 列表的资源版本开始 watch，按所属 Job 的 UID 核对归属。删除前核对名称、归属标签和 UID，并在后台级联删除请求中携带 UID 前置条件。每项结束时检查本轮 Job 和 Pod 均已消失，再核对节点。脚本保留命名空间和集群供复跑。本次取证结束后已用门禁的 `scripts/kind/clean.sh` 删除专用集群，原有的 `kind` 集群未改动。
 
-## 中断清理（003）
+## 中断清理（010）
 
-运行 `scripts/kind/test-design.sh 003 --interrupt`。脚本在同一命名空间预置一个暂停的对照 Job，只有单独的 `design-control` 标签。S1 创建命令只返回名称，07:44:32.339 脚本在记录 UID 前向自身发出 SIGINT。清理逻辑按本轮标签和名称重新列举，找回 UID `2960eedc-e087-43b1-a290-0b5dc0805903`，再次读取对象并核对任务 ID、轮次、本轮标签、无托管者标签和 UID 后删除。
+运行 `scripts/kind/test-design.sh 010 --interrupt`。脚本在同一命名空间预置一个暂停的对照 Job，只有单独的 `design-control` 标签。S1 创建命令只返回名称，07:53:45.180 脚本在记录 UID 前向自身发出 SIGINT。清理逻辑按本轮标签和名称重新列举，找回 UID `fea73718-bf03-4d94-a068-fdf53b890062`，再次读取对象并核对任务 ID、轮次、本轮标签、无托管者标签和 UID 后删除。
 
-`interrupt.cleanup.json` 中 `items` 为空。`control.created.json` 与 `control.survivor.json` 的 UID 均为 `1b7546ff-0129-4e91-bbb2-fa3b115f6861`，后者无删除标记。断言通过后，脚本单独删除对照 Job，`control.cleanup.json` 也为空。两次清理后均通过三节点校验。
+`interrupt.cleanup.json` 中 `items` 为空。`control.created.json` 与 `control.survivor.json` 的 UID 均为 `d50adbec-18c2-4507-a3a7-b631fa360479`，后者无删除标记。断言通过后，脚本单独删除对照 Job，`control.cleanup.json` 也为空。两次清理后均通过三节点校验。对照 Job 删除前后的本机时钟读数有回退，归属和清理结果按 UID 和 API 快照核对。
 
-## 实验 1 · 截止时间计入 Pending
+### 隔离和中断的反例检查
 
-运行 002 用开发中的脚本单独核对实验 1。07:42:11.097，门禁 [4-GPU 阻塞清单](../../deploy/kind/manifests/gpu-4.yaml)的 Pod 已绑定到 `mini-ai-gate-worker` 并处于 Running，07:42:11.218 才开始创建 S1。S1 的 Pod 从 ADDED 到 DELETED 都未绑定节点。Job 的 `status.startTime` 为 07:42:11，`FailureTarget=True` 出现在 07:44:11（+120 秒），`Failed=True` 出现在 07:44:12（+121 秒），二者原因均为 `DeadlineExceeded`。
+- 005 在 004 仍有同名 Job 时启动，007 在命名空间中有带平台托管者标签的 ConfigMap 时启动。两次初始检查分别报 `same-name Job exists` 和 `platform-managed objects exist`，按预期退出 1，既有对象 UID 保持不变。
+- 006 在阻塞 Pod 和 S1 同时存在时收到进程组 SIGINT，清理通过。008 先向入口发送 SIGTERM，再在清理 S1 时向前台进程组发送 SIGINT，打断了删除请求。按本轮标签、名称和 UID 核对后单独清除了残留的 S1。修复后驱动与清理命令使用独立进程组，入口只向驱动转发中断。009 重做双重中断，`deadline.cleanup.json` 为空，节点校验通过。
+- 早期运行 002、004 的 `*.before.json` 中资源版本为空，无法排除 watch 启动时漏掉事件。保留这两轮原始输出。下文只用 011 判定实验结果，该轮从原始 PodList 取得非空 `resourceVersion` 再启动 watch。
+
+## 实验 1 · 截止时间计入 Pending（011）
+
+运行 `scripts/kind/test-design.sh 011`。07:54:03.591 确认门禁 [4-GPU 阻塞清单](../../deploy/kind/manifests/gpu-4.yaml)的 Pod 已绑定到 `mini-ai-gate-worker` 并处于 Running，07:54:03.713 开始创建 S1。Pod watch 从版本 2589 开始。
+
+**通过。** 从 ADDED 到 DELETED，四条事件中的 Pod UID 相同，阶段均为 Pending，`spec.nodeName` 始终为空。Job 的 `status.startTime` 为 07:54:03，`FailureTarget=True` 出现在 07:56:03（+120 秒），`Failed=True` 出现在 07:56:04（+121 秒），二者原因均为 `DeadlineExceeded`。见 `blocker.running.json`、`deadline.before.json`、`deadline.pods.jsonl`、`deadline.start.json` 和 `deadline.final.json`。
 
 判据取 `FailureTarget` 或 `Failed` 中原因为 `DeadlineExceeded` 且状态为 True 的最早 `lastTransitionTime`，要求相对 `startTime` 为 110–130 秒，另记最终失败时间。到第 300 秒仍无失败条件判为不成立。缺少阻塞前提或完整观察时不下结论。
 
-**完整复跑 004 通过。** 运行 `scripts/kind/test-design.sh 004`。07:44:51.085 确认阻塞 Pod 在 4-GPU 节点 Running，07:44:51.199 提交 S1。Pod 始终处于 Pending，四条 watch 事件中 `spec.nodeName` 均为空。Job 从 07:44:51 开始计时，07:46:51 和 07:46:52 分别出现 `FailureTarget=True`、`Failed=True`，原因均为 `DeadlineExceeded`。与 002 一样，最早失败条件出现在第 120 秒，最终失败在第 121 秒。见 `blocker.running.json`、`deadline.pods.jsonl`、`deadline.start.json`、`deadline.final.json`。
+第 3 问的未调度排查命令在早期运行 004 期间核对过。`pending.txt` 保存 `get pods -o wide`、`describe pod`、节点标签和 4-GPU 节点的 `describe` 输出。Pod 的 NODE 为 `<none>`，`PodScheduled=False`，FailedScheduling 消息含 `2 Insufficient nvidia.com/gpu`。另在终端核对了节点的 custom-columns、Pod 条件和 Job 状态的 jsonpath，看到两个工作节点分别有 4、2 个可分配 GPU，Pod 条件原因为 `Unschedulable`，Job 已有起始时间。
 
-在完整复跑 004 期间，另用 `scripts/kind/test-design.sh 005` 尝试并发启动。005 按预期在初始检查报 `same-name Job exists`，退出 1，未提交或删除对象。004 的 S1 仍为原 UID `0cb771b8-518d-4833-ad82-b1038f4e6eb0`。
+## 实验 3 · 终止宽限（011）
 
-第 3 问的未调度排查命令也在 004 期间核对过。`pending.txt` 保存 `get pods -o wide`、`describe pod`、节点标签和 4-GPU 节点的 `describe` 输出。Pod 的 NODE 为 `<none>`，`PodScheduled=False`，FailedScheduling 消息含 `2 Insufficient nvidia.com/gpu`。另在终端核对了节点的 custom-columns、Pod 条件和 Job 状态的 jsonpath，看到两个工作节点分别有 4、2 个可分配 GPU，Pod 条件原因为 `Unschedulable`，Job 已有起始时间。
-
-## 实验 3 · 终止宽限（004）
-
-**通过。** 实验 1 清理完毕后，脚本重新创建 S1。07:46:58.398 观察到 Pod 和容器 `task` 已在 4-GPU 节点运行，随后按 kubectl 默认的后台级联策略删除 Job。见 `grace.running.json`、`grace.delete.json` 和 `grace.pods.jsonl`。
+**通过。** 实验 1 清理完毕后，脚本从资源版本 2824 开始 watch 并重新创建 S1。07:56:10.349 观察到 Pod 和容器 `task` 已在 4-GPU 节点运行，随后按 kubectl 默认的后台级联策略删除 Job。见 `grace.running.json`、`grace.delete.json` 和 `grace.pods.jsonl`。
 
 | 观察 | UTC 时刻或字段值 |
 |---|---|
-| 发起 Job 删除 | 07:46:58.745 |
-| 首次观察到 Pod 删除标记 | 07:46:58.864 |
+| 发起 Job 删除 | 07:56:10.693 |
+| 首次观察到 Pod 删除标记 | 07:56:10.806 |
 | 此时的 `deletionGracePeriodSeconds` | 5 |
-| 此时的 `deletionTimestamp`（宽限截止时刻） | 07:47:03 |
-| 容器 `finishedAt` 与退出码 | 07:47:02，137 |
-| 观察到 Pod 消失（DELETED） | 07:47:03.601 |
+| 此时的 `deletionTimestamp`（宽限截止时刻） | 07:56:15 |
+| 容器 `finishedAt` 与退出码 | 07:56:15，137 |
+| 观察到 Pod 消失（DELETED） | 07:56:16.474 |
 
-宽限为 5 秒，退出码为 137，`finishedAt` 与宽限截止时刻的绝对差为 1 秒，符合不超过 3 秒的判据。从发起删除到收到 DELETED 共 4.856 秒，只作观察。004 的 `deadline.cleanup.json` 和 `grace.cleanup.json` 均无残留 Job 或 Pod，两次清理后节点校验均通过。
+宽限为 5 秒，退出码为 137，`finishedAt` 与宽限截止时刻的绝对差为 0 秒，符合不超过 3 秒的判据。后续事件中的 `deletionTimestamp` 变为 07:56:16，判定使用首次观察到的字段值。从发起删除到收到 DELETED 共 5.781 秒，只作观察。011 的 `deadline.cleanup.json` 和 `grace.cleanup.json` 均无残留 Job 或 Pod，两次清理后节点校验均通过。
 
 ## 离线核对与未验证项
 
-保留本地原始输出时，可用[核对脚本](../../scripts/kind/check-design.mjs)重算 004 的两个判据。复跑后将 004 换成新编号。
+保留本地原始输出时，可用[核对脚本](../../scripts/kind/check-design.mjs)重算 011 的两个判据。复跑后将 011 换成新编号。
 
 ```bash
-node scripts/kind/check-design.mjs .local/reports/k8s-design/004 deadline
-node scripts/kind/check-design.mjs .local/reports/k8s-design/004 grace
+node scripts/kind/check-design.mjs .local/reports/k8s-design/011 deadline
+node scripts/kind/check-design.mjs .local/reports/k8s-design/011 grace
 ```
 
 两个实验都用独立 S1。未等待独立 Job 自行完成或 TTL 清理，也未模拟 Pending 后才开始运行的任务。托管 Job 的 TTL 与删除保护待[工单 04](../../.scratch/k8s-design/issues/04-kind-ttl-and-finalizer.md)实测。平台的失败回写、额度归还、取消耗时待 08K 集成验证。

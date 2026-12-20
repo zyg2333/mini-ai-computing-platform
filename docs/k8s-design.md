@@ -147,7 +147,7 @@ sed 's/imagePullPolicy: Never/imagePullPolicy: IfNotPresent/' internal/jobmanife
 
 Job 结束 300 秒后由 TTL 自行删除，不需要手动清理。名称固定，三份金标准也同名：创建时若返回 `AlreadyExists`，说明集群中已有同名 Job，它可能是带删除保护的托管样例或别人的对象，不要按名称删除它。
 
-**证据**：金标准测试（S1–S3 与金标准逐字节相同；独立解析核对名称、三个标签、注解、申请 GPU 数和清理字段；托管形态去掉两处差异后与独立形态相同；本节代码块与 S1 一致）；门禁原型实测（054、058：`mini-ai-t<任务ID>-r<执行轮次>` 的名称和三个归属标签可创建并按同名认领）。06 kind 实测（004）确认 S1 能运行，截止时间计入 Pending，删除时 5 秒终止宽限生效。未验证（托管 Job 的 TTL 与删除保护待 04 实测）。
+**证据**：金标准测试（S1–S3 与金标准逐字节相同；独立解析核对名称、三个标签、注解、申请 GPU 数和清理字段；托管形态去掉两处差异后与独立形态相同；本节代码块与 S1 一致）；门禁原型实测（054、058：`mini-ai-t<任务ID>-r<执行轮次>` 的名称和三个归属标签可创建并按同名认领）。06 kind 实测（011）确认 S1 能运行，截止时间计入 Pending，删除时 5 秒终止宽限生效。未验证（托管 Job 的 TTL 与删除保护待 04 实测）。
 
 ## 2. 如何声明 GPU，集群如何分配节点和设备
 
@@ -224,13 +224,13 @@ kubectl get pod "$pod" -n "$ns" -o jsonpath='{range .status.containerStatuses[*]
 
 ### 截止时间到期后
 
-截止时间相对 Job 的 `status.startTime` 计时。这段时间包括 Pod Pending 的时间。运行 002、004 中，S1 的 Pod 始终没有绑定节点。Job 在第 120 秒出现 `FailureTarget=True`，Pod 删除后在第 121 秒出现 `Failed=True`，两者的原因都是 `DeadlineExceeded`。平台据此把任务记为失败并归还额度，属于 08K 的设计。
+截止时间相对 Job 的 `status.startTime` 计时。这段时间包括 Pod Pending 的时间。06 kind 实测（011）中，S1 的 Pod 始终没有绑定节点。Job 在第 120 秒出现 `FailureTarget=True`，Pod 删除后在第 121 秒出现 `Failed=True`，两者的原因都是 `DeadlineExceeded`。平台据此把任务记为失败并归还额度，属于 08K 的设计。
 
 ```bash
 kubectl get job -n "$ns" -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name} startTime={.status.startTime}{"\n"}{range .status.conditions[*]}{.type}={.status} {.reason} {.lastTransitionTime}{"\n"}{end}{end}'
 ```
 
-**证据**：门禁原型实测（034、035：尚未调度时的 `PodScheduled=False`、`Unschedulable`、FailedScheduling 事件消息和节点的 GPU 已分配量；037、042：Pod 绑定节点后短暂仍为 Pending，不到一秒进入 Running；065–068：Pod 进入终态即释放 GPU，早于对象删除，终止中仍为 Running 的 Pod 在宽限期内占着 GPU）。06 kind 实测（002、004）确认一直 Pending 的 Job 到期失败。未验证（节点选择器不匹配和各种镜像等待原因，门禁未复现，本阶段不安排实验）。
+**证据**：门禁原型实测（034、035：尚未调度时的 `PodScheduled=False`、`Unschedulable`、FailedScheduling 事件消息和节点的 GPU 已分配量；037、042：Pod 绑定节点后短暂仍为 Pending，不到一秒进入 Running；065–068：Pod 进入终态即释放 GPU，早于对象删除，终止中仍为 Running 的 Pod 在宽限期内占着 GPU）。06 kind 实测（011）确认一直 Pending 的 Job 到期失败。未验证（节点选择器不匹配和各种镜像等待原因，门禁未复现，本阶段不安排实验）。
 
 ## 4. 平台如何获取任务在 Kubernetes 中的实际运行状态
 
@@ -254,7 +254,7 @@ kubectl get job -n "$ns" -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name
 
 **资源释放与结果回写。** Pod 进入终态时集群立即释放 GPU，早于 Pod 对象删除，平台不能把“Pod 对象仍存在”当作“GPU 仍被占用”。平台确认终态后，先持久化结果、归还额度，再移除删除保护 finalizer。额度归还晚于集群释放，不会超发，每项任务最多归还一次。托管 Job 在 TTL 到期后带上删除时间戳，但被 finalizer 挡住，平台因此不会在回写前丢失结果。
 
-**证据**：门禁原型实测（037、042、045：informer 按托管者标签收到 Job 和 Pod 的创建、Pending、Running、Succeeded 和删除通知，Job 在 Pod 运行前已是 `active=1`，结束时 `Complete=True`，按平台 GPU 节点标签收到 Node 可分配量的变化；063、064：重启后重新列举并完成只读对账，空列表和列举失败均为 Unknown；065–068：Pod 进入终态即释放 GPU）；设计说明，待 08K 验证（平台托管者下的监听、状态回写、额度归还、写侧对账和断流后的重新列举；门禁只用内存流测过 410 Expired 时报告断流，没有测过重新列举后继续监听）。06 kind 实测（002、004）观察到 `DeadlineExceeded` 的两个失败条件。未验证（TTL 到期后删除保护挡住删除待 04 实验 2）。
+**证据**：门禁原型实测（037、042、045：informer 按托管者标签收到 Job 和 Pod 的创建、Pending、Running、Succeeded 和删除通知，Job 在 Pod 运行前已是 `active=1`，结束时 `Complete=True`，按平台 GPU 节点标签收到 Node 可分配量的变化；063、064：重启后重新列举并完成只读对账，空列表和列举失败均为 Unknown；065–068：Pod 进入终态即释放 GPU）；设计说明，待 08K 验证（平台托管者下的监听、状态回写、额度归还、写侧对账和断流后的重新列举；门禁只用内存流测过 410 Expired 时报告断流，没有测过重新列举后继续监听）。06 kind 实测（011）观察到 `DeadlineExceeded` 的两个失败条件。未验证（TTL 到期后删除保护挡住删除待 04 实验 2）。
 
 ## 5. 平台的模拟调度逻辑与 kube-scheduler 各自负责什么
 
@@ -276,20 +276,20 @@ kubectl get job -n "$ns" -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name
 
 **当前设计按维持现状写**：平台不观察各节点空闲量，靠截止时间兜底。一直 Pending 的 Job 在截止时间到期后失败，平台据此进入失败终态并归还额度，任务不会永远占着额度。代价是截止时间同时覆盖 Pending 和运行：默认运行 60 秒，Pod 若 Pending 70 秒后才开始运行，只能运行约 50 秒就被中断，任务以失败结束。是否改为放行前参考集群观测，或由平台指定节点（与架构 §6“具体节点由集群选择”冲突，只作实验方向），由 08K 决定。截止时间失败在平台中如何表达，与失败原因的细分一并决定。
 
-**证据**：设计说明，待 08K 验证（Kubernetes 模式的额度放行、两种排队原因、失败后归还额度和 Pending 路线）；门禁原型实测（034、035：空闲总量 5、单节点最多空闲 3 时，申请 4 个 GPU 的 Pod 保持 Pending；kube-scheduler 按单节点 GPU 请求选择节点）。06 kind 实测（002、004）确认独立 Job 的截止时间计入 Pending。
+**证据**：设计说明，待 08K 验证（Kubernetes 模式的额度放行、两种排队原因、失败后归还额度和 Pending 路线）；门禁原型实测（034、035：空闲总量 5、单节点最多空闲 3 时，申请 4 个 GPU 的 Pod 保持 Pending；kube-scheduler 按单节点 GPU 请求选择节点）。06 kind 实测（011）确认独立 Job 的截止时间计入 Pending。
 
 ## 6. 已知限制
 
 1. **模拟 GPU 没有设备分配。** 门禁只证明集群按 GPU 数量调度。真实设备的分配、隔离和健康检查都由 device plugin 负责，本项目没有证据。
 2. **集群一侧的资源碎片会导致已放行任务的 Pod Pending。** 平台不跟踪各节点空闲量，只靠截止时间以失败兜底，Pending 期间额度一直被占用。路线由 08K 决定。
-3. **截止时间计入 Pending。** 06 kind 实测（002、004）确认一直 Pending 的 Job 到期失败。由此可推知，Pending 时间过长的任务即使随后启动，也可能运行不满设定的秒数就被中断。实验没有复现先等待再运行的情形。
+3. **截止时间计入 Pending。** 06 kind 实测（011）确认一直 Pending 的 Job 到期失败。由此可推知，Pending 时间过长的任务即使随后启动，也可能运行不满设定的秒数就被中断。实验没有复现先等待再运行的情形。
 4. **重启时改了运行秒数，平台会认领 spec 不同的旧 Job。** 身份只看名称和三个归属标签，不比较 spec，旧 Job 仍按原来的命令和截止时间运行。09K 的对账接受这种情况，不判为冲突。
 5. **默认拉取策略 `Never` 只适用于预装镜像的 kind。** 其他集群须改为 `IfNotPresent` 并能访问镜像仓库。
 6. **执行轮次本期恒为 1。** 平台不重试，Job 被外部删除时也不重新派发。轮次何时递增由 08K、09K 决定。
 7. **`sleep N` 只是工作负载的替身。** 截止时间与运行秒数绑定只适用于演示，真实部署需要独立的最长运行时间策略（平台默认值或用户指定），本期不实现。同一次运行中所有任务的时长相同。
 8. **只支持批处理 Job，不支持推理服务等常驻负载。** 任务模型依赖终态：额度在任务进入终态时归还，队列靠归还推进。常驻服务不会自然结束，还涉及副本数、扩缩容和按副本占用额度，与“每项任务最多归还一次”不兼容。
 9. **不加 toleration 和 affinity。** GPU 节点带 `NoSchedule` 或 `NoExecute` 污点时，平台的 Pod 不会被调度到这些节点。ExtendedResourceToleration 准入插件只自动容忍与申请资源同名的 `NoSchedule` 污点，其他污点仍需另行处理。平台也无法表达机型、拓扑等放置偏好。
-10. **5 秒终止宽限只约束 Pod 终止阶段。** 06 kind 实测（004）中，删除运行中的独立 S1 后，BusyBox 的 `sleep` 以 137 退出，`finishedAt` 与宽限截止时刻相差 1 秒。平台取消耗时待 08K 验证。托管 Job 的 TTL 到期后能否由删除保护挡住删除仍未验证（待 04 实验 2）。
+10. **5 秒终止宽限只约束 Pod 终止阶段。** 06 kind 实测（011）中，删除运行中的独立 S1 后，BusyBox 的 `sleep` 以 137 退出，`finishedAt` 与首次记录的宽限截止时刻一致。平台取消耗时待 08K 验证。托管 Job 的 TTL 到期后能否由删除保护挡住删除仍未验证（待 04 实验 2）。
 
 ### 扩展方向
 

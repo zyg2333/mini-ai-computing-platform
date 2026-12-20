@@ -25,8 +25,9 @@ if [[ -z $existing ]]; then
 fi
 gate_kubectl get nodes -o json > "$run/nodes.json"
 
-# Also forward signals sent to just the entry point. Keep credentials until
-# the driver has finished its finally blocks, including on a group interrupt.
+# Keep kubectl cleanup requests outside the terminal's foreground process
+# group. Forward interruptions only to the driver and wait for its cleanup.
+set -m
 interrupt() {
     trap '' INT TERM
     kill -TERM "$pid" 2>/dev/null || true

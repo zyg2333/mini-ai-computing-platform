@@ -10,7 +10,8 @@ const [, , report, mode] = process.argv;
 const namespace = "mini-ai-platform";
 const worker = "mini-ai-gate-worker";
 const prefix = "mini-ai-platform.io/";
-const manager = prefix + "managed-by";
+const managedByKey = prefix + "managed-by";
+const platformManager = "mini-ai-platform";
 const runKey = prefix + "design-run";
 const context = ["--context", "kind-mini-ai-gate"];
 const abort = new AbortController();
@@ -40,7 +41,7 @@ const resources = kubectl(["api-resources", "--verbs=list", "--namespaced", "-o"
 function preflight(stage) {
     signal.throwIfAborted();
     assert.equal(get("job", sample.metadata.name, "--ignore-not-found", "-o", "name"), "", "same-name Job exists");
-    const managed = get(resources.join(","), "-l", manager + "=" + namespace, "-o", "name");
+    const managed = get(resources.join(","), "-l", managedByKey + "=" + platformManager, "-o", "name");
     assert.equal(managed, "", "platform-managed objects exist");
     console.log(now(), stage, "no same-name Job or platform-managed objects");
 }
@@ -62,7 +63,7 @@ function checkIdentity(target, { metadata }) {
     for (const [key, value] of Object.entries(target.job.metadata.labels)) {
         assert.equal(metadata.labels[key], value, key);
     }
-    assert.equal(metadata.labels[manager], target.job.metadata.labels[manager]);
+    assert.equal(metadata.labels[managedByKey], target.job.metadata.labels[managedByKey]);
     if (target.uid) assert.equal(metadata.uid, target.uid);
 }
 
@@ -164,11 +165,13 @@ async function drill() {
 }
 
 async function waitFor(description, deadline, probe) {
-    while (Date.now() < deadline) {
+    for (;;) {
         signal.throwIfAborted();
         const result = probe();
         if (result) return result;
-        await sleep(250, null, { signal });
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await sleep(Math.min(250, remaining), null, { signal });
     }
     throw new Error("Insufficient evidence: timed out waiting for " + description);
 }
@@ -189,17 +192,21 @@ async function occupyWorker(blocker) {
 // both a short-lived binding and the last container status before deletion.
 function watchPods(stage, target) {
     const selector = target.selector + "," + prefix + "task-id=" + target.job.metadata.labels[prefix + "task-id"];
-    const before = json("pods", "-l", selector);
-    assert.deepEqual(before.items, []);
+    // kubectl get -o json wraps an empty result in a generic List and loses its version.
+    const path = "/api/v1/namespaces/" + namespace + "/pods?";
+    const params = new URLSearchParams({ labelSelector: selector });
+    const before = JSON.parse(kubectl(["get", "--raw", path + params]));
     save(stage + ".before", before);
-    const params = new URLSearchParams({
-        watch: "true", resourceVersion: before.metadata.resourceVersion, labelSelector: selector, timeoutSeconds: 420,
-    });
-    const url = "/api/v1/namespaces/" + namespace + "/pods?" + params;
-    const child = spawn("kubectl", [...context, "--request-timeout=430s", "get", "--raw", url],
+    assert.deepEqual(before.items, []);
+    assert.ok(before.metadata.resourceVersion, "missing pre-create resourceVersion");
+    params.set("watch", "true");
+    params.set("resourceVersion", before.metadata.resourceVersion);
+    params.set("timeoutSeconds", "420");
+    const child = spawn("kubectl", [...context, "--request-timeout=430s", "get", "--raw", path + params],
         { stdio: ["ignore", "pipe", "inherit"] });
     const lines = createInterface({ input: child.stdout });
     let latest, error;
+    child.on("error", err => { error = err; });
     lines.on("line", line => {
         try {
             const event = { time: now(), ...JSON.parse(line) };
@@ -233,8 +240,8 @@ function inspectPending(pod) {
 }
 
 async function deadline(target, watch) {
-    const job = () => {
-        const current = json("job", target.name);
+    const job = (timeout = 10000) => {
+        const current = json("job", target.name, "--request-timeout=" + timeout + "ms");
         checkIdentity(target, current);
         return current;
     };
@@ -245,7 +252,7 @@ async function deadline(target, watch) {
     save("deadline.start", started);
     const limit = Date.parse(started.status.startTime) + 300000;
     console.log(now(), "startTime=" + started.status.startTime, "limit=" + new Date(limit).toISOString());
-    let inspected = false;
+    let inspected = false, current = started;
     for (;;) {
         signal.throwIfAborted();
         const event = watch.latest();
@@ -253,16 +260,15 @@ async function deadline(target, watch) {
             inspectPending(event.object);
             inspected = true;
         }
-        const current = job();
-        const conditions = current.status.conditions ?? [];
-        if (conditions.some(c => c.type === "Failed" && c.status === "True") || Date.now() >= limit) {
-            save("deadline.final", current);
-            if (!conditions.some(c => ["FailureTarget", "Failed"].includes(c.type) && c.status === "True")) {
-                throw new Error("FAIL deadline: no failure condition within 300s of startTime");
-            }
-            break;
-        }
+        const remaining = limit - Date.now();
+        if (remaining <= 0) break;
+        current = job(Math.min(10000, remaining));
+        if (current.status.conditions?.some(c => c.type === "Failed" && c.status === "True")) break;
         await sleep(Math.min(1000, limit - Date.now()), null, { signal });
+    }
+    save("deadline.final", current);
+    if (!current.status.conditions?.some(c => ["FailureTarget", "Failed"].includes(c.type) && c.status === "True")) {
+        throw new Error("FAIL deadline: no failure condition within 300s of startTime");
     }
     await waitFor("Pending Pod deletion", limit, () => watch.latest()?.type === "DELETED");
 }
