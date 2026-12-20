@@ -1,0 +1,315 @@
+// Invoked by test-design.sh with credentials from the dedicated kind control plane.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
+import { appendFileSync, writeFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const [, , report, mode] = process.argv;
+const namespace = "mini-ai-platform";
+const worker = "mini-ai-gate-worker";
+const prefix = "mini-ai-platform.io/";
+const manager = prefix + "managed-by";
+const runKey = prefix + "design-run";
+const context = ["--context", "kind-mini-ai-gate"];
+const abort = new AbortController();
+const { signal } = abort;
+for (const sig of ["SIGINT", "SIGTERM"]) {
+    process.on(sig, () => abort.abort(new Error(sig)));
+}
+
+function kubectl(args, input) {
+    return execFileSync("kubectl", [...context, "--request-timeout=10s", ...args], {
+        input, encoding: "utf8", stdio: ["pipe", "pipe", "inherit"],
+    }).trim();
+}
+const get = (...args) => kubectl(["-n", namespace, "get", ...args]);
+const json = (...args) => JSON.parse(get(...args, "-o", "json"));
+const save = (file, data) => writeFileSync(report + "/" + file + ".json", JSON.stringify(data, null, 2) + "\n");
+const now = () => new Date().toISOString();
+
+function manifest(path) {
+    return JSON.parse(kubectl(["create", "--dry-run=client", "-f", path, "-o", "json"]));
+}
+
+const sample = manifest("internal/jobmanifest/testdata/S1.yaml");
+assert.equal(sample.metadata.namespace, namespace);
+const resources = kubectl(["api-resources", "--verbs=list", "--namespaced", "-o", "name"]).split("\n");
+
+function preflight(stage) {
+    signal.throwIfAborted();
+    assert.equal(get("job", sample.metadata.name, "--ignore-not-found", "-o", "name"), "", "same-name Job exists");
+    const managed = get(resources.join(","), "-l", manager + "=" + namespace, "-o", "name");
+    assert.equal(managed, "", "platform-managed objects exist");
+    console.log(now(), stage, "no same-name Job or platform-managed objects");
+}
+
+// Keep the intended identity even if create succeeds but its reply is lost.
+function fixture(job, key, id) {
+    job.metadata.namespace = namespace;
+    job.metadata.name ??= job.metadata.generateName + id;
+    for (const meta of [job.metadata, job.spec.template.metadata ??= {}]) {
+        (meta.labels ??= {})[key] = id;
+    }
+    return { job, selector: key + "=" + id, name: job.metadata.name };
+}
+
+function checkIdentity(target, { metadata }) {
+    assert.equal(metadata.namespace, namespace);
+    assert.equal(metadata.name, target.name);
+    assert.ok(metadata.uid);
+    for (const [key, value] of Object.entries(target.job.metadata.labels)) {
+        assert.equal(metadata.labels[key], value, key);
+    }
+    assert.equal(metadata.labels[manager], target.job.metadata.labels[manager]);
+    if (target.uid) assert.equal(metadata.uid, target.uid);
+}
+
+async function submit(target, file, interrupt = false) {
+    signal.throwIfAborted();
+    save(file + ".input", target.job);
+    console.log(now(), "create", target.name, target.selector);
+    target.submitted = true;
+    const reply = kubectl(["create", "-f", "-", "-o", interrupt ? "name" : "json"], JSON.stringify(target.job));
+    if (interrupt) {
+        console.log(now(), reply, "created, sending SIGINT before recording UID");
+        process.kill(process.pid, "SIGINT");
+        await sleep(2000, null, { signal });
+        assert.fail("SIGINT not received");
+    }
+    const created = JSON.parse(reply);
+    checkIdentity(target, created);
+    target.uid = created.metadata.uid;
+    save(file + ".created", created);
+    console.log(now(), target.name, "uid=" + target.uid);
+}
+
+async function remove(target) {
+    if (!target.submitted) return;
+    const { name, selector } = target;
+    if (!target.uid) {
+        // A request interrupted at the client may still be in flight at the API server.
+        const deadline = Date.now() + 10000;
+        while (!target.uid) {
+            const [found] = json("jobs", "-l", selector, "--field-selector", "metadata.name=" + name).items;
+            if (found) {
+                checkIdentity(target, found);
+                target.uid = found.metadata.uid;
+                console.log(now(), "recovered", name, selector, "uid=" + target.uid);
+                break;
+            }
+            if (Date.now() >= deadline) return;
+            await sleep(500);
+        }
+    }
+    const observed = get("job", name, "--ignore-not-found", "-o", "json");
+    if (!observed) return;
+    const current = JSON.parse(observed);
+    checkIdentity(target, current);
+    if (current.metadata.deletionTimestamp) return;
+    // kubectl delete by name alone cannot guard against replacement after GET.
+    const options = { propagationPolicy: "Background", preconditions: { uid: target.uid } };
+    const requestedAt = now();
+    console.log(requestedAt, "delete", name, "uid=" + target.uid);
+    kubectl(["delete", "--raw", "/apis/batch/v1/namespaces/" + namespace + "/jobs/" + name, "-f", "-"],
+        JSON.stringify(options));
+    return { requestedAt, uid: target.uid };
+}
+
+async function cleanup(stage, ...targets) {
+    const errors = [];
+    for (const target of targets) {
+        try { await remove(target); } catch (error) { errors.push(error); }
+    }
+    const deadline = Date.now() + 60000;
+    for (;;) {
+        const left = json("jobs,pods", "-l", targets[0].selector);
+        if (!left.items.length || errors.length || Date.now() >= deadline) {
+            save(stage + ".cleanup", left);
+            if (errors.length) throw new AggregateError(errors, "cleanup failed");
+            assert.deepEqual(left.items, [], "residual objects");
+            break;
+        }
+        await sleep(500);
+    }
+    console.log(now(), stage, "no remaining Jobs or Pods", targets[0].selector);
+    execFileSync("scripts/kind/verify.sh", { stdio: "inherit" });
+}
+
+async function drill() {
+    const control = fixture(manifest("deploy/kind/manifests/control.yaml"), prefix + "design-control", randomUUID());
+    control.job.spec.suspend = true;
+    const target = fixture(structuredClone(sample), runKey, randomUUID());
+    try {
+        await submit(control, "control");
+        preflight("interrupt");
+        try {
+            await submit(target, "interrupt", true);
+        } catch (error) {
+            if (error.name !== "AbortError" || signal.reason?.message !== "SIGINT") throw error;
+        } finally {
+            await cleanup("interrupt", target);
+        }
+        assert.ok(target.uid, "did not recover the interrupted Job");
+        const survivor = json("job", control.name);
+        checkIdentity(control, survivor);
+        assert.equal(survivor.metadata.labels[runKey], undefined);
+        assert.ok(!survivor.metadata.deletionTimestamp);
+        save("control.survivor", survivor);
+        console.log(now(), "PASS interrupt: control still present uid=" + control.uid);
+    } finally {
+        await cleanup("control", control);
+    }
+}
+
+async function waitFor(description, deadline, probe) {
+    while (Date.now() < deadline) {
+        signal.throwIfAborted();
+        const result = probe();
+        if (result) return result;
+        await sleep(250, null, { signal });
+    }
+    throw new Error("Insufficient evidence: timed out waiting for " + description);
+}
+
+async function occupyWorker(blocker) {
+    await submit(blocker, "blocker");
+    const pod = await waitFor("4-GPU blocker Running", Date.now() + 90000, () => {
+        const pods = json("pods", "-l", blocker.selector).items;
+        return pods.find(p => p.metadata.ownerReferences?.some(ref => ref.controller && ref.uid === blocker.uid)
+            && p.spec.nodeName === worker && !p.metadata.deletionTimestamp && p.status.phase === "Running"
+            && p.spec.containers[0].resources.requests["nvidia.com/gpu"] === "4");
+    });
+    save("blocker.running", pod);
+    console.log(now(), pod.metadata.name, "Running on", worker);
+}
+
+// Start from the empty list's resourceVersion before create. Polling could miss
+// both a short-lived binding and the last container status before deletion.
+function watchPods(stage, target) {
+    const selector = target.selector + "," + prefix + "task-id=" + target.job.metadata.labels[prefix + "task-id"];
+    const before = json("pods", "-l", selector);
+    assert.deepEqual(before.items, []);
+    save(stage + ".before", before);
+    const params = new URLSearchParams({
+        watch: "true", resourceVersion: before.metadata.resourceVersion, labelSelector: selector, timeoutSeconds: 420,
+    });
+    const url = "/api/v1/namespaces/" + namespace + "/pods?" + params;
+    const child = spawn("kubectl", [...context, "--request-timeout=430s", "get", "--raw", url],
+        { stdio: ["ignore", "pipe", "inherit"] });
+    const lines = createInterface({ input: child.stdout });
+    let latest, error;
+    lines.on("line", line => {
+        try {
+            const event = { time: now(), ...JSON.parse(line) };
+            appendFileSync(report + "/" + stage + ".pods.jsonl", JSON.stringify(event) + "\n");
+            assert.ok(["ADDED", "MODIFIED", "DELETED"].includes(event.type), "watch gap or error");
+            const pod = event.object;
+            assert.ok(pod.metadata.ownerReferences.some(ref => ref.controller && ref.uid === target.uid));
+            console.log(event.time, event.type, pod.metadata.name, pod.status.phase, pod.spec.nodeName ?? "unbound",
+                "deletionTimestamp=" + (pod.metadata.deletionTimestamp ?? "-"));
+            latest = event;
+        } catch (err) { error = err; }
+    });
+    return {
+        latest() {
+            if (error) throw error;
+            if (child.exitCode !== null || child.signalCode) throw new Error("Pod watch ended prematurely");
+            return latest;
+        },
+        stop() { child.kill(); },
+    };
+}
+
+function inspectPending(pod) {
+    const name = pod.metadata.name;
+    writeFileSync(report + "/pending.txt", [
+        get("pods", "-l", prefix + "task-id=" + sample.metadata.labels[prefix + "task-id"] + "," + prefix + "round=1", "-o", "wide"),
+        kubectl(["-n", namespace, "describe", "pod", name]),
+        get("nodes", "-L", prefix + "gpu-node"),
+        kubectl(["describe", "node", worker]),
+    ].join("\n") + "\n");
+}
+
+async function deadline(target, watch) {
+    const job = () => {
+        const current = json("job", target.name);
+        checkIdentity(target, current);
+        return current;
+    };
+    const started = await waitFor("Job startTime", Date.now() + 60000, () => {
+        const current = job();
+        if (current.status?.startTime) return current;
+    });
+    save("deadline.start", started);
+    const limit = Date.parse(started.status.startTime) + 300000;
+    console.log(now(), "startTime=" + started.status.startTime, "limit=" + new Date(limit).toISOString());
+    let inspected = false;
+    for (;;) {
+        signal.throwIfAborted();
+        const event = watch.latest();
+        if (!inspected && event?.object.status.conditions?.some(c => c.type === "PodScheduled" && c.status === "False")) {
+            inspectPending(event.object);
+            inspected = true;
+        }
+        const current = job();
+        const conditions = current.status.conditions ?? [];
+        if (conditions.some(c => c.type === "Failed" && c.status === "True") || Date.now() >= limit) {
+            save("deadline.final", current);
+            if (!conditions.some(c => ["FailureTarget", "Failed"].includes(c.type) && c.status === "True")) {
+                throw new Error("FAIL deadline: no failure condition within 300s of startTime");
+            }
+            break;
+        }
+        await sleep(Math.min(1000, limit - Date.now()), null, { signal });
+    }
+    await waitFor("Pending Pod deletion", limit, () => watch.latest()?.type === "DELETED");
+}
+
+async function grace(target, watch) {
+    const pod = await waitFor("S1 Running", Date.now() + 90000, () => {
+        const current = watch.latest()?.object;
+        if (current?.status.phase === "Running" && !current.metadata.deletionTimestamp &&
+            current.status.containerStatuses?.some(c => c.name === "task" && c.state.running)) return current;
+    });
+    save("grace.running", pod);
+    const request = await remove(target);
+    assert.ok(request, "S1 disappeared or was already being deleted");
+    save("grace.delete", request);
+    await waitFor("Pod deletion", Date.now() + 90000, () => watch.latest()?.type === "DELETED");
+}
+
+async function experiment(stage, observe) {
+    preflight(stage);
+    const id = randomUUID();
+    const target = fixture(structuredClone(sample), runKey, id);
+    const targets = [target];
+    let watch;
+    try {
+        if (stage === "deadline") {
+            const blocker = fixture(manifest("deploy/kind/manifests/gpu-4.yaml"), runKey, id);
+            targets.push(blocker);
+            await occupyWorker(blocker);
+        }
+        watch = watchPods(stage, target);
+        await submit(target, stage);
+        await observe(target, watch);
+        execFileSync(process.execPath, ["scripts/kind/check-design.mjs", report, stage], { stdio: "inherit" });
+    } catch (error) {
+        // A negative result in one experiment shouldn't suppress the other.
+        // Interrupts, dirty initial state and cleanup failures still stop the run.
+        signal.throwIfAborted();
+        console.error(stage, error);
+        process.exitCode = 1;
+    } finally {
+        watch?.stop();
+        await cleanup(stage, ...targets);
+    }
+}
+
+if (mode === "--interrupt") await drill();
+else {
+    await experiment("deadline", deadline);
+    await experiment("grace", grace);
+}
