@@ -1,24 +1,24 @@
 # Kubernetes 设计说明
 
-本文回答 [REQ-008](requirements.md#2-题目要求--must) 的五个问题，并给出一份可以直接执行的独立 Job YAML（它在集群上的执行待实验核实，见第 1 问的证据）。Job 映射已在 `internal/jobmanifest` 实现。平台的 Kubernetes 执行模式（REQ-021）尚未实现，派发、监听、回写和对账属于后续阶段 08K、09K，本文中相关内容只是设计。约束性规则见[架构 §6](architecture.md#6-kubernetes-执行模式)，选择该模式的理由见 [ADR-0001](adr/0001-kubernetes-execution-mode.md)，实测记录见[门禁证据](evidence/k8s-gate.md)。
+本文回答 [REQ-008](requirements.md#2-题目要求--must) 的五个问题，并给出一份可以直接执行的独立 Job YAML（S1，见第 1 问）。Job 映射已在 `internal/jobmanifest` 实现。平台的 Kubernetes 执行模式（REQ-021）尚未实现，派发、监听、回写和对账属于后续阶段 08K、09K，本文中相关内容只是设计。约束性规则见[架构 §6](architecture.md#6-kubernetes-执行模式)，选择该模式的理由见 [ADR-0001](adr/0001-kubernetes-execution-mode.md)，实测记录见[门禁证据](evidence/k8s-gate.md)和[06 kind 实测](evidence/k8s-design.md)。
 
 ## 0. 读法与环境
 
 **环境。** 所有实测都在门禁的专用 kind 集群上完成：kind v0.33.0，节点镜像 `kindest/node:v1.37.0`，kubectl v1.37.4。集群有一个带 NoSchedule 污点的控制面节点，以及两个带 `mini-ai-platform.io/gpu-node=true` 标签的工作节点。两个工作节点通过 Node 的 `status` 子资源分别登记 4 个和 2 个 `nvidia.com/gpu`，等 kubelet 同步到 `allocatable`。
 
-**适用边界。** 这种模拟 GPU 只让集群按数量调度，没有 device plugin，也没有真实设备。门禁使用独立的原型程序，没有接入平台进程。因此，实测结论只覆盖“集群如何按 GPU 数量放置 Pod，以及客户端能观察到什么”，不能证明真实 GPU 可用，也不能证明平台集成已经通过（ADR-0001 的 Consequences）。
+**适用边界。** 这种模拟 GPU 只让集群按数量调度，没有 device plugin，也没有真实设备。门禁使用独立的原型程序，没有接入平台进程。因此，实测结论覆盖按 GPU 数量调度、Job 和 Pod 的生命周期及客户端观测，不能证明真实 GPU 可用，也不能证明平台集成已经通过（ADR-0001 的 Consequences）。
 
 **证据类别。** 五个问题末尾各有一行“证据”，取值为下列一类或多类并列。
 
 | 类别 | 含义 |
 |---|---|
 | 门禁原型实测（运行编号） | 门禁程序或脚本在 kind 集群上实测过。编号可在[门禁证据](evidence/k8s-gate.md)中查到，原始输出在本地 `.local/reports/k8s-gate/<运行编号>/` |
-| 06 kind 实测（运行编号） | 本阶段（06，`k8s-design` 规格）的 kind 实验，用金标准文件直接实测。目前尚未进行 |
+| 06 kind 实测（运行编号） | 本阶段用金标准的提交副本在 kind 上实测。编号与复跑命令见[实验证据](evidence/k8s-design.md)，原始输出在本地 `.local/reports/k8s-design/<运行编号>/` |
 | 金标准测试 | `make check` 中的离线测试：映射输出与人工审核的金标准逐字节比较，并用不调用映射代码的独立解析逐项断言 |
 | 设计说明，待 08K 验证 | 平台集成的设计，尚无代码和实测 |
 | 未验证（原因及后续阶段） | 有明确说法但还没有证据，写明原因和由哪个阶段补上 |
 
-本阶段安排三项 kind 实验：实验 1 核实截止时间计入 Pending，实验 3 核实 5 秒终止宽限，由本阶段工单 03 完成；实验 2 核实托管 Job 的 TTL 与删除保护，由工单 04 完成，时间不足时推迟到 08K。下文的“待 03”“待 04”指这两张工单，不是门禁的运行编号。
+本阶段已完成实验 1（截止时间计入 Pending）和实验 3（5 秒终止宽限）。下文的“待 04”指工单 04 的实验 2，核实托管 Job 的 TTL 与删除保护，时间不足时推迟到 08K。
 
 本文不把 YAML、离线测试或模拟客户端的结果写成集群执行已通过（[需求 §5](requirements.md#5-深入方向--optional)）。
 
@@ -60,7 +60,7 @@
 
 - **运行秒数是参数，不是任务事实。** Kubernetes 模式下由启动参数提供，默认 60，接线属于 08K。同一次运行中所有任务的时长相同。模拟模式的提交契约不变，仍不接收运行时长（REQ-013）。
 - **`sleep N` 只是工作负载的替身。** Kubernetes 模式拒绝手动完成，Job 必须自己结束，演示时用 `sleep N` 代替真实程序。Job 本身没有“运行时长”这个字段。真实部署时，用户提供的命令决定何时结束，平台既不要求、也不预知运行时长。以后若要按任务指定时长，可以追加一个可选的提交字段覆盖默认值。
-- **截止时间为 N + 60 秒**，相对 Job 的 `status.startTime` 计时，按设计包括 Pod Pending 的时间。一直 Pending 的 Job 最终会带上原因为 `DeadlineExceeded` 的失败条件，平台据此进入失败终态并归还额度（第 3、5 问）。
+- **截止时间为 N + 60 秒**，相对 Job 的 `status.startTime` 计时，包括 Pod Pending 的时间。一直 Pending 的 Job 到期后会带上原因为 `DeadlineExceeded` 的失败条件。平台确认失败终态后归还额度的设计待 08K 验证（第 3、5 问）。
 - **截止时间与运行秒数绑定只适用于演示。** 它把“模拟时长”和“最长运行时间上限”绑在一起。真实部署应改为独立的最长运行时间策略（平台默认值或用户指定），不能从运行时长推出。本期不实现这一策略。
 
 ### 两种形态
@@ -74,6 +74,8 @@
 | 由谁使用 | 平台派发（08K） | 本文示例与本阶段的 kind 实验 |
 | 平台是否监听、认领 | 按托管者标签监听，身份吻合时认领 | 不在平台的监听范围内，不认领、不清理 |
 | 结束后的清理 | 平台持久化结果后移除 finalizer，Job 结束 300 秒后由 TTL 发起删除。若 TTL 先到期，Job 带上删除时间戳，删除保护挡住最终删除，直到平台回写并移除 finalizer，之后 Job 在级联删除完成后消失 | 结束 300 秒后由 TTL 删除，不依赖平台进程 |
+
+**终止宽限。** 删除正在运行的 S1 时，Job 默认采用后台级联删除。Pod 首次带上删除标记时，`deletionGracePeriodSeconds` 为 5，`deletionTimestamp` 已是宽限截止时刻。容器退出时间应与该字段比较。删除请求、级联处理和对象消失各有耗时，不能用这 5 秒承诺平台取消的总耗时。
 
 独立示例不带删除保护，是为了让评审人复制到自己的集群后能自行删除。带 `result-sync` 的 Job 在没有平台进程的集群里会一直卡在 Terminating。
 
@@ -145,7 +147,7 @@ sed 's/imagePullPolicy: Never/imagePullPolicy: IfNotPresent/' internal/jobmanife
 
 Job 结束 300 秒后由 TTL 自行删除，不需要手动清理。名称固定，三份金标准也同名：创建时若返回 `AlreadyExists`，说明集群中已有同名 Job，它可能是带删除保护的托管样例或别人的对象，不要按名称删除它。
 
-**证据**：金标准测试（S1–S3 与金标准逐字节相同；独立解析核对名称、三个标签、注解、申请 GPU 数和清理字段；托管形态去掉两处差异后与独立形态相同；本节代码块与 S1 一致）；门禁原型实测（054、058：`mini-ai-t<任务ID>-r<执行轮次>` 的名称和三个归属标签可创建并按同名认领）；未验证（S1 在集群上的执行、截止时间计入 Pending 和 5 秒终止宽限待 03 实测；托管 Job 的 TTL 与删除保护待 04 实测）。
+**证据**：金标准测试（S1–S3 与金标准逐字节相同；独立解析核对名称、三个标签、注解、申请 GPU 数和清理字段；托管形态去掉两处差异后与独立形态相同；本节代码块与 S1 一致）；门禁原型实测（054、058：`mini-ai-t<任务ID>-r<执行轮次>` 的名称和三个归属标签可创建并按同名认领）。06 kind 实测（004）确认 S1 能运行，截止时间计入 Pending，删除时 5 秒终止宽限生效。未验证（托管 Job 的 TTL 与删除保护待 04 实测）。
 
 ## 2. 如何声明 GPU，集群如何分配节点和设备
 
@@ -222,13 +224,13 @@ kubectl get pod "$pod" -n "$ns" -o jsonpath='{range .status.containerStatuses[*]
 
 ### 截止时间到期后
 
-截止时间相对 Job 的 `status.startTime` 计时。Job 控制器开始处理 Job 时就写入这个时间，按设计包括 Pod Pending 的时间。默认参数下，一直 Pending 的 Job 约 120 秒后先带上原因为 `DeadlineExceeded` 的 `FailureTarget` 条件，控制器删除其 Pod，Pod 终止后 Job 再带上 `Failed=True`，原因相同。平台据此把任务记为失败并归还额度，属于 08K 的设计。
+截止时间相对 Job 的 `status.startTime` 计时。这段时间包括 Pod Pending 的时间。运行 002、004 中，S1 的 Pod 始终没有绑定节点。Job 在第 120 秒出现 `FailureTarget=True`，Pod 删除后在第 121 秒出现 `Failed=True`，两者的原因都是 `DeadlineExceeded`。平台据此把任务记为失败并归还额度，属于 08K 的设计。
 
 ```bash
 kubectl get job -n "$ns" -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name} startTime={.status.startTime}{"\n"}{range .status.conditions[*]}{.type}={.status} {.reason} {.lastTransitionTime}{"\n"}{end}{end}'
 ```
 
-**证据**：门禁原型实测（034、035：尚未调度时的 `PodScheduled=False`、`Unschedulable`、FailedScheduling 事件消息和节点的 GPU 已分配量；037、042：Pod 绑定节点后短暂仍为 Pending，不到一秒进入 Running；065–068：Pod 进入终态即释放 GPU，早于对象删除，终止中仍为 Running 的 Pod 在宽限期内占着 GPU）；未验证（节点选择器不匹配和各种镜像等待原因，门禁未复现，本阶段不安排实验；截止时间计入 Pending 及到期后的失败条件，待 03 实验 1）。
+**证据**：门禁原型实测（034、035：尚未调度时的 `PodScheduled=False`、`Unschedulable`、FailedScheduling 事件消息和节点的 GPU 已分配量；037、042：Pod 绑定节点后短暂仍为 Pending，不到一秒进入 Running；065–068：Pod 进入终态即释放 GPU，早于对象删除，终止中仍为 Running 的 Pod 在宽限期内占着 GPU）。06 kind 实测（002、004）确认一直 Pending 的 Job 到期失败。未验证（节点选择器不匹配和各种镜像等待原因，门禁未复现，本阶段不安排实验）。
 
 ## 4. 平台如何获取任务在 Kubernetes 中的实际运行状态
 
@@ -252,7 +254,7 @@ kubectl get job -n "$ns" -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name
 
 **资源释放与结果回写。** Pod 进入终态时集群立即释放 GPU，早于 Pod 对象删除，平台不能把“Pod 对象仍存在”当作“GPU 仍被占用”。平台确认终态后，先持久化结果、归还额度，再移除删除保护 finalizer。额度归还晚于集群释放，不会超发，每项任务最多归还一次。托管 Job 在 TTL 到期后带上删除时间戳，但被 finalizer 挡住，平台因此不会在回写前丢失结果。
 
-**证据**：门禁原型实测（037、042、045：informer 按托管者标签收到 Job 和 Pod 的创建、Pending、Running、Succeeded 和删除通知，Job 在 Pod 运行前已是 `active=1`，结束时 `Complete=True`，按平台 GPU 节点标签收到 Node 可分配量的变化；063、064：重启后重新列举并完成只读对账，空列表和列举失败均为 Unknown；065–068：Pod 进入终态即释放 GPU）；设计说明，待 08K 验证（平台托管者下的监听、状态回写、额度归还、写侧对账和断流后的重新列举；门禁只用内存流测过 410 Expired 时报告断流，没有测过重新列举后继续监听）；未验证（`DeadlineExceeded` 失败条件待 03 实验 1；TTL 到期后删除保护挡住删除待 04 实验 2）。
+**证据**：门禁原型实测（037、042、045：informer 按托管者标签收到 Job 和 Pod 的创建、Pending、Running、Succeeded 和删除通知，Job 在 Pod 运行前已是 `active=1`，结束时 `Complete=True`，按平台 GPU 节点标签收到 Node 可分配量的变化；063、064：重启后重新列举并完成只读对账，空列表和列举失败均为 Unknown；065–068：Pod 进入终态即释放 GPU）；设计说明，待 08K 验证（平台托管者下的监听、状态回写、额度归还、写侧对账和断流后的重新列举；门禁只用内存流测过 410 Expired 时报告断流，没有测过重新列举后继续监听）。06 kind 实测（002、004）观察到 `DeadlineExceeded` 的两个失败条件。未验证（TTL 到期后删除保护挡住删除待 04 实验 2）。
 
 ## 5. 平台的模拟调度逻辑与 kube-scheduler 各自负责什么
 
@@ -274,20 +276,20 @@ kubectl get job -n "$ns" -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name
 
 **当前设计按维持现状写**：平台不观察各节点空闲量，靠截止时间兜底。一直 Pending 的 Job 在截止时间到期后失败，平台据此进入失败终态并归还额度，任务不会永远占着额度。代价是截止时间同时覆盖 Pending 和运行：默认运行 60 秒，Pod 若 Pending 70 秒后才开始运行，只能运行约 50 秒就被中断，任务以失败结束。是否改为放行前参考集群观测，或由平台指定节点（与架构 §6“具体节点由集群选择”冲突，只作实验方向），由 08K 决定。截止时间失败在平台中如何表达，与失败原因的细分一并决定。
 
-**证据**：设计说明，待 08K 验证（Kubernetes 模式的额度放行、两种排队原因、截止时间兜底和 Pending 路线）；门禁原型实测（034、035：空闲总量 5、单节点最多空闲 3 时，申请 4 个 GPU 的 Pod 保持 Pending；kube-scheduler 按单节点 GPU 请求选择节点）；未验证（截止时间计入 Pending，待 03 实验 1）。
+**证据**：设计说明，待 08K 验证（Kubernetes 模式的额度放行、两种排队原因、失败后归还额度和 Pending 路线）；门禁原型实测（034、035：空闲总量 5、单节点最多空闲 3 时，申请 4 个 GPU 的 Pod 保持 Pending；kube-scheduler 按单节点 GPU 请求选择节点）。06 kind 实测（002、004）确认独立 Job 的截止时间计入 Pending。
 
 ## 6. 已知限制
 
 1. **模拟 GPU 没有设备分配。** 门禁只证明集群按 GPU 数量调度。真实设备的分配、隔离和健康检查都由 device plugin 负责，本项目没有证据。
 2. **集群一侧的资源碎片会导致已放行任务的 Pod Pending。** 平台不跟踪各节点空闲量，只靠截止时间以失败兜底，Pending 期间额度一直被占用。路线由 08K 决定。
-3. **截止时间计入 Pending。** Pending 较久的任务运行不满运行秒数就会被中断，以失败结束。这一计时行为尚未在集群上核实（待 03 实验 1）。
+3. **截止时间计入 Pending。** 06 kind 实测（002、004）确认一直 Pending 的 Job 到期失败。由此可推知，Pending 时间过长的任务即使随后启动，也可能运行不满设定的秒数就被中断。实验没有复现先等待再运行的情形。
 4. **重启时改了运行秒数，平台会认领 spec 不同的旧 Job。** 身份只看名称和三个归属标签，不比较 spec，旧 Job 仍按原来的命令和截止时间运行。09K 的对账接受这种情况，不判为冲突。
 5. **默认拉取策略 `Never` 只适用于预装镜像的 kind。** 其他集群须改为 `IfNotPresent` 并能访问镜像仓库。
 6. **执行轮次本期恒为 1。** 平台不重试，Job 被外部删除时也不重新派发。轮次何时递增由 08K、09K 决定。
 7. **`sleep N` 只是工作负载的替身。** 截止时间与运行秒数绑定只适用于演示，真实部署需要独立的最长运行时间策略（平台默认值或用户指定），本期不实现。同一次运行中所有任务的时长相同。
 8. **只支持批处理 Job，不支持推理服务等常驻负载。** 任务模型依赖终态：额度在任务进入终态时归还，队列靠归还推进。常驻服务不会自然结束，还涉及副本数、扩缩容和按副本占用额度，与“每项任务最多归还一次”不兼容。
 9. **不加 toleration 和 affinity。** GPU 节点带 `NoSchedule` 或 `NoExecute` 污点时，平台的 Pod 不会被调度到这些节点。ExtendedResourceToleration 准入插件只自动容忍与申请资源同名的 `NoSchedule` 污点，其他污点仍需另行处理。平台也无法表达机型、拓扑等放置偏好。
-10. **清理行为尚未在集群上核实。** 托管 Job 在 TTL 到期后被删除保护挡住（待 04 实验 2），以及取消或删除时 Pod 约 5 秒内被强制终止（待 03 实验 3），目前都只是设计。BusyBox 的 `sleep` 作为 PID 1 不处理 SIGTERM，按设计要等满终止宽限才被强制结束，宽限设为 5 秒就是为了不必等默认的 30 秒。
+10. **5 秒终止宽限只约束 Pod 终止阶段。** 06 kind 实测（004）中，删除运行中的独立 S1 后，BusyBox 的 `sleep` 以 137 退出，`finishedAt` 与宽限截止时刻相差 1 秒。平台取消耗时待 08K 验证。托管 Job 的 TTL 到期后能否由删除保护挡住删除仍未验证（待 04 实验 2）。
 
 ### 扩展方向
 
