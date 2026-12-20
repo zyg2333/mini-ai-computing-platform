@@ -27,14 +27,14 @@ start_gate_run() {
 
 # Allocate a fresh evidence directory. Never reuse a report.
 open_gate_report() {
-    open_kind_report k8s-gate "$@"
+    open_kind_report k8s-gate "Usage: $0 RUN_NUMBER" "$@"
 }
 
 open_kind_report() {
-    local suite=$1
-    shift
+    local suite=$1 usage=$2
+    shift 2
     if [[ $# != 1 || ! $1 =~ ^[0-9]{3,}$ ]]; then
-        echo "Usage: $0 RUN_NUMBER" >&2
+        echo "$usage" >&2
         exit 1
     fi
     cd "$(dirname "${BASH_SOURCE[0]}")/../.."

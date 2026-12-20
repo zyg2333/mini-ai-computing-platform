@@ -1,7 +1,8 @@
 import timers from "node:timers/promises";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { blockerStartedAt, observeDeadline } from "./design-deadline.mjs";
+import { beforeDeadline, observeDeadline } from "./design-deadline.mjs";
+import { blockerStartedAt } from "./design-pod.mjs";
 
 const startTime = "2026-12-20T07:54:03Z";
 const started = { status: { startTime } };
@@ -31,6 +32,23 @@ test("API errors and early timeouts never count as reaching the deadline", async
         const failure = Object.assign(new Error(code), { code });
         await assert.rejects(observeDeadline(started, limit, () => { throw failure; }), failure);
     }
+});
+
+test("diagnostics share the Job observation limit and do not discard a successful GET", async t => {
+    let now = limit - 150;
+    t.mock.method(Date, "now", () => now);
+    const latest = { status: { startTime, active: 1 } };
+    const result = await observeDeadline(started, limit, () => {
+        now += 100;
+        beforeDeadline(limit, timeout => {
+            assert.equal(timeout, 50);
+            now += timeout;
+            throw Object.assign(new Error("describe timed out"), { code: "ETIMEDOUT" });
+        });
+        beforeDeadline(limit, () => assert.fail("started another query after timeout"));
+        return latest;
+    });
+    assert.equal(result, latest);
 });
 
 test("a late Failed condition is retained after FailureTarget", async t => {

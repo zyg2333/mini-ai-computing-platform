@@ -1,0 +1,94 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import test from "node:test";
+
+const labels = { "mini-ai-platform.io/design-run": "test" };
+const startTime = "2026-12-20T08:16:41Z";
+
+function pod(uid, phase) {
+    return {
+        metadata: { uid: uid + "-pod", labels, ownerReferences: [{ uid, controller: true }] },
+        spec: { containers: [{ resources: { requests: { "nvidia.com/gpu": "4" } } }] },
+        status: { phase },
+    };
+}
+
+function report(t, stage) {
+    const dir = mkdtempSync(tmpdir() + "/check-design-");
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const save = (key, value) => writeFileSync(dir + "/" + key + ".json", JSON.stringify(value));
+    save(stage + ".created", { metadata: { uid: stage, labels, creationTimestamp: startTime } });
+    save(stage + ".before", { metadata: { resourceVersion: "1" }, items: [] });
+    return {
+        save,
+        replay(events) {
+            const lines = events.map(([type, object, time = startTime]) => JSON.stringify({ type, object, time }));
+            writeFileSync(dir + "/" + stage + ".pods.jsonl", lines.join("\n"));
+            return spawnSync(process.execPath, ["scripts/kind/check-design.mjs", dir, stage], { encoding: "utf8" });
+        },
+    };
+}
+
+function deadline(t, conditions, deleted = true) {
+    const { save, replay } = report(t, "deadline");
+    const blocker = pod("blocker", "Running");
+    blocker.spec.nodeName = "mini-ai-gate-worker";
+    blocker.status.containerStatuses = [{ name: "hold", state: { running: { startedAt: startTime } } }];
+    save("blocker.created", { metadata: { uid: "blocker", labels } });
+    save("blocker.running", blocker);
+    const metadata = { uid: "deadline" };
+    save("deadline.start", { metadata, status: { startTime } });
+    save("deadline.final", { metadata, status: { startTime, conditions } });
+    const pending = pod("deadline", "Pending");
+    const events = [["ADDED", pending]];
+    if (deleted) events.push(["DELETED", pending]);
+    return replay(events);
+}
+
+const target = { type: "FailureTarget", reason: "DeadlineExceeded", status: "True",
+    lastTransitionTime: "2026-12-20T08:18:41Z" };
+const failed = { ...target, type: "Failed", lastTransitionTime: "2026-12-20T08:18:42Z" };
+
+test("a timely FailureTarget cannot mask a different final failure reason", t => {
+    const result = deadline(t, [target, { ...failed, reason: "BackoffLimitExceeded" }]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Failed=True reason/);
+});
+
+test("a successful deadline run still requires a complete watch", t => {
+    const result = deadline(t, [target, failed]);
+    assert.equal(result.status, 0, result.stderr);
+    const incomplete = deadline(t, [target, failed], false);
+    assert.equal(incomplete.status, 1);
+    assert.match(incomplete.stderr, /DELETED/);
+});
+
+test("a timeout without a failure condition is reported before cleanup deletes the Pod", t => {
+    const result = deadline(t, [], false);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /no DeadlineExceeded failure condition/);
+});
+
+test("a task first seen running with a deletion mark does not prove it ran before deletion", t => {
+    const { save, replay } = report(t, "grace");
+    save("grace.delete", { uid: "grace", requestedAt: startTime });
+    const marked = pod("grace", "Running");
+    const finishedAt = "2026-12-20T08:16:46Z";
+    Object.assign(marked.metadata, { deletionTimestamp: finishedAt, deletionGracePeriodSeconds: 5 });
+    marked.status.containerStatuses = [{ name: "task", state: { running: { startedAt: startTime } } }];
+    const deleted = structuredClone(marked);
+    deleted.status.containerStatuses[0].state = { terminated: { finishedAt, exitCode: 137 } };
+    const first = pod("grace", "Running");
+    first.status.containerStatuses = [{ name: "task" }];
+    const events = [["ADDED", first], ["MODIFIED", marked], ["DELETED", deleted, finishedAt]];
+    const result = replay(events);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /not running before deletion/);
+    const running = pod("grace", "Running");
+    running.status.containerStatuses = marked.status.containerStatuses;
+    events.splice(1, 0, ["MODIFIED", running]);
+    const complete = replay(events);
+    assert.equal(complete.status, 0, complete.stderr);
+});

@@ -1,17 +1,15 @@
 // Recheck the saved API objects without a cluster.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { blockerStartedAt } from "./design-deadline.mjs";
+import { blockerStartedAt, controlledBy, runningContainer, runKey, worker } from "./design-pod.mjs";
 
 const [, , report, stage] = process.argv;
 const read = name => readFileSync(report + "/" + name, "utf8").trim();
 const json = name => JSON.parse(read(name + ".json"));
-const worker = "mini-ai-gate-worker";
-const runKey = "mini-ai-platform.io/design-run";
 
 function assertJobPod(pod, job, expectedGPUs) {
     assert.ok(job.metadata.uid && pod.metadata.uid);
-    assert.ok(pod.metadata.ownerReferences.some(ref => ref.controller && ref.uid === job.metadata.uid));
+    assert.ok(controlledBy(pod, job.metadata.uid));
     assert.equal(pod.metadata.labels[runKey], job.metadata.labels[runKey]);
     assert.equal(pod.spec.containers[0].resources.requests["nvidia.com/gpu"], expectedGPUs);
 }
@@ -43,10 +41,6 @@ function deadline(job) {
     assert.ok(startedAt, "Insufficient evidence: missing running 4-GPU holder or its start time");
     assert.ok(Date.parse(startedAt) <= Date.parse(job.metadata.creationTimestamp),
         "4-GPU blocker started after S1 creation");
-    const history = podHistory(job, "4");
-    assert.ok(history.some(e => e.object.status.phase === "Pending"), "missing Pending observation");
-    for (const { object: pod } of history) assert.ok(!pod.spec.nodeName, "FAIL deadline: Pod was bound");
-
     const final = json("deadline.final");
     assert.equal(final.metadata.uid, job.metadata.uid);
     const { startTime, conditions = [] } = final.status;
@@ -57,13 +51,19 @@ function deadline(job) {
         ["FailureTarget", "Failed"].includes(c.type));
     failures.sort((a, b) => Date.parse(a.lastTransitionTime) - Date.parse(b.lastTransitionTime));
     const failed = conditions.find(c => c.type === "Failed" && c.status === "True");
+    // On timeout the driver saves the Job and stops watching before cleanup deletes the Pod.
     assert.ok(failures.length, "FAIL deadline: no DeadlineExceeded failure condition");
+    const history = podHistory(job, "4");
+    assert.ok(history.some(e => e.object.status.phase === "Pending"), "missing Pending observation");
+    for (const { object: pod } of history) assert.ok(!pod.spec.nodeName, "FAIL deadline: Pod was bound");
+
     const first = failures[0];
     const seconds = (Date.parse(first.lastTransitionTime) - Date.parse(startTime)) / 1000;
     console.log("startTime=%s first=%s at=%s elapsed=%ds Failed=True at=%s",
         startTime, first.type, first.lastTransitionTime, seconds, failed?.lastTransitionTime);
     assert.ok(seconds >= 110 && seconds <= 130, "FAIL deadline: outside 120 ± 10s");
     assert.ok(Number.isFinite(Date.parse(failed?.lastTransitionTime)), "missing Failed=True time");
+    assert.equal(failed.reason, "DeadlineExceeded", "Inconsistent evidence: unexpected Failed=True reason");
     console.log("PASS deadline: Pod never bound, Job failed with DeadlineExceeded");
 }
 
@@ -72,13 +72,12 @@ function grace(job) {
     const { requestedAt, uid } = json("grace.delete");
     assert.equal(uid, job.metadata.uid);
     assert.ok(Number.isFinite(Date.parse(requestedAt)), "missing deletion request time");
-    const running = history.find(e => e.object.status.phase === "Running" &&
-        e.object.status.containerStatuses?.some(c => c.name === "task" && c.state.running));
+    const running = history.find(e => runningContainer(e.object, "task"));
     assert.ok(running && running.time <= requestedAt, "Pod not running before deletion");
     const marked = history.find(e => e.object.metadata.deletionTimestamp);
     assert.ok(marked && requestedAt <= marked.time, "missing deletion mark after request");
     const { deletionTimestamp, deletionGracePeriodSeconds } = marked.object.metadata;
-    const exit = history.map(e => e.object.status.containerStatuses?.find(c => c.name === "task")?.state.terminated)
+    const exit = history.map(e => e.object.status.containerStatuses?.find(c => c.name === "task")?.state?.terminated)
         .find(Boolean);
     assert.ok(exit?.finishedAt && Number.isInteger(exit.exitCode), "missing termination status");
     const disappeared = history.at(-1).time;
