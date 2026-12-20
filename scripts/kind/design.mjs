@@ -1,10 +1,10 @@
 // Invoked by test-design.sh with credentials from the dedicated kind control plane.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { createInterface } from "node:readline";
-import { appendFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
+import { watchEvents } from "./watch-events.mjs";
 import { beforeDeadline, observeDeadline, waitForHold } from "./design-deadline.mjs";
 import { blockerStartedAt, controlledBy, createPodTracker, runningContainer, runKey, worker } from "./design-pod.mjs";
 
@@ -245,7 +245,7 @@ function watchPods(stage, target) {
     assert.ok(before.metadata.resourceVersion, "missing pre-create resourceVersion");
     params.set("resourceVersion", before.metadata.resourceVersion);
     const tracker = createPodTracker();
-    const watch = watchEvents(stage + ".pods", path, params, event => {
+    const watch = watchEvents(report, stage + ".pods", path, params, event => {
         const { time, type, object: pod } = event;
         assert.ok(controlledBy(pod, target.uid));
         tracker.observe(event);
@@ -253,34 +253,6 @@ function watchPods(stage, target) {
             "deletionTimestamp=" + (pod.metadata.deletionTimestamp ?? "-"));
     });
     return { ...watch, allDeleted: tracker.allDeleted };
-}
-
-function watchEvents(file, path, params, inspect) {
-    params.set("watch", "true");
-    params.set("timeoutSeconds", "660");
-    const child = spawn("kubectl", [...context, "--request-timeout=670s", "get", "--raw", path + params],
-        { stdio: ["ignore", "pipe", "inherit"] });
-    const lines = createInterface({ input: child.stdout });
-    let latest, error;
-    child.on("error", err => { error = err; });
-    lines.on("line", line => {
-        try {
-            const event = { time: now(), ...JSON.parse(line) };
-            appendFileSync(report + "/" + file + ".jsonl", JSON.stringify(event) + "\n");
-            assert.ok(["ADDED", "MODIFIED", "DELETED"].includes(event.type), "watch gap or error");
-            inspect(event);
-            latest = event;
-        } catch (err) { error = err; }
-    });
-    function assertAlive() {
-        if (error) throw error;
-        if (child.exitCode !== null || child.signalCode) throw new Error(file + " watch ended prematurely");
-    }
-    return {
-        assertAlive,
-        latest() { assertAlive(); return latest; },
-        stop() { child.kill(); },
-    };
 }
 
 function inspectPending(pod, limit) {
@@ -368,7 +340,7 @@ async function ttl(target, pods, created) {
     const params = new URLSearchParams({
         fieldSelector: "metadata.name=" + target.name, resourceVersion: created.metadata.resourceVersion,
     });
-    const jobs = watchEvents("ttl.jobs", path, params, ({ time, type, object: job }) => {
+    const jobs = watchEvents(report, "ttl.jobs", path, params, ({ time, type, object: job }) => {
         checkIdentity(target, job);
         console.log(time, type, target.name, "completionTime=" + (job.status?.completionTime ?? "-"),
             "deletionTimestamp=" + (job.metadata.deletionTimestamp ?? "-"), job.metadata.finalizers ?? []);

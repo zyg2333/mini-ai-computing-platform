@@ -19,7 +19,7 @@
 | 自动化测试 | 已完成 | [验证对照表](docs/verification.md) · [测试方法](#测试方法) · [CI 工作流](.github/workflows/ci.yml) · [任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) | REQ-007、REQ-018、REQ-019 |
 | Kubernetes 设计说明 | 已完成 | [Kubernetes 设计说明摘要与分工图](docs/k8s-design.md#摘要) · [独立 Job YAML](docs/k8s-design.md#独立示例) | REQ-008 |
 | AI 使用说明 | 已完成 | [AI 使用说明](docs/ai-usage.md) | REQ-011 |
-| 选定的深入方向（Kubernetes 执行模式） | 进行中 | [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md)（已实现按额度放行、Job 派发、Pod 观测、结果回写和取消，待完成集群验证和重启对账） | REQ-021 |
+| 选定的深入方向（Kubernetes 执行模式） | 进行中 | [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md) · [平台 kind 实测](docs/evidence/k8s-dispatch.md)（派发、回写、取消已验证，重启对账未验证） | REQ-021 |
 
 ## 快速开始
 
@@ -55,12 +55,35 @@ make run
 
 完整的控制台操作走查、HTTP 接口速览、自定义节点拓扑、调度策略切换、双终端开发和数据库重置，见[使用指南](docs/guide.md)。
 
+### 本机 Kubernetes 模式
+
+模拟模式仍是默认值。要把任务交给 kind 执行，请在本机另备 Docker、kind 和 kubectl。Docker 本地需要 `kindest/node:v1.37.0` 和 `busybox:latest`，后者必须匹配[门禁固定的镜像摘要](docs/evidence/k8s-gate.md#镜像导入)。在仓库根目录的同一个 Bash 中执行以下命令。首次建群前用 `kind get clusters` 确认没有同名集群。若已有专用集群和配置，设置 `KUBECONFIG` 后跳到 `verify.sh`。
+
+```bash
+make deps
+make build
+export KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig"
+kubectl config set current-context kind-mini-ai-gate
+scripts/kind/up.sh
+scripts/kind/setup-gpu.sh
+scripts/kind/verify.sh
+```
+
+先用 `scripts/kind/test-dispatch.sh "$(date +%Y%m%d%H%M%S)"` [复跑完整实验](docs/evidence/k8s-dispatch.md)。脚本打印临时网址，打开它可以看到任务运行、完成、因等待超时失败和取消。脚本要求命名空间内没有平台托管对象，运行约 6 分钟。手动试用时单独启动平台，使用独立的 K 模式数据库。
+
+```bash
+.local/bin/platform --mode=k8s --kube-context=kind-mini-ai-gate --namespace=mini-ai-gate \
+    --run-seconds=60 --web-dir=web/dist --db=.local/data/kind.db --addr=127.0.0.1:8080
+```
+
+打开 [控制台](http://127.0.0.1:8080/)，提交 2 GPU 任务。“已放行”表示取得额度，“Pod Running”表示容器已启动。等待自动完成，或在运行时点“取消”，观察额度变化。集群负责报告结果，不能手动完成。更多[操作、失败复现与清理步骤](docs/guide.md#本机-kubernetes-模式)。
+
 ### 支持的环境
 
 - **Linux / WSL2**：已验证，支持全部构建、运行与自动化测试。
 - **macOS**：未验证。
 - **Windows**：请使用 WSL2 或 [Docker 路径](#docker-路径)。
-- **Docker 路径边界**：Docker 路径仅用于运行和体验系统；运行自动化测试、静态检查和基准仍需本地工具链。
+- **Docker 路径边界**：Docker 路径仅支持模拟模式；运行自动化测试、静态检查和基准仍需本地工具链。
 
 ## 架构
 
@@ -70,7 +93,7 @@ flowchart LR
     Console --> API["HTTP API（httpapi）"]
     API --> Service["服务与调度器（service / scheduler）"]
     Service --> SQLite["SQLite（store）"]
-    Service -. "进行中：Kubernetes 执行模式" .-> K8s["Kubernetes 集群"]
+    Service -. "可选：Kubernetes 执行模式" .-> K8s["Kubernetes 集群"]
 ```
 
 - **模块化单体**：单仓库、根目录单 Go 模块、单进程同端口同时提供 HTTP API 和前端静态资源（`cmd/platform` 组装依赖），便于本地单实例演示与部署。
@@ -138,12 +161,10 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 
 ## 已知限制与未完成项
 
-- **Kubernetes 执行模式（进行中）**：独立门禁程序可以创建或认领 Job、观察集群变化、只读核对任务状态。Job 的截止时间、终止宽限和删除保护已在本地 kind 模拟 GPU 集群上验证（[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)、[Job 集群实验证据](docs/evidence/k8s-design.md)）。平台已能按指定上下文连接集群，在监听端口前同步观测，并在控制台显示节点和 GPU 额度。任务按剩余额度和最大单节点可分配量放行。放行后平台创建或认领托管 Job，控制台在“已放行”旁显示“Job 尚未确认”“等待 Pod”或实际 Pod 阶段。详情可查 Job 名称和 UID、节点、最近观测时间及容器启动事件。节点容量下降时保留已放行任务，剩余额度最低为 0。
-  - **任务结束**　Job 确认成功或失败后，平台自动将任务记为“已完成”或“失败”，归还额度并重新检查队列。详情列出归还量和失败原因。结果保存后，平台解除删除保护，集群在 Job 结束 300 秒后清理它。短任务的容器启动信息可能晚于结束事件补入历史。
-  - **取消**　排队任务立即取消。已放行任务先显示“取消中”，此时取消按钮禁用，任务仍占用额度。平台按 UID 删除对应的 Job，确认集群中的 Job 和 Pod 都已消失且创建请求已返回后，才显示“已取消”、归还额度并重新检查队列。取消请求一旦生效，随后收到的成功或失败结果不改变结局。
-  - **暂未开放的原因**　派发、成功回写、失败回写和取消还需在同一版本上完成 kind 验证，`--mode=k8s` 仍会拒绝启动。Kubernetes 模式由集群报告执行结果，不支持手动完成。
-  - **风险**　已放行的任务在 Pod Pending 期间仍占用额度。Job 的截止时间为运行秒数加 60 秒，等待和运行共用这段时间，超时会以 `DeadlineExceeded` 失败。没有合格节点时平台接受申请并排队。节点恢复后，超过最大单节点可分配量的申请仍显示“总量不足”，只能等扩容或取消，严格先来时还会阻塞后续任务。平台尚未记录 UID 时，若同名 Job 已在删除中且受保护，平台会持续重试，任务可能一直占用额度。如果创建请求超时后集群才写入 Job，平台会清理迟到的 Job，但额度可能已提前归还。平台与集群之间的双写收敛和重启对账尚未验证，模拟 GPU 也无法证明真实 GPU 设备分配可用。
-  - **下一步**　在 kind 上验证派发、成功回写、失败回写和取消，记录实测证据后开放本机启动，再验证崩溃恢复、外部删除与重启对账。
+- **Kubernetes 执行模式**　已开放本机启动，容器中不支持。实测使用模拟 GPU，未验证真实设备。平台按节点可分配量放行，具体节点由集群选择。节点容量下降时保留已放行任务，剩余额度最低为 0。
+  - **排队**　Pod Pending 仍占额度。Job 的截止时间为运行秒数加 60 秒，等待和运行共用，等待过久可能运行不满便以 `DeadlineExceeded` 失败。没有合格节点时仍接受申请，节点恢复后若申请超过最大单节点容量，排队原因仍为“总量不足”，除非扩容或取消，否则会一直排队。严格先来时还会阻塞后续任务。
+  - **清理**　RUNNING 期间已记录 UID 的 Job 若被外部删除，任务可能一直停在 RUNNING 并占住额度。未记录 UID 的同名 Job 若已在删除中且受保护，平台会持续重试，任务也可能长期占用额度。创建请求超时后集群才写入 Job 时，平台会清理迟到的 Job，但额度可能已提前归还。
+  - **下一步**　验证客户端超时后的迟到创建、外部删除、崩溃恢复和重启后的写侧对账。平台认领路径目前只有客户端测试。
 - **SQLite 轮询与写入并发读延迟（未测量）**：任务可靠性验证覆盖了单机并发完成/取消、事务回滚、重启恢复和四种植入缺陷，但未测量多客户端轮询与写入并发时的 SQLite 读延迟，也未覆盖进程强杀、断电、并发提交及 HTTP/页面层并发（见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)）。
   - **原因**　当前存储使用单连接 SQLite 简化写串行化。Kubernetes 模式的观测写入只在 Job、Pod 状态变化时发生，并由单个 worker 串行执行，写入频率有上限，因此不再安排这项实验。
   - **风险**　在大量历史任务和高频轮询叠加持续写入时，单连接可能抬高查询读延迟。
@@ -165,4 +186,4 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 - [目录规划](docs/project-structure.md) — 目录职责与文件归属判断
 - [领域词表](GLOSSARY.md) — 项目统一术语定义
 - [ADR-0001：增加可选的 Kubernetes 执行模式](docs/adr/0001-kubernetes-execution-mode.md)
-- 实验证据：[任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md)
+- 实验证据：[任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md) · [平台派发与回写证据](docs/evidence/k8s-dispatch.md)

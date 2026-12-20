@@ -26,7 +26,7 @@ make run
 
 这条命令先构建前后端，再由 Go 监听 `:8080`，同时提供页面和 API。看到 `platform started` 后，打开 [http://localhost:8080/](http://localhost:8080/)。首页顶栏应显示“已连接”、Git 版本、`schema v2`，以及“模拟模式 | 可运行优先 | Best Fit”。首次业务迁移会创建平台元信息、节点、槽位、任务和任务事件表。
 
-| 地址 | 正常结果 |
+| 地址 | 模拟模式下的正常结果 |
 |---|---|
 | [/healthz](http://localhost:8080/healthz) | 数据库可用时返回 HTTP 200 和 `{"status":"ok"}` |
 | [/api/system](http://localhost:8080/api/system) | 返回含 `version`、`schemaVersion`、`mode`、`queuePolicy` 和 `placement` 的 JSON |
@@ -77,6 +77,29 @@ make run
 
 任务列表、节点占用和打开的详情每 5 秒自动刷新，标签页隐藏时暂停。各区块标题旁显示最近一次更新的本地时间。刷新失败时，页面调暗该区块的旧数据和对应的概览数字。点击“重新加载”只查询该区块，不会重复提交、完成或取消任务。
 
+## 本机 Kubernetes 模式
+
+按 [README](../README.md#本机-kubernetes-模式) 构建平台和建立专用 kind 集群。先核对工作节点均 Ready 且可分配量为 4 和 2。在没有其他平台进程和托管对象时，可以运行以下命令，按终端打印的地址打开浏览器。详见[实测命令和离线核对](evidence/k8s-dispatch.md)。
+
+```bash
+export KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig"
+scripts/kind/verify.sh
+scripts/kind/test-dispatch.sh "$(date +%Y%m%d%H%M%S)"
+```
+
+手动走查使用同一个终端的专用配置，另起本机进程。
+
+```bash
+.local/bin/platform --mode=k8s --kube-context=kind-mini-ai-gate --namespace=mini-ai-gate \
+    --run-seconds=60 --web-dir=web/dist --db=.local/data/kind.db --addr=127.0.0.1:8080
+```
+
+- `--kube-context` 必填。命名空间必须已存在，默认值为 `mini-ai-platform`，门禁集群使用 `mini-ai-gate`。平台等待首次同步，30 秒超时会在监听前退出。数据库不能与模拟模式共用。队列策略仍生效，`--nodes`、`--placement` 在此模式下不起作用。
+- 打开 [控制台](http://127.0.0.1:8080/)，提交 2 GPU。查看详情中的 Job 名称、UID、Pod 阶段、节点、最近观测时间和事件。API 的 RUNNING 表示已放行，实际执行看 `execution.podPhase`。运行秒数默认 60，集群确认成功后平台归还额度并检查队列。任务详情中可能在结束事件后补入容器启动事件。手动完成按钮禁用，完成接口返回 409。
+- 失败路径可在上述复跑中观察。外部 Job 占满 4 GPU 节点后，`deadline-A` 显示“已放行”和“Pod Pending”，此时 `deadline-B` 排队。约 120 秒后 A 因 `DeadlineExceeded` 失败，B 得到额度。脚本会取消 B 并继续测试取消。
+- 再提交一项任务，等 Pod Running 后取消。取消接口先返回 202，页面显示“取消中”，额度仍占用。平台确认 Job、Pod 消失且创建请求已返回后，任务变成“已取消”，额度恢复。再次取消返回 200 和 `changed=false`。排队任务可直接取消。
+- 走查后先等所有任务结束，再按 **Ctrl+C** 停止平台。成功或失败的 Job 由集群在结束 300 秒后清理，重跑脚本前请等到对象消失。若不再需要本轮专用集群，在相同配置下用 `scripts/kind/clean.sh` 删除它。重建集群后请另选新的数据库路径。
+
 ## 配置模拟节点
 
 默认使用 `--mode=sim` 和 `--nodes=node-a:4,node-b:2`。构建后可以用独立数据库试用其他拓扑，例如让两个节点各提供 2 个 GPU：
@@ -87,7 +110,7 @@ make run
 
 `--nodes` 至少指定一个节点，多个 `名称:容量` 用逗号分隔。节点名必须唯一，长度为 1–63，只能包含小写英文字母、数字和连字符，首尾必须是字母或数字。容量为 1–64 的整数，槽位从 0 开始编号。
 
-首次启动在成功监听端口后保存执行模式和拓扑。如果首次启动因端口占用而失败，可以在同一数据库上改用其他拓扑重试。重启时执行模式必须与数据库一致。`--mode=k8s` 尚未就绪，平台会拒绝启动。
+首次启动在成功监听端口后保存执行模式和拓扑。如果首次启动因端口占用而失败，可以在同一数据库上改用其他拓扑重试。重启时执行模式必须与数据库一致。
 
 重启时用 `--nodes` 指定完整拓扑，节点顺序不影响结果。可以同时扩容和缩容，平台会按新拓扑复查排队任务。例如，默认拓扑改用 `--nodes=node-a:6,node-b:2,node-c:1` 后，`node-a` 新增槽位 4、5，`node-c` 提供槽位 0，单任务上限提高到 6。
 
