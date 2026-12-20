@@ -15,21 +15,21 @@
 - [x] 若有票被收缩：README 已知限制写明原因、风险和下一步；对应的验收例、关联需求和上游事项连同原判据，记入规格 Further Notes 和访谈手册 10 小节；跳过本票中依赖被砍交付物的检查（不适用，01–07 均已交付）
 - [x] 确认合入前的最低条件：验收例 1、2、9 通过
 - [x] 按仓库 PR 模板起草 PR 正文，写明改动、关联需求、实际执行的验证和已知局限；没有证据的项标为未确认
-- [ ] PR 的 CI 为绿。若 06 已交付：记录容器冒烟的实测总耗时；耗时接近上限时调高上限；核对首页比对的前提是否成立，不成立时按规格的备选判据修改后再跑一次。结果追加到 Comments
+- [x] PR 的 CI 为绿。若 06 已交付：记录容器冒烟的实测总耗时；耗时接近上限时调高上限；核对首页比对的前提是否成立，不成立时按规格的备选判据修改后再跑一次。结果追加到 Comments
 
 **打标签前**
 
-- [ ] PR 合入后，`main` 上合入提交的 push CI 为绿
-- [ ] 经开发者确认后，在合入提交上创建并推送注释标签 `v0.1.0`，不发布 GitHub Release
+- [x] PR 合入后，`main` 上合入提交的 push CI 为绿
+- [x] 经开发者确认后，在合入提交上创建并推送注释标签 `v0.1.0`，不发布 GitHub Release
 
 **打标签后**（在工作区之外新建一个干净克隆检出 `v0.1.0`，先完成版本核对，再修改本票 Comments，以免工作树变脏后版本带上 `-dirty`）
 
-- [ ] 验收例 11：`v0.1.0` 是注释标签，指向 CI 为绿的合入提交，GitHub 上没有对应 Release。在干净克隆中依次运行 `make deps`、`make build`、`make run`，顶栏显示 `v0.1.0`
-- [ ] 验收例 3（03 未被收缩时）：在干净克隆中原样复制 README 里的 Docker 命令，`/healthz` 返回 200，顶栏显示 `v0.1.0`；提交一个任务后删除并重建容器，任务仍在
+- [x] 验收例 11：`v0.1.0` 是注释标签，指向 CI 为绿的合入提交，GitHub 上没有对应 Release。在干净克隆中依次运行 `make deps`、`make build`、`make run`，顶栏显示 `v0.1.0`
+- [x] 验收例 3（03 未被收缩时）：在干净克隆中原样复制 README 里的 Docker 命令，`/healthz` 返回 200，顶栏显示 `v0.1.0`；提交一个任务后删除并重建容器，任务仍在
 - [ ] 验收例 8（05 未被收缩时）：表头的两个链接都能打开，并能按表头写的方法找到 `v0.1.0` 提交在 `main` 上的 push 运行，结果为成功；在 `v0.1.0` 上重新逐个核对表中的测试位置，覆盖 06、07 后来补上的行
 - [ ] 以上都通过，基线才算成立。验收例 11 不通过时，修复后经开发者确认，删除远端标签再重新创建
-- [ ] 按「需求或场景 → 证据 → 结果 → 缺口」汇总验收结果，追加到本票 Comments
-- [ ] 清理本次验收产生的临时克隆、容器和卷
+- [x] 按「需求或场景 → 证据 → 结果 → 缺口」汇总验收结果，追加到本票 Comments
+- [x] 清理本次验收产生的临时克隆、容器和卷
 
 ## Comments
 
@@ -74,3 +74,48 @@
 - `node --check scripts/demo.mjs` 与 TypeScript `--checkJs` 通过。只在送入 `node --input-type=module` 的脚本副本中，分别改动重复完成响应的 `endedAt` 和零 GPU 请求后详情中的 `events`，两次均在对应步骤显示差异并退出 1，无临时平台残留。
 - 首次定位器超时后，三个新空库的逐帧观测分别耗时 4.908、4.911、4.904 秒。换用修复后的脚本复测例 5–7，代理环境下 16 步通过，浏览器 4.874 秒后显示预期状态。独立碎片示例通过，四种拒绝均退出 1，任务与集群响应保持不变。
 - 在 `5e5a51f` 的新临时克隆中再次执行 `make deps`（使用 npm 缓存）、`GOFLAGS=-count=1 make check`、`make smoke`、`make e2e` 和带无效代理的 `make demo`，均通过。核对 PR 草稿四个标题与模板一致，检查本票新增链接及 Git 忽略项。已清理两份临时克隆和本次临时数据，仓库内没有新增忽略文件。PR CI 仍待验证。
+
+### 2026-12-20 合入前 PR CI 验收
+
+**验收例 4 通过，合入前检查已完成。** [PR #8](https://github.com/zyg2333/mini-ai-computing-platform/pull/8) 从 `chore/baseline-release`（`e6a5441`）指向 `main`（`b30c8ca`）。[CI #16](https://github.com/zyg2333/mini-ai-computing-platform/actions/runs/50640037632) 由 `pull_request` 触发，第 1 次运行成功，工作流总耗时 3 分 36 秒。运行的 `head_sha` 与 PR 最新提交一致，GitHub 返回的测试合并提交 `f321a4f` 与 `e6a5441` 的文件树相同。
+
+按 [check 作业](https://github.com/zyg2333/mini-ai-computing-platform/actions/runs/50640037632/job/156257932268)和 [Actions API 步骤记录](https://api.github.com/repos/zyg2333/mini-ai-computing-platform/actions/jobs/156257932268)核对，以下时间均为 UTC，全部步骤均为 `success`。
+
+| 作业或步骤 | 开始 | 结束 | 耗时 |
+|---|---|---|---|
+| `check` 作业 | 14:52:33 | 14:56:02 | 3 分 29 秒 |
+| 第 10 步 `make image` | 14:55:10 | 14:55:58 | 48 秒 |
+| 第 11 步 `make smoke-image` | 14:55:58 | 14:56:00 | 2 秒 |
+
+- `make check`、`make smoke`、`make e2e` 均通过。镜像构建和容器冒烟合计 50 秒，整个作业距[10 分钟上限](https://github.com/zyg2333/mini-ai-computing-platform/blob/e6a544132ab9da9888950f2b83070d81cdbeace3/.github/workflows/ci.yml#L15-L36)尚余 6 分 31 秒，保留现有上限。
+- [Makefile](https://github.com/zyg2333/mini-ai-computing-platform/blob/e6a544132ab9da9888950f2b83070d81cdbeace3/Makefile#L65-L70) 在 `make smoke` 时构建前端，向容器冒烟传入同一工作区的 `web/dist/index.html`。[冒烟脚本](https://github.com/zyg2333/mini-ai-computing-platform/blob/e6a544132ab9da9888950f2b83070d81cdbeace3/scripts/smoke-image.sh#L79-L106) 在首页返回 200 后强制执行 `cmp`，差异会使步骤失败。第 11 步成功，确认本次 CI 首页逐字节一致，无需改用应用根节点判据或复跑。
+- 该步骤还强制检查健康状态、系统信息、版本、提交任务、停止后容器退出码 0 及同卷重建后按原 ID 查回任务。[退出清理](https://github.com/zyg2333/mini-ai-computing-platform/blob/e6a544132ab9da9888950f2b83070d81cdbeace3/scripts/smoke-image.sh#L16-L39)删除容器或卷失败也会使步骤失败。公开 API 下载运行及作业原始日志均返回 403，以上依据步骤结果与对应提交的强制检查确认，未独立查看运行器清理后的资源清单。
+- 本次结果仅适用于 PR #8 的 `e6a5441`。若合入前更新分支，需核对新提交的 CI。合入提交的 `main` push CI、标签及标签后验收仍待执行。
+
+### 2026-12-20 打标签前核对 main 的 push CI
+
+**[PR #8](https://github.com/zyg2333/mini-ai-computing-platform/pull/8) 的合入提交 [`ebf075a`](https://github.com/zyg2333/mini-ai-computing-platform/commit/ebf075a4216c3a7b2cbc550e4d5c57659bc8e969) 已通过 [CI #17](https://github.com/zyg2333/mini-ai-computing-platform/actions/runs/50641837528)。** GitHub 记录合入时间为 15:09:09 UTC，父提交为 `b30c8ca` 和 `e6a5441`。核对时远程 `main`、PR 的 `mergeCommit`、本次运行的 `headSha` 及检出日志均指向 `ebf075a4216c3a7b2cbc550e4d5c57659bc8e969`。此前的 CI #16 对应合入前的 `pull_request` 事件。
+
+- 用 `gh run list --workflow ci.yml --branch main --event push --commit ebf075a4216c3a7b2cbc550e4d5c57659bc8e969` 定位到运行 `50641837528`。第 1 次运行即为 `completed / success`，`gh run view 50641837528 --exit-status` 退出 0。
+- [`check` 作业](https://github.com/zyg2333/mini-ai-computing-platform/actions/runs/50641837528/job/156263543809)于 15:09:19–15:13:04 UTC 运行，用时 3 分 45 秒。全部步骤成功，包括 `make check`（2 分 2 秒）、`make smoke`（4 秒）、`make e2e`（3 秒）、`make image`（49 秒）和 `make smoke-image`（1 秒）。
+- 作业日志显示 89 项前端测试、24 项脚本测试和 1 项浏览器测试通过，生成类型无差异。本机冒烟收到 SIGTERM 后退出 0。容器冒烟中健康检查、系统信息和首页均返回 200，版本为 `ebf075a`。提交任务返回 201，停止后容器退出码为 0。同卷重建后按原 ID 查询返回 200，任务 ID 仍为 `c8787a17-048c-468f-b022-2107cca02055`。
+- 本次仅确认合入提交的 push CI。创建及推送注释标签 `v0.1.0` 仍待开发者确认，打标签后验收尚未执行。
+
+### 2026-12-20 推送注释标签与打标签后验收
+
+**验收例 11、3 通过，例 8 未通过，基线尚未成立。** [标签内的验证对照表](https://github.com/zyg2333/mini-ai-computing-platform/blob/v0.1.0/docs/verification.md#L3)中，按标签名打开提交页的链接返回 404。合入提交的 CI 成功，无法通过该链接查看状态。保留已推送的标签。
+
+经开发者确认，本地 `main` 从 `b30c8ca` 快进到 [PR #8 的合入提交 `ebf075a`](https://github.com/zyg2333/mini-ai-computing-platform/commit/ebf075a4216c3a7b2cbc550e4d5c57659bc8e969)，与 `origin/main` 一致。只推送了 `refs/tags/v0.1.0`，未发布 GitHub Release。在工作区外用 `git clone --branch v0.1.0 --single-branch https://github.com/zyg2333/mini-ai-computing-platform.git` 分别准备两个干净克隆，先完成版本核对，再更新本票。
+
+| 需求或场景 | 证据 | 结果 | 缺口 |
+|---|---|---|---|
+| 例 11，标签与合入提交 | `git ls-remote origin` 与 GitHub Git API 均确认[注释标签对象](https://api.github.com/repos/zyg2333/mini-ai-computing-platform/git/tags/6d274665b21b30b7d06c0161edac22a89bb1f4db)为 `6d274665b21b30b7d06c0161edac22a89bb1f4db`，类型为 `tag`。`v0.1.0^{}` 与远端 `main` 均为 `ebf075a4216c3a7b2cbc550e4d5c57659bc8e969`。[CI #17](https://github.com/zyg2333/mini-ai-computing-platform/actions/runs/50641837528) 成功。用 `gh api --paginate repos/zyg2333/mini-ai-computing-platform/releases` 按标签名筛选，结果为 `[]`。 | 通过 | 无 |
+| 例 11，本地工具链 | WSL2 Linux/amd64，Go 1.27.5、Node.js 24.14.1、npm 11.11.0。依次运行 `make deps`、`make build`、`make run`，健康检查返回 200，Chromium 顶栏显示「已连接 · 版本 v0.1.0 · schema v1」。运行前后 `git describe --tags --always --dirty` 均为 `v0.1.0`。 | 通过 | 未覆盖 macOS 和原生 Windows |
+| 例 3，REQ-015、017 | Docker 29.10.2 下原样执行 [README](https://github.com/zyg2333/mini-ai-computing-platform/blob/v0.1.0/README.md) 的两条命令。两次启动就绪后 `/healthz` 都返回 200，`/api/system` 与浏览器顶栏都显示 `v0.1.0`。同卷重建后按原 ID 读回任务，详情见下。 | 通过 | 仅验证正常停止后重建 |
+| 例 8，需求与测试位置 | 逐行复核 41 行、6 列，覆盖 REQ-001 至 REQ-019、已撤销的 REQ-020 和进行中的 REQ-021。79 处仓库内链接均可定位，含 19 处锚点。测试位置列共 61 处，其中 45 处 Go 函数引用逐一核对了文件和声明，另有 8 处脚本或前端测试、8 处文档或记录。 | 位置核对通过 | 无 |
+| 例 8，表头链接与 CI | 在 Chromium 中从对照表点击 `/commit/v0.1.0` 得到 `404 Not Found`，直接访问和用 `curl` 复查结果相同。[Actions 的 main 列表](https://github.com/zyg2333/mini-ai-computing-platform/actions?query=branch%3Amain) 返回 200，显示 `ebf075a` 的 CI #17 成功。 | **未通过** | 两个表头链接仅一个可打开，无法从原提交页复制 SHA 或查看 CI 状态 |
+
+- **容器重建**　按 README 执行 `docker build --build-arg VERSION=v0.1.0 -t mini-ai-computing-platform .` 和 `docker run -d --name mini-ai -p 127.0.0.1:8080:8080 -v mini-ai-data:/data mini-ai-computing-platform`。在浏览器中提交 `tag-demo`，申请 1 个 GPU，返回 201。停止并删除容器 `3a2418d09cfc`，保留 `mini-ai-data`，重复同一条启动命令得到 `8df5942f4138`。`GET /api/tasks/c28875aa-5085-4b15-be8e-ee20d3f94e67` 返回 200。提交响应中的全部任务字段一致，详情另含 `SUBMITTED`、`ADMITTED` 事件。页面仍显示 `RUNNING`、`node-b` 槽位 0。
+- **06、07 与 CI 范围**　核对[容器冒烟行](https://github.com/zyg2333/mini-ai-computing-platform/blob/v0.1.0/docs/verification.md#L48)、[六场景演示](https://github.com/zyg2333/mini-ai-computing-platform/blob/v0.1.0/docs/verification.md#L23)和[碎片演示](https://github.com/zyg2333/mini-ai-computing-platform/blob/v0.1.0/docs/verification.md#L40)及各自的脚本、Makefile 和工作流。CI 在 `make image` 后执行 `make smoke-image`。两处 `make demo` 均标为人工。植入缺陷实验、基准报告生成、kind 实测和人工验收均有独立证据。
+- **复查入口**　15:31 UTC 复查原链接仍为 404，GitHub 请求 ID 为 `880E:87AFF:10FED64:13E0802:6B27F4BE`。浏览器打开[标签提交历史](https://github.com/zyg2333/mini-ai-computing-platform/commits/v0.1.0)返回 200，首条为 `ebf075a`，可复制完整 SHA。用 `gh run list --workflow ci.yml --branch main --event push --commit "$(git rev-parse 'v0.1.0^{commit}')"` 查到运行 `50641837528`，其 `headSha` 与标签解析出的提交一致，结果为 `completed / success`，`gh run view 50641837528 --exit-status` 退出 0。该入口可用于复查，原表头链接仍需修复并复验。
+- **清理**　两个容器停止后退出码均为 0。已移除本次创建的容器、卷、镜像和两个临时克隆，确认 8080 端口已释放，原工作区未增加忽略文件。
