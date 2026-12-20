@@ -163,13 +163,13 @@ func capacityFromNodes(objects []any, at time.Time) domain.ClusterCapacity {
 	nodes := make([]domain.ObservedNode, 0, len(objects))
 	for _, object := range objects {
 		node, ok := object.(*corev1.Node)
-		if !ok {
+		// The selector already filters on the label. Check it again so that an
+		// object a watch failed to remove is neither listed nor counted.
+		if !ok || node.Labels[GPUNodeLabel] != "true" {
 			continue
 		}
 		observed := domain.ObservedNode{Name: node.Name, Ready: nodeReady(node), AllocatableGPUs: allocatableGPUs(node)}
-		// The watch selector already filters on the label. Check it again so a
-		// stale or unfiltered object cannot contribute quota.
-		observed.Eligible = node.Labels[GPUNodeLabel] == "true" && observed.Ready && observed.AllocatableGPUs > 0
+		observed.Eligible = observed.Ready && observed.AllocatableGPUs > 0
 		nodes = append(nodes, observed)
 	}
 	slices.SortFunc(nodes, func(a, b domain.ObservedNode) int { return cmp.Compare(a.Name, b.Name) })
@@ -199,11 +199,15 @@ type listWatcher[L runtime.Object] interface {
 }
 
 // scopedListWatch lets client-go relist and resume after a broken watch,
-// including 410 Expired. Unlike the gate, the platform keeps watching.
+// including 410 Expired. Unlike the gate, the platform keeps watching. Each
+// list is bounded by requestTimeout so that a stalled relist fails and is
+// retried; watches stay open until the informer stops.
 func scopedListWatch[L runtime.Object](client any, resources listWatcher[L], selector string) cache.ListerWatcher {
 	return cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 		ListWithContextFunc: func(ctx context.Context, opts metav1.ListOptions) (runtime.Object, error) {
 			opts.LabelSelector = selector
+			ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+			defer cancel()
 			return resources.List(ctx, opts)
 		},
 		WatchFuncWithContext: func(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error) {

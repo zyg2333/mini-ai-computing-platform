@@ -194,3 +194,35 @@ test("模拟模式的概览、节点占用和启动设置保持不变", async ()
     Array.from(settings.querySelectorAll("li"), (item) => item.textContent),
   ).toEqual(["模拟模式", "可运行优先", "Best Fit"]);
 });
+
+test("执行模式以系统信息为准，资源数据形态不符时不沿用旧视图", async () => {
+  const advance = startPollingClock();
+  let mode: "k8s" | "sim" = "k8s";
+  let clusterAvailable = true;
+  renderApp({
+    system: async () => Response.json(systemInfo({ mode })),
+    cluster: async () => {
+      if (!clusterAvailable) throw new TypeError("Failed to fetch");
+      return Response.json(quotaCluster([["gpu-4", 4, true]]));
+    },
+  });
+  await advance();
+  expect(screen.getByRole("region", { name: "节点" })).toBeTruthy();
+
+  // 平台以模拟模式重启，资源视图的刷新恰好失败。
+  mode = "sim";
+  clusterAvailable = false;
+  await advance(5000);
+  const settings = screen.getByRole("list", { name: "启动设置" });
+  expect(settings.querySelector("li")?.textContent).toBe("模拟模式");
+  expect(overviewLabels()).toEqual([
+    "总容量",
+    "全局空闲",
+    "单节点最多空闲",
+    "运行",
+    "排队",
+  ]);
+  expect(overviewValue("总容量").textContent).toBe("—");
+  expect(screen.queryByRole("region", { name: "节点" })).toBeNull();
+  expect(screen.getByRole("region", { name: "节点占用" })).toBeTruthy();
+});

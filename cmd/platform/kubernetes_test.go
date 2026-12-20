@@ -356,7 +356,8 @@ func TestRunRejectsReusingADatabaseAcrossModes(t *testing.T) {
 	})
 }
 
-func TestRunStopsTheObserverOnSignal(t *testing.T) {
+// Observer shutdown itself is covered by TestObserverStopWaitsForTheWorker in internal/k8s.
+func TestRunReturnsCleanlyOnSignalInKubernetesMode(t *testing.T) {
 	t.Setenv(previewEnv, "1")
 	path := filepath.Join(t.TempDir(), "platform.db")
 	// requireStartupWith cancels run once the server is ready and expects a clean return.

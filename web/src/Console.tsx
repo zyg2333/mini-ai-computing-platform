@@ -43,10 +43,13 @@ export function Console({ api }: { api: ApiClient }) {
   }
   const counts = tasks.data?.statusCounts;
   const resources = cluster.data;
-  // 资源数据的形态决定视图；还没有数据时按系统信息中的执行模式选择。
+  // 执行模式以系统信息为准，系统信息到达前才按资源数据的形态选择。
+  // 形态与模式不符的旧数据不显示，等待下一轮轮询。
+  const kubernetes = system.data
+    ? system.data.mode === "k8s"
+    : Boolean(resources && isQuotaCluster(resources));
   const quota = resources && isQuotaCluster(resources) ? resources : undefined;
   const slots = resources && !isQuotaCluster(resources) ? resources : undefined;
-  const kubernetes = resources ? Boolean(quota) : system.data?.mode === "k8s";
   const resourceSummary: [string, number | undefined][] = kubernetes
     ? [
         ["可分配总量", quota?.totalAllocatable],

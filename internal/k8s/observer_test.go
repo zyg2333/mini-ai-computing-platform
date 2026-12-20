@@ -3,9 +3,11 @@ package k8s
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/fake"
 	ktesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/tools/cache"
 )
 
 const platformNamespace = "mini-ai-platform"
@@ -81,24 +84,37 @@ func (s *capacitySink) calls() []domain.ClusterCapacity {
 	return append([]domain.ClusterCapacity(nil), s.received...)
 }
 
-// waitForTotals waits until the latest capacity has the wanted totals.
-func (s *capacitySink) waitForTotals(t *testing.T, total, largest int) domain.ClusterCapacity {
+// waitFor waits until the latest capacity satisfies done.
+func (s *capacitySink) waitFor(t *testing.T, want string, done func(domain.ClusterCapacity) bool) domain.ClusterCapacity {
 	t.Helper()
 	deadline := time.After(5 * time.Second)
 	for {
-		if calls := s.calls(); len(calls) > 0 {
-			last := calls[len(calls)-1]
-			if last.TotalAllocatable() == total && last.MaxNodeAllocatable() == largest {
-				return last
-			}
+		if calls := s.calls(); len(calls) > 0 && done(calls[len(calls)-1]) {
+			return calls[len(calls)-1]
 		}
 		select {
 		case <-s.changed:
 		case <-deadline:
 			calls := s.calls()
-			t.Fatalf("capacity never reached total %d, max %d; last %+v", total, largest, calls[len(calls)-1])
+			t.Fatalf("capacity never reached %s; last %+v", want, calls[len(calls)-1])
 		}
 	}
+}
+
+// waitForTotals waits until the latest capacity has the wanted totals.
+func (s *capacitySink) waitForTotals(t *testing.T, total, largest int) domain.ClusterCapacity {
+	t.Helper()
+	return s.waitFor(t, fmt.Sprintf("total %d, max %d", total, largest), func(c domain.ClusterCapacity) bool {
+		return c.TotalAllocatable() == total && c.MaxNodeAllocatable() == largest
+	})
+}
+
+func nodeNames(c domain.ClusterCapacity) []string {
+	names := make([]string, 0, len(c.Nodes))
+	for _, node := range c.Nodes {
+		names = append(names, node.Name)
+	}
+	return names
 }
 
 func startObserver(t *testing.T, client *fake.Clientset, sink TaskSync, timeout time.Duration) (*Observer, error) {
@@ -173,41 +189,36 @@ func TestObserverRecomputesCapacityWhenNodesChange(t *testing.T) {
 		name          string
 		change        func()
 		total, larges int
+		nodes         []string
 	}{
-		{"gpu-4 not ready", func() { update(gpuNode("gpu-4", false, 4)) }, 2, 2},
-		{"gpu-4 ready again", func() { update(gpuNode("gpu-4", true, 4)) }, 6, 4},
-		{"gpu-2 allocatable grows", func() { update(gpuNode("gpu-2", true, 3)) }, 7, 4},
+		{"gpu-4 not ready", func() { update(gpuNode("gpu-4", false, 4)) }, 2, 2, []string{"gpu-2", "gpu-4"}},
+		{"gpu-4 ready again", func() { update(gpuNode("gpu-4", true, 4)) }, 6, 4, []string{"gpu-2", "gpu-4"}},
+		{"gpu-2 allocatable grows", func() { update(gpuNode("gpu-2", true, 3)) }, 7, 4, []string{"gpu-2", "gpu-4"}},
+		// A real API server ends a node's label-filtered watch with a deletion.
+		// The fake one sends an update, so the observer must drop the node itself.
 		{"gpu-4 loses the label", func() {
 			node := gpuNode("gpu-4", true, 4)
 			node.Labels = map[string]string{GPUNodeLabel: "false"}
 			update(node)
-		}, 3, 3},
+		}, 3, 3, []string{"gpu-2"}},
 		{"new node", func() {
 			if _, err := nodes.Create(t.Context(), gpuNode("gpu-8", true, 8), metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}
-		}, 11, 8},
-		{"gpu-8 allocatable drops to zero", func() { update(gpuNode("gpu-8", true, 0)) }, 3, 3},
+		}, 11, 8, []string{"gpu-2", "gpu-8"}},
+		{"gpu-8 allocatable drops to zero", func() { update(gpuNode("gpu-8", true, 0)) }, 3, 3, []string{"gpu-2", "gpu-8"}},
 		{"gpu-8 deleted", func() {
 			if err := nodes.Delete(t.Context(), "gpu-8", metav1.DeleteOptions{}); err != nil {
 				t.Fatal(err)
 			}
-		}, 3, 3},
+		}, 3, 3, []string{"gpu-2"}},
 	} {
 		step.change()
-		got := sink.waitForTotals(t, step.total, step.larges)
-		if step.name == "gpu-8 deleted" {
-			deadline := time.After(5 * time.Second)
-			for len(got.Nodes) != 2 {
-				select {
-				case <-sink.changed:
-					calls := sink.calls()
-					got = calls[len(calls)-1]
-				case <-deadline:
-					t.Fatalf("deleted node still observed: %+v", got.Nodes)
-				}
-			}
-		}
+		want := fmt.Sprintf("total %d, max %d, nodes %v after %s", step.total, step.larges, step.nodes, step.name)
+		sink.waitFor(t, want, func(c domain.ClusterCapacity) bool {
+			return c.TotalAllocatable() == step.total && c.MaxNodeAllocatable() == step.larges &&
+				slices.Equal(nodeNames(c), step.nodes)
+		})
 	}
 }
 
@@ -265,13 +276,68 @@ func TestStartObserverRejectsSlowFirstSync(t *testing.T) {
 	}
 }
 
-func TestStartObserverReturnsInitialCapacityError(t *testing.T) {
+// A canceled startup reports the cancellation, not a sync timeout.
+func TestStartObserverReportsCanceledStartup(t *testing.T) {
 	sink := newCapacitySink()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := StartObserver(ctx, platformCluster(), sink, ObserverConfig{Namespace: platformNamespace, SyncTimeout: time.Second})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("StartObserver returned %v, want canceled", err)
+	}
+}
+
+type rejectingSync struct{}
+
+func (rejectingSync) UpdateCapacity(context.Context, domain.ClusterCapacity) error {
+	return errors.New("database is closed")
+}
+
+func TestStartObserverReturnsInitialCapacityError(t *testing.T) {
+	_, err := startObserver(t, platformCluster(gpuNode("gpu-4", true, 4)), rejectingSync{}, time.Second)
+	if err == nil || !strings.Contains(err.Error(), "初始化集群容量") || !strings.Contains(err.Error(), "database is closed") {
+		t.Fatalf("StartObserver returned %v, want the initial capacity error", err)
+	}
+}
+
+// listRecorder records the deadline of each request.
+type listRecorder struct {
+	listDeadline, watchDeadline time.Duration
+}
+
+func remaining(ctx context.Context) time.Duration {
+	if deadline, ok := ctx.Deadline(); ok {
+		return time.Until(deadline)
+	}
+	return 0
+}
+
+func (r *listRecorder) List(ctx context.Context, _ metav1.ListOptions) (*corev1.NodeList, error) {
+	r.listDeadline = remaining(ctx)
+	return &corev1.NodeList{}, nil
+}
+
+func (r *listRecorder) Watch(ctx context.Context, _ metav1.ListOptions) (watch.Interface, error) {
+	r.watchDeadline = remaining(ctx)
+	return watch.NewFake(), nil
+}
+
+// Each list, including the relist after a broken watch, is one cluster request
+// with its own timeout. Watches stay open until the informer stops.
+func TestScopedListWatchBoundsListsButNotWatches(t *testing.T) {
+	recorder := &listRecorder{}
+	lw := cache.ToListerWatcherWithContext(scopedListWatch(nil, recorder, "a=b"))
+	if _, err := lw.ListWithContext(t.Context(), metav1.ListOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lw.WatchWithContext(t.Context(), metav1.ListOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.listDeadline <= 0 || recorder.listDeadline > requestTimeout {
+		t.Errorf("list deadline in %s, want within %s", recorder.listDeadline, requestTimeout)
+	}
+	if recorder.watchDeadline != 0 {
+		t.Errorf("watch deadline in %s, want none", recorder.watchDeadline)
 	}
 }
 

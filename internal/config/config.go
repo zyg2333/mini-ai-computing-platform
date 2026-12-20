@@ -43,7 +43,8 @@ func Parse(args []string) (Config, error) {
 	nodes := flags.String("nodes", "node-a:4,node-b:2", "comma-separated node names and GPU capacities (name:capacity)")
 	flags.StringVar(&cfg.KubeContext, "kube-context", "", "kubeconfig context to use, required with --mode=k8s")
 	flags.StringVar(&cfg.Namespace, "namespace", "mini-ai-platform", "namespace of the platform's Jobs with --mode=k8s")
-	flags.Int64Var(&cfg.RunSeconds, "run-seconds", 60, "seconds each task runs with --mode=k8s")
+	// Parsed only in Kubernetes mode, so that sim mode ignores any value.
+	runSeconds := flags.String("run-seconds", "60", "`seconds` each task runs with --mode=k8s")
 	defaults := domain.DefaultSchedulingPolicies()
 	mode, queue, placement := string(domain.ModeSim), string(defaults.Queue), string(defaults.Placement)
 	choices := []struct {
@@ -89,9 +90,14 @@ func Parse(args []string) (Config, error) {
 		if !dnsLabel.MatchString(cfg.Namespace) {
 			return Config{}, fmt.Errorf("--namespace=%q 不符合 DNS-1123 label 规则", cfg.Namespace)
 		}
-		if err := jobmanifest.ValidateRunSeconds(cfg.RunSeconds); err != nil {
-			return Config{}, fmt.Errorf("--run-seconds=%d 无效，须为正整数且加上 60 秒截止余量后不溢出", cfg.RunSeconds)
+		seconds, err := strconv.ParseInt(*runSeconds, 10, 64)
+		if err == nil {
+			err = jobmanifest.ValidateRunSeconds(seconds)
 		}
+		if err != nil {
+			return Config{}, fmt.Errorf("--run-seconds=%q 无效，须为正整数且加上 60 秒截止余量后不溢出", *runSeconds)
+		}
+		cfg.RunSeconds = seconds
 	} else {
 		topology, err := parseTopology(*nodes)
 		if err != nil {

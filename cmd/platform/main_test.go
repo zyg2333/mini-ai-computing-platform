@@ -30,7 +30,6 @@ func TestRunRejectsInvalidArgumentsBeforeStartup(t *testing.T) {
 		{"--queue-policy=" + string(domain.NodeProtection), "--queue-policy"},
 		{"--placement=unknown", "first-fit"},
 		{"--placement=", "best-fit"},
-		{"--run-seconds=1.5", "run-seconds"},
 	} {
 		t.Run(tc.arg, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "platform.db")
@@ -58,6 +57,9 @@ func TestRunRejectsInvalidKubernetesFlagsOnlyInKubernetesMode(t *testing.T) {
 		{"--run-seconds=0", "--run-seconds"},
 		{"--run-seconds=-1", "--run-seconds"},
 		{"--run-seconds=9223372036854775748", "--run-seconds"},
+		{"--run-seconds=9223372036854775808", "--run-seconds"},
+		{"--run-seconds=1.5", "--run-seconds"},
+		{"--run-seconds=", "--run-seconds"},
 	} {
 		t.Run(tc.arg, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "platform.db")
@@ -70,9 +72,14 @@ func TestRunRejectsInvalidKubernetesFlagsOnlyInKubernetesMode(t *testing.T) {
 			}
 		})
 	}
-	// Sim mode ignores Kubernetes flags, even values Kubernetes mode would reject.
-	requireStartup(t, filepath.Join(t.TempDir(), "platform.db"),
-		"--namespace=Platform_NS", "--run-seconds=0", "--kube-context=")
+	// Sim mode ignores Kubernetes flags, even values Kubernetes mode would reject
+	// or could not parse.
+	for _, value := range []string{"0", "1.5", "", "08", "9223372036854775808"} {
+		t.Run("sim ignores --run-seconds="+value, func(t *testing.T) {
+			requireStartup(t, filepath.Join(t.TempDir(), "platform.db"),
+				"--namespace=Platform_NS", "--run-seconds="+value, "--kube-context=")
+		})
+	}
 }
 
 func TestHelpListsOnlineQueuePolicies(t *testing.T) {
@@ -86,7 +93,7 @@ func TestHelpListsOnlineQueuePolicies(t *testing.T) {
 	if !strings.Contains(usage, "-queue-policy string queue policy (runnable-first, strict-fifo)") {
 		t.Fatalf("expected only the two online queue policies in --help:\n%s", output)
 	}
-	for _, flag := range []string{"-kube-context string", "-namespace string", "-run-seconds int"} {
+	for _, flag := range []string{"-kube-context string", "-namespace string", "-run-seconds seconds"} {
 		if !strings.Contains(usage, flag) {
 			t.Errorf("expected %s in --help:\n%s", flag, output)
 		}
