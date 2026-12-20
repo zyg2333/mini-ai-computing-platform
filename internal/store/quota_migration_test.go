@@ -24,7 +24,9 @@ func TestQuotaMigrationPreservesHistoryAndOwnership(t *testing.T) {
 		INSERT INTO nodes VALUES ('n', 1);
 		INSERT INTO tasks VALUES
 		  (7, 'done', 'old', 1, 'COMPLETED', '2026-01-01T00:00:00Z', '2026-01-01T00:00:01Z', '2026-01-01T00:00:02Z'),
-		  (9, 'active', 'new', 1, 'RUNNING', '2026-01-01T00:00:03Z', '2026-01-01T00:00:03Z', NULL);
+		  (9, 'active', 'new', 1, 'RUNNING', '2026-01-01T00:00:03Z', '2026-01-01T00:00:03Z', NULL),
+		  (10, 'removed', 'deleted', 1, 'QUEUED', '2026-01-01T00:00:04Z', NULL, NULL);
+		DELETE FROM tasks WHERE id = 'removed';
 		INSERT INTO slots VALUES ('n', 0, 'active');
 		INSERT INTO task_events VALUES
 		  (10, 'done', 'SUBMITTED', '2026-01-01T00:00:00Z', '{"name":"old","requestedGPUs":1}'),
@@ -61,6 +63,14 @@ func TestQuotaMigrationPreservesHistoryAndOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	// The deleted task's sequence must not be reused after rebuilding tasks.
+	var next int64
+	if err := conn.QueryRowContext(ctx, `
+		INSERT INTO tasks (id, name, requested_gpus, status, submitted_at)
+		VALUES ('next', 'next', 1, 'QUEUED', '2026-01-01T00:00:05Z')
+		RETURNING submission_seq`).Scan(&next); err != nil || next != 11 {
+		t.Fatalf("first submission after migration = %d, %v, want 11", next, err)
+	}
 	for _, stmt := range []string{
 		"DELETE FROM tasks WHERE id = 'done'",
 		"DELETE FROM tasks WHERE id = 'active'",
