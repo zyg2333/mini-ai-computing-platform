@@ -94,7 +94,7 @@ scripts/kind/test-dispatch.sh "$(date +%Y%m%d%H%M%S)"
     --run-seconds=60 --web-dir=web/dist --db=.local/data/kind.db --addr=127.0.0.1:8080
 ```
 
-- `--kube-context` 必填。命名空间必须已存在，默认值为 `mini-ai-platform`，门禁集群使用 `mini-ai-gate`。平台等待首次同步，30 秒超时会在监听前退出。数据库不能与模拟模式共用。队列策略仍生效，`--nodes`、`--placement` 在此模式下不起作用。
+- `--kube-context` 必填。命名空间必须已存在，默认值为 `mini-ai-platform`，专用 kind 集群使用 `mini-ai-gate`。平台等待首次同步，30 秒超时会在监听前退出。数据库不能与模拟模式共用。队列策略仍生效，`--nodes`、`--placement` 在此模式下不起作用。
 - 打开 [控制台](http://127.0.0.1:8080/)，提交 2 GPU。查看详情中的 Job 名称、UID、Pod 阶段、节点、最近观测时间和事件。API 的 RUNNING 表示已放行，实际执行看 `execution.podPhase`。运行秒数默认 60，集群确认成功后平台归还额度并检查队列。任务详情中可能在结束事件后补入容器启动事件。手动完成按钮禁用，完成接口返回 409。
 - 失败路径可在上述复跑中观察。外部 Job 占满 4 GPU 节点后，`deadline-A` 显示“已放行”和“Pod Pending”，此时 `deadline-B` 排队。约 120 秒后 A 因 `DeadlineExceeded` 失败，B 得到额度。脚本会取消 B 并继续测试取消。
 - 再提交一项任务，等 Pod Running 后取消。取消接口先返回 202，页面显示“取消中”，额度仍占用。平台确认 Job、Pod 消失且创建请求已返回后，任务变成“已取消”，额度恢复。再次取消返回 200 和 `changed=false`。排队任务可直接取消。
