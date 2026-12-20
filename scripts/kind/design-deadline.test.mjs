@@ -1,7 +1,7 @@
 import timers from "node:timers/promises";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { beforeDeadline, observeDeadline } from "./design-deadline.mjs";
+import { beforeDeadline, observeDeadline, waitForHold } from "./design-deadline.mjs";
 import { blockerStartedAt } from "./design-pod.mjs";
 
 const startTime = "2026-12-20T07:54:03Z";
@@ -70,4 +70,23 @@ test("Running alone does not prove the 4-GPU holder is running", () => {
     assert.equal(blockerStartedAt(pod), startTime);
     pod.metadata.deletionTimestamp = startTime;
     assert.equal(blockerStartedAt(pod), undefined);
+});
+
+test("a 30s timer must not end the hold while the UTC evidence still shows 29.230s", async t => {
+    let now = Date.parse(startTime);
+    const delays = [];
+    t.mock.method(Date, "now", () => now);
+    t.mock.method(timers, "setTimeout", async ms => {
+        delays.push(ms);
+        now += ms - (delays.length === 1 ? 770 : 0);
+    });
+    const confirmedAt = await waitForHold(startTime);
+    assert.equal(confirmedAt, "2026-12-20T07:54:33.000Z");
+    assert.deepEqual(delays, [30000, 770]);
+});
+
+test("a stalled wall clock cannot keep a protected Job indefinitely", async t => {
+    t.mock.method(Date, "now", () => Date.parse(startTime));
+    t.mock.method(timers, "setTimeout", async () => {});
+    await assert.rejects(waitForHold(startTime), /Insufficient evidence/);
 });

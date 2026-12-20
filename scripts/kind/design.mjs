@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { beforeDeadline, observeDeadline } from "./design-deadline.mjs";
+import { beforeDeadline, observeDeadline, waitForHold } from "./design-deadline.mjs";
 import { blockerStartedAt, controlledBy, runningContainer, runKey, worker } from "./design-pod.mjs";
 
 const [, , report, mode] = process.argv;
@@ -336,19 +336,17 @@ function associatedPods(target) {
     return getJSON(["pods"]).items.filter(p => controlledBy(p, target.uid));
 }
 
-function heldJob(target, file) {
-    const before = now();
+function heldJob(target, file, time) {
     const pods = associatedPods(target);
     const job = getJSON(["job", target.name]);
-    // Count neither the initial reads nor the confirming reads towards the hold.
-    const time = file === "ttl.hold" ? now() : before;
+    time ??= now();
     save(file, { time, job, pods });
     checkIdentity(target, job);
     assert.deepEqual(pods, [], "associated Pods remain");
     assert.ok(job.metadata.deletionTimestamp);
     assert.deepEqual(job.metadata.finalizers, [resultSync]);
     console.log(time, file, "only result-sync remains, no Pods");
-    return job;
+    return { time, job };
 }
 
 async function ttl(target, pods, created) {
@@ -377,9 +375,10 @@ async function ttl(target, pods, created) {
             assert.ok(Date.parse(deletionTimestamp) >= expiry, "deletion before TTL");
             return finalizers?.length === 1 && finalizers[0] === resultSync && pods.latest()?.type === "DELETED";
         });
-        heldJob(target, "ttl.hold");
-        await sleep(30000, null, { signal });
-        const current = heldJob(target, "ttl.confirm");
+        // Measure from the end of the initial reads to the start of the confirming reads.
+        const held = heldJob(target, "ttl.hold");
+        const confirmedAt = await waitForHold(held.time, signal);
+        const { job: current } = heldJob(target, "ttl.confirm", confirmedAt);
         jobs.latest();
         pods.latest();
         const requestedAt = release(target, current, "ttl.patch");

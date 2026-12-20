@@ -111,18 +111,26 @@ TTL 控制器发起前台级联删除时，`foregroundDeletion` 也能暂时保�
 
 两次查询见 `ttl.hold.json`、`ttl.confirm.json`。patch 响应已无 finalizer，DELETED 事件携带的旧对象仍列出 `result-sync`。以 `ttl.patch.json` 核实修改内容，以 watch 和 `ttl.gone.json` 的空列表核实对象消失。Pod 先于 patch 消失。退出时 `ttl.cleanup.json` 为空列表，节点校验通过。
 
+## 留存计时复测（021、022）
+
+2026-12-20，运行 `scripts/kind/test-design.sh 021`。实验 1、3 通过。S2 于 09:03:27 完成，09:08:27 出现删除时间戳。关联 Pod 消失、只剩 `result-sync` 后，脚本等待了 30 秒的定时器。两次采样的 UTC 时间却是 09:08:27.433 和 09:08:56.663，间隔仅 29.230 秒。核对器拒绝这组证据，整轮退出 1。**021 无法证明留存满 30 秒**，也没有观察到 Job 在移除保护前消失。三项清理和节点校验均通过。
+
+脚本现从首次查询结束计时，定时器到期后再核对 UTC 间隔，不足 30 秒时补等，最多额外等待 10 秒。仍不足时报告证据不足，进入退出清理。离线测试复现 021 的 770 毫秒差值和时钟停滞。TTL 核对器按 UID 分别检查每个关联 Pod 从 ADDED 到 DELETED 的事件，以最后一个 Pod 消失为准。多 Pod 情形只做了离线测试。
+
+**022 通过。** 运行 `scripts/kind/test-design.sh 022`。实验 1、3 通过。S2 于 09:13:14 正常完成，09:18:14 出现删除时间戳。09:18:14.017 收到 Pod DELETED，09:18:14.022 只剩 `result-sync`。从 09:18:14.473 到 09:18:44.474，Job 在无关联 Pod、仅有这一项保护的状态下保留了 30.001 秒。09:18:45.454 发起 patch，09:18:45.891 收到同一 Job 的 DELETED，间隔 437 毫秒。三项清理均无残留，节点校验通过。
+
 ## 离线核对与未验证项
 
 运行 `node --test scripts/kind/design-deadline.test.mjs scripts/kind/check-design.test.mjs` 可离线核对判据。`make test` 已包含这些测试。300 秒未出现失败条件的情形用模拟时钟验证。Job 查询和 Pending 排查共用观察时限，耗尽时间时保留最近一次成功查询的 Job。此时脚本在清理前停止 watch，离线核对先报告缺少失败条件。判定通过仍要求完整的 Pod 事件和原因一致的最终失败条件。
 
 若宿主机校时导致 Pod 观察时间回退，核对器会拒绝这组证据。请在时钟稳定后用新编号复跑。010 的回退发生在中断演练的对照清理阶段，未用于实验 1、3 的计时。
 
-保留本地原始输出时，可用[核对脚本](../../scripts/kind/check-design.mjs)重算三个判据。下例使用 019，也可换成新一轮的编号。011、013、017 只含前两项。
+保留本地原始输出时，可用[核对脚本](../../scripts/kind/check-design.mjs)重算三个判据。下例使用 022，也可换成 019 或新一轮的编号。011、013、017 只含前两项。
 
 ```bash
-node scripts/kind/check-design.mjs .local/reports/k8s-design/019 deadline
-node scripts/kind/check-design.mjs .local/reports/k8s-design/019 grace
-node scripts/kind/check-design.mjs .local/reports/k8s-design/019 ttl
+node scripts/kind/check-design.mjs .local/reports/k8s-design/022 deadline
+node scripts/kind/check-design.mjs .local/reports/k8s-design/022 grace
+node scripts/kind/check-design.mjs .local/reports/k8s-design/022 ttl
 ```
 
 实验 1、3 未等待独立 S1 自行完成或 TTL 清理，也未模拟 Pending 较久后才开始运行的任务。实验 2 由脚本移除托管 S2 的删除保护。平台持久化结果、归还额度、移除保护的顺序和取消耗时待 08K 集成验证。

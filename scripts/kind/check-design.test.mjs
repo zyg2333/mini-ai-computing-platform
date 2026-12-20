@@ -96,7 +96,7 @@ test("a task first seen running with a deletion mark does not prove it ran befor
 
 const sync = "mini-ai-platform.io/result-sync";
 function ttl(t, { hold = 30000, delay = 60000, remaining = [sync], pods = [], ttlSeconds = 300,
-    deletedUID = "ttl", patchUID = "ttl", completeStatus = "True" } = {}) {
+    deletedUID = "ttl", patchUID = "ttl", completeStatus = "True", secondPod } = {}) {
     const { save, replay } = report(t, "ttl");
     const at = ms => new Date(Date.parse(startTime) + ms).toISOString();
     const metadata = { uid: "ttl", labels: { ...labels, "mini-ai-platform.io/managed-by": "mini-ai-platform",
@@ -121,7 +121,14 @@ function ttl(t, { hold = 30000, delay = 60000, remaining = [sync], pods = [], tt
     save("ttl.gone", { time: at(request + delay), jobs: [], pods: [] });
     const task = pod("ttl", "Succeeded");
     task.spec.containers[0].resources.requests["nvidia.com/gpu"] = "2";
-    return replay([["ADDED", task], ["DELETED", task, at(360500)]], [
+    const events = [["ADDED", task], ["DELETED", task, at(360500)]];
+    if (secondPod) {
+        const other = structuredClone(task);
+        other.metadata.uid = "second";
+        events.splice(1, 0, ["ADDED", other, at(1000)]);
+        if (secondPod !== "missing") events.push(["DELETED", other, at(secondPod)]);
+    }
+    return replay(events, [
         { type: "MODIFIED", time: at(60000), object: complete },
         { type: "MODIFIED", time: at(360600), object: held },
         { type: "DELETED", time: at(request + delay),
@@ -132,6 +139,17 @@ function ttl(t, { hold = 30000, delay = 60000, remaining = [sync], pods = [], tt
 test("a managed Job held for 30s after Pod removal can disappear up to 60s after patch", t => {
     const result = ttl(t);
     assert.equal(result.status, 0, result.stderr);
+});
+
+test("the hold starts only after every Pod of the managed Job has disappeared", t => {
+    const complete = ttl(t, { secondPod: 360900 });
+    assert.equal(complete.status, 0, complete.stderr);
+    const missing = ttl(t, { secondPod: "missing" });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /DELETED/);
+    const late = ttl(t, { secondPod: 361001 });
+    assert.equal(late.status, 1);
+    assert.match(late.stderr, /hold began before Pod deletion/);
 });
 
 test("TTL replay excludes foreground deletion, remaining Pods and missed time limits", t => {

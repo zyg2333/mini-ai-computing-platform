@@ -14,21 +14,29 @@ function assertJobPod(pod, job, expectedGPUs) {
     assert.equal(pod.spec.containers[0].resources.requests["nvidia.com/gpu"], expectedGPUs);
 }
 
+function readEvents(file) {
+    const history = read(file).split("\n").map(line => JSON.parse(line));
+    let previous = 0;
+    for (const { time } of history) {
+        assert.ok(Date.parse(time) >= previous, "missing or out-of-order observation time in " + file);
+        previous = Date.parse(time);
+    }
+    return history;
+}
+
 function podHistory(job, expectedGPUs) {
     const before = json(stage + ".before");
     assert.deepEqual(before.items, []);
     assert.ok(before.metadata.resourceVersion, "missing pre-create resourceVersion");
-    const history = read(stage + ".pods.jsonl").split("\n").map(line => JSON.parse(line));
-    assert.equal(history[0].type, "ADDED");
-    assert.equal(history.at(-1).type, "DELETED");
-    let previous = 0;
-    for (const { object: pod, time } of history) {
-        assert.ok(Date.parse(time) >= previous, "missing or out-of-order Pod observation time");
-        previous = Date.parse(time);
-        assertJobPod(pod, job, expectedGPUs);
-        assert.equal(pod.metadata.uid, history[0].object.metadata.uid, "unexpected replacement Pod");
+    const history = readEvents(stage + ".pods.jsonl");
+    for (const { object: pod } of history) assertJobPod(pod, job, expectedGPUs);
+    const byPod = Map.groupBy(history, event => event.object.metadata.uid);
+    if (stage !== "ttl") assert.equal(byPod.size, 1, "unexpected replacement Pod");
+    for (const events of byPod.values()) {
+        assert.equal(events[0].type, "ADDED");
+        assert.equal(events.at(-1).type, "DELETED");
+        for (const event of events.slice(1, -1)) assert.equal(event.type, "MODIFIED");
     }
-    for (const event of history.slice(1, -1)) assert.equal(event.type, "MODIFIED");
     return history;
 }
 
@@ -129,13 +137,10 @@ function ttl(job) {
     assert.deepEqual(updated.metadata.finalizers ?? [], []);
     assert.deepEqual(gone.jobs, []);
     assert.deepEqual(gone.pods, []);
-    const events = read("ttl.jobs.jsonl").split("\n").map(line => JSON.parse(line));
-    let previous = 0;
+    const events = readEvents("ttl.jobs.jsonl");
     for (const event of events) {
         assert.equal(event.object.metadata.uid, uid, "unexpected Job UID");
         assert.equal(event.type, event === events.at(-1) ? "DELETED" : "MODIFIED");
-        assert.ok(Date.parse(event.time) >= previous, "out-of-order Job observation time");
-        previous = Date.parse(event.time);
     }
     const marked = events.find(e => e.object.metadata.deletionTimestamp);
     assert.equal(marked?.object.metadata.deletionTimestamp, deletionTimestamp);
