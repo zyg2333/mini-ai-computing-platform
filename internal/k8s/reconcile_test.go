@@ -7,8 +7,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/zyg2333/mini-ai-computing-platform/internal/jobmanifest"
-
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -17,22 +15,6 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	ktesting "k8s.io/client-go/testing"
 )
-
-const (
-	namespace      = "mini-ai-gate"
-	managedByValue = "mini-ai-gate"
-	testTaskID     = "6681de48-9bf7-4fb4-a16c-6be2c2ed9eab"
-	testPrefix     = "mini-ai-t" + testTaskID + "-r"
-)
-
-func testIdentity(t *testing.T, round int64) jobmanifest.Identity {
-	t.Helper()
-	id, err := jobmanifest.NewIdentity(testTaskID, round, managedByValue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id
-}
 
 const expectedRunningJob = `[{"taskID":"6681de48-9bf7-4fb4-a16c-6be2c2ed9eab","round":1,"name":"mini-ai-t6681de48-9bf7-4fb4-a16c-6be2c2ed9eab-r1","state":"Running"}]`
 
