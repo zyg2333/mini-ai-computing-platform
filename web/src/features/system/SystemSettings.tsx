@@ -37,17 +37,23 @@ export function SystemSettings({ api }: { api: ApiClient }) {
       value: data.queuePolicy,
       name: queueNames[data.queuePolicy],
     },
-    {
-      kind: "放置规则",
-      flag: "placement",
-      value: data.placement,
-      name: placementNames[data.placement],
-    },
+    // Kubernetes 模式下节点由集群选择，启动时的 --placement 不起作用。
+    data.mode === "k8s"
+      ? { kind: "放置规则", flag: "placement", name: "由集群选择" }
+      : {
+          kind: "放置规则",
+          flag: "placement",
+          value: data.placement,
+          name: placementNames[data.placement],
+        },
   ];
   return (
     <ul className="system-settings" aria-label="启动设置">
       {settings.map(({ kind, flag, value, name }) => (
-        <li key={flag} title={`${kind} --${flag}=${value}`}>
+        <li
+          key={flag}
+          title={value ? `${kind} --${flag}=${value}` : `${kind} ${name}`}
+        >
           {name}
         </li>
       ))}

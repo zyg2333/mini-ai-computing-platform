@@ -39,7 +39,7 @@ mini-ai-computing-platform/
 │   ├── httpapi/                       路由、中间件、静态资源与契约测试
 │   ├── bench/                         随机负载、虚拟时钟、事件重放、指标与 Markdown 报告。RandomSeeds() 提供固定种子，testdata 放人工算例
 │   ├── jobmanifest/                   任务到 Job 的映射，派发与 REQ-008 示例共用
-│   └── k8s/                           Job 创建与认领、门禁删除保护移除、观测与只读对账。平台的 informer 和工作队列待接入
+│   └── k8s/                           Job 创建与认领、门禁删除保护移除、观测与只读对账；平台的集群连接、informer 与单 worker 工作队列（目前处理容量重算）
 ├── web/
 │   ├── src/api/                       契约生成的类型（提交 Git）与请求封装
 │   ├── src/features/                  按业务划分的组件与数据钩子，如 tasks、cluster

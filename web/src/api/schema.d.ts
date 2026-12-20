@@ -125,7 +125,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 获取各节点的槽位归属和资源汇总 */
+        /**
+         * 获取资源视图，形态随执行模式而定
+         * @description 模拟模式返回各节点的槽位归属和资源汇总（SlotCluster）。
+         *     Kubernetes 模式返回额度汇总、带平台 GPU 节点标签的节点和最近一次观测时间（QuotaCluster）。
+         *     前端按 `/api/system` 的 `mode` 判断执行模式。
+         */
         get: operations["getCluster"];
         put?: never;
         post?: never;
@@ -144,13 +149,45 @@ export interface components {
             changed: boolean;
             task: components["schemas"]["Task"];
         };
-        Cluster: {
+        Cluster: components["schemas"]["SlotCluster"] | components["schemas"]["QuotaCluster"];
+        /** @description 模拟模式的节点占用与汇总，全部在同一时刻读出 */
+        SlotCluster: {
             totalCapacity: number;
             totalFree: number;
             /** @description 空闲槽位最多的单个节点的空闲量 */
             maxNodeFree: number;
             /** @description 按节点名字节序排列 */
             nodes: components["schemas"]["Node"][];
+        };
+        /**
+         * @description Kubernetes 模式的资源视图。节点和容量来自最近一次完整的 Node 快照，
+         *     已放行额度在请求时从数据库读出。平台不掌握各节点的空闲量，节点由集群选择。
+         */
+        QuotaCluster: {
+            /** @description 合格节点的可分配 GPU 总量 */
+            totalAllocatable: number;
+            /** @description 已放行额度，即 RUNNING 任务的申请量之和 */
+            admitted: number;
+            /** @description 合格节点可分配总量减已放行额度。容量下降到已放行额度以下时为 0 */
+            remaining: number;
+            /** @description 合格节点中最大的单节点可分配量，没有合格节点时为 0 */
+            maxNodeAllocatable: number;
+            /**
+             * Format: date-time
+             * @description 最近一次根据完整的 Node 快照计算容量的时间
+             */
+            observedAt: string;
+            /** @description 带平台 GPU 节点标签的节点，按节点名字节序排列，可能为空 */
+            nodes: components["schemas"]["ObservedNode"][];
+        };
+        ObservedNode: {
+            name: string;
+            /** @description Node 的 Ready 条件是否为 True */
+            ready: boolean;
+            /** @description 是否为合格节点，即 Ready、带平台 GPU 节点标签且可分配 GPU 大于 0。只有合格节点提供额度 */
+            eligible: boolean;
+            /** @description `status.allocatable` 中的 `nvidia.com/gpu` */
+            allocatableGpus: number;
         };
         Node: {
             name: string;
@@ -273,6 +310,7 @@ export interface components {
             schemaVersion: number;
             mode: components["schemas"]["ExecutionMode"];
             queuePolicy: components["schemas"]["QueuePolicy"];
+            /** @description 启动时的 `--placement`。Kubernetes 模式下节点由集群选择，此字段不适用 */
             placement: components["schemas"]["PlacementPolicy"];
         };
         /**
@@ -598,7 +636,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 节点占用与汇总，全部在同一时刻读出 */
+            /** @description 资源视图 */
             200: {
                 headers: {
                     [name: string]: unknown;

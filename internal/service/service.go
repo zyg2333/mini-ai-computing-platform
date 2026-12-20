@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,6 +27,8 @@ type Service struct {
 	startupLog *slog.Logger
 	now        func() time.Time
 	newID      func() (string, error)
+	// capacity is the latest Node observation in Kubernetes mode.
+	capacity atomic.Pointer[domain.ClusterCapacity]
 }
 
 type Option func(*Service)
@@ -72,6 +76,7 @@ func (s *Service) Start(ctx context.Context, mode domain.ExecutionMode, topology
 }
 
 // Resume starts an existing platform. It returns false without initializing a fresh database.
+// In Kubernetes mode it only checks the mode, so it can run before the cluster is observed.
 func (s *Service) Resume(ctx context.Context, mode domain.ExecutionMode, topology domain.Topology) (bool, error) {
 	return s.start(ctx, mode, topology, false)
 }
@@ -89,11 +94,20 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 		if stored != "" && stored != mode {
 			return fmt.Errorf("%w（指定 %q，已记录 %q）", ErrModeMismatch, mode, stored)
 		}
-		if mode != domain.ModeSim {
-			return fmt.Errorf("执行模式 %q 尚未实现", mode)
-		}
 		if stored == "" && !initialize {
 			return nil
+		}
+		started = true
+		if mode == domain.ModeK8s {
+			// Kubernetes mode neither saves nor reconciles a topology. Capacity
+			// comes from the Node observation, which must precede the first write.
+			if stored != "" {
+				return nil
+			}
+			if s.capacity.Load() == nil {
+				return errors.New("集群容量尚未初始化")
+			}
+			return tx.Initialize(ctx, mode, nil)
 		}
 		if stored == "" {
 			err = tx.Initialize(ctx, mode, topology)
@@ -103,7 +117,6 @@ func (s *Service) start(ctx context.Context, mode domain.ExecutionMode, topology
 		if err != nil {
 			return err
 		}
-		started = true
 		return s.schedule(ctx, tx, s.now().UTC(), nil)
 	})
 	if err != nil {
@@ -121,6 +134,39 @@ func loggedCapacity(capacity int) string {
 		return "none"
 	}
 	return strconv.Itoa(capacity)
+}
+
+// UpdateCapacity replaces the capacity with one computed from a complete Node snapshot.
+func (s *Service) UpdateCapacity(ctx context.Context, capacity domain.ClusterCapacity) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	capacity.Nodes = slices.Clone(capacity.Nodes)
+	s.capacity.Store(&capacity)
+	return nil
+}
+
+// QuotaCluster is the Kubernetes-mode resource view: the latest Node
+// observation and the GPUs held by admitted tasks.
+type QuotaCluster struct {
+	Capacity domain.ClusterCapacity
+	Admitted int
+}
+
+// Remaining never drops below zero, even after capacity falls under the admitted quota.
+func (c QuotaCluster) Remaining() int {
+	return max(c.Capacity.TotalAllocatable()-c.Admitted, 0)
+}
+
+func (s *Service) QuotaCluster(ctx context.Context) (QuotaCluster, error) {
+	capacity := s.capacity.Load()
+	if capacity == nil {
+		return QuotaCluster{}, &InternalError{cause: errors.New("cluster capacity is not initialized")}
+	}
+	admitted, err := s.db.AdmittedGPUs(ctx)
+	if err != nil {
+		return QuotaCluster{}, &InternalError{cause: err}
+	}
+	return QuotaCluster{Capacity: *capacity, Admitted: admitted}, nil
 }
 
 func (s *Service) NodeOccupancy(ctx context.Context) ([]domain.NodeOccupancy, error) {

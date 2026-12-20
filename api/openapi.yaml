@@ -177,10 +177,14 @@ paths:
   /api/cluster:
     get:
       operationId: getCluster
-      summary: 获取各节点的槽位归属和资源汇总
+      summary: 获取资源视图，形态随执行模式而定
+      description: |
+        模拟模式返回各节点的槽位归属和资源汇总（SlotCluster）。
+        Kubernetes 模式返回额度汇总、带平台 GPU 节点标签的节点和最近一次观测时间（QuotaCluster）。
+        前端按 `/api/system` 的 `mode` 判断执行模式。
       responses:
         "200":
-          description: 节点占用与汇总，全部在同一时刻读出
+          description: 资源视图
           content:
             application/json:
               schema:
@@ -208,7 +212,12 @@ components:
         task:
           $ref: "#/components/schemas/Task"
     Cluster:
+      oneOf:
+        - $ref: "#/components/schemas/SlotCluster"
+        - $ref: "#/components/schemas/QuotaCluster"
+    SlotCluster:
       type: object
+      description: 模拟模式的节点占用与汇总，全部在同一时刻读出
       required: [totalCapacity, totalFree, maxNodeFree, nodes]
       additionalProperties: false
       properties:
@@ -228,6 +237,56 @@ components:
           description: 按节点名字节序排列
           items:
             $ref: "#/components/schemas/Node"
+    QuotaCluster:
+      type: object
+      description: |
+        Kubernetes 模式的资源视图。节点和容量来自最近一次完整的 Node 快照，
+        已放行额度在请求时从数据库读出。平台不掌握各节点的空闲量，节点由集群选择。
+      required: [totalAllocatable, admitted, remaining, maxNodeAllocatable, observedAt, nodes]
+      additionalProperties: false
+      properties:
+        totalAllocatable:
+          type: integer
+          minimum: 0
+          description: 合格节点的可分配 GPU 总量
+        admitted:
+          type: integer
+          minimum: 0
+          description: 已放行额度，即 RUNNING 任务的申请量之和
+        remaining:
+          type: integer
+          minimum: 0
+          description: 合格节点可分配总量减已放行额度。容量下降到已放行额度以下时为 0
+        maxNodeAllocatable:
+          type: integer
+          minimum: 0
+          description: 合格节点中最大的单节点可分配量，没有合格节点时为 0
+        observedAt:
+          type: string
+          format: date-time
+          description: 最近一次根据完整的 Node 快照计算容量的时间
+        nodes:
+          type: array
+          description: 带平台 GPU 节点标签的节点，按节点名字节序排列，可能为空
+          items:
+            $ref: "#/components/schemas/ObservedNode"
+    ObservedNode:
+      type: object
+      required: [name, ready, eligible, allocatableGpus]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        ready:
+          type: boolean
+          description: Node 的 Ready 条件是否为 True
+        eligible:
+          type: boolean
+          description: 是否为合格节点，即 Ready、带平台 GPU 节点标签且可分配 GPU 大于 0。只有合格节点提供额度
+        allocatableGpus:
+          type: integer
+          minimum: 0
+          description: "`status.allocatable` 中的 `nvidia.com/gpu`"
     Node:
       type: object
       required: [name, capacity, free, slots]
@@ -499,7 +558,9 @@ components:
         queuePolicy:
           $ref: "#/components/schemas/QueuePolicy"
         placement:
-          $ref: "#/components/schemas/PlacementPolicy"
+          allOf:
+            - $ref: "#/components/schemas/PlacementPolicy"
+          description: 启动时的 `--placement`。Kubernetes 模式下节点由集群选择，此字段不适用
     ExecutionMode:
       type: string
       enum: [sim, k8s]

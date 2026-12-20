@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/jobmanifest"
 )
 
 type Config struct {
@@ -23,6 +24,12 @@ type Config struct {
 	Topology domain.Topology
 	Mode     domain.ExecutionMode
 	Policies domain.SchedulingPolicies
+	// Kubernetes mode only. The required context is checked after the mode.
+	KubeContext string
+	Namespace   string
+	RunSeconds  int64
+	// Explicit records the flags given on the command line.
+	Explicit map[string]bool
 }
 
 func Parse(args []string) (Config, error) {
@@ -34,6 +41,9 @@ func Parse(args []string) (Config, error) {
 	flags.StringVar(&cfg.WebDir, "web-dir", "", "static web directory containing index.html (empty for API only)")
 	logLevel := flags.String("log-level", "info", "minimum runtime log level (debug, info, warn, error)")
 	nodes := flags.String("nodes", "node-a:4,node-b:2", "comma-separated node names and GPU capacities (name:capacity)")
+	flags.StringVar(&cfg.KubeContext, "kube-context", "", "kubeconfig context to use, required with --mode=k8s")
+	flags.StringVar(&cfg.Namespace, "namespace", "mini-ai-platform", "namespace of the platform's Jobs with --mode=k8s")
+	flags.Int64Var(&cfg.RunSeconds, "run-seconds", 60, "seconds each task runs with --mode=k8s")
 	defaults := domain.DefaultSchedulingPolicies()
 	mode, queue, placement := string(domain.ModeSim), string(defaults.Queue), string(defaults.Placement)
 	choices := []struct {
@@ -59,11 +69,19 @@ func Parse(args []string) (Config, error) {
 	if flags.NArg() != 0 {
 		return Config{}, fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
+	cfg.Explicit = make(map[string]bool)
+	flags.Visit(func(f *flag.Flag) { cfg.Explicit[f.Name] = true })
 	if cfg.Addr == "" || cfg.DBPath == "" {
 		return Config{}, errors.New("--addr and --db must not be empty")
 	}
 	if err := cfg.LogLevel.UnmarshalText([]byte(*logLevel)); err != nil {
 		return Config{}, fmt.Errorf("invalid --log-level: %w", err)
+	}
+	if !dnsLabel.MatchString(cfg.Namespace) {
+		return Config{}, fmt.Errorf("--namespace=%q 不符合 DNS-1123 label 规则", cfg.Namespace)
+	}
+	if err := jobmanifest.ValidateRunSeconds(cfg.RunSeconds); err != nil {
+		return Config{}, fmt.Errorf("--run-seconds=%d 无效，须为正整数且加上 60 秒截止余量后不溢出", cfg.RunSeconds)
 	}
 	topology, err := parseTopology(*nodes)
 	if err != nil {

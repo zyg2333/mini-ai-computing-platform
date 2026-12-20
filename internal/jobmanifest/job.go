@@ -89,6 +89,14 @@ const (
 
 const deadlineSlack = 60
 
+// ValidateRunSeconds checks that the deadline, run seconds plus 60, fits in an int64.
+func ValidateRunSeconds(seconds int64) error {
+	if seconds < 1 || seconds > math.MaxInt64-deadlineSlack {
+		return errors.New("run seconds must be positive and leave room for the deadline")
+	}
+	return nil
+}
+
 func NewJob(task Task, params Parameters, form Form) (*batchv1.Job, error) {
 	id, err := NewIdentity(task.ID, task.Round, params.ManagedBy)
 	if err != nil {
@@ -109,8 +117,8 @@ func NewJob(task Task, params Parameters, form Form) (*batchv1.Job, error) {
 	if task.Name == "" {
 		return nil, errors.New("task name is required")
 	}
-	if params.RunSeconds < 1 || params.RunSeconds > math.MaxInt64-deadlineSlack {
-		return nil, errors.New("run seconds must be positive and leave room for the deadline")
+	if err := ValidateRunSeconds(params.RunSeconds); err != nil {
+		return nil, err
 	}
 	if params.Image == "" {
 		return nil, errors.New("container image is required")

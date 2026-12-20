@@ -29,6 +29,16 @@ func (t *Tx) InsertTask(ctx context.Context, task domain.Task) error {
 	})
 }
 
+// AdmittedGPUs sums the GPUs requested by admitted tasks still holding quota.
+func (s *Store) AdmittedGPUs(ctx context.Context) (int, error) {
+	var admitted int
+	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(SUM(requested_gpus), 0) FROM tasks WHERE status = ?", domain.Running).Scan(&admitted)
+	if err != nil {
+		return 0, fmt.Errorf("read admitted GPUs: %w", err)
+	}
+	return admitted, nil
+}
+
 func (t *Tx) Queue(ctx context.Context) ([]domain.Task, error) {
 	return t.queryTasks(ctx, " WHERE status = ? ORDER BY submission_seq", domain.Queued)
 }

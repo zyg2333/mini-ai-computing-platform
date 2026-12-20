@@ -146,7 +146,7 @@ export function queryTaskPage(
   };
 }
 
-type Cluster = components["schemas"]["Cluster"];
+type Cluster = components["schemas"]["SlotCluster"];
 
 /** 按 `名称:容量` 生成全部空闲的节点占用。 */
 export function freeCluster(...nodes: [string, number][]): Cluster {
@@ -165,6 +165,36 @@ export function freeCluster(...nodes: [string, number][]): Cluster {
         taskName: null,
       })),
     })),
+  };
+}
+
+type QuotaCluster = components["schemas"]["QuotaCluster"];
+type ObservedNode = components["schemas"]["ObservedNode"];
+
+/** 按 `名称:可分配量:Ready` 生成 Kubernetes 模式的资源视图，合格与否按规则推出。 */
+export function quotaCluster(
+  nodes: [string, number, boolean][],
+  {
+    admitted = 0,
+    // 本地时间，与 startPollingClock 同一天。
+    observedAt = new Date(2026, 0, 1, 9, 4, 58).toISOString(),
+  } = {},
+): QuotaCluster {
+  const observed: ObservedNode[] = nodes.map(([name, gpus, ready]) => ({
+    name,
+    ready,
+    eligible: ready && gpus > 0,
+    allocatableGpus: gpus,
+  }));
+  const eligible = observed.filter((node) => node.eligible);
+  const total = eligible.reduce((sum, node) => sum + node.allocatableGpus, 0);
+  return {
+    totalAllocatable: total,
+    admitted,
+    remaining: Math.max(total - admitted, 0),
+    maxNodeAllocatable: Math.max(0, ...eligible.map((n) => n.allocatableGpus)),
+    observedAt,
+    nodes: observed,
   };
 }
 

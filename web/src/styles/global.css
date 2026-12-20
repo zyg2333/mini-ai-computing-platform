@@ -176,6 +176,11 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Kubernetes 模式多一项额度数字。 */
+.overview dl.quota-overview {
+  grid-template-columns: repeat(6, 1fr);
+}
+
 .query-time {
   color: var(--muted);
   font-size: 0.8125rem;
@@ -324,6 +329,29 @@ body {
 /* 用正文色描边，与任意任务底色都能区分。 */
 .slot.slot-changed {
   outline: 2px solid var(--ink);
+}
+
+/* 不合格的节点不提供额度，整行弱化，合格节点在列表中更醒目。 */
+.node-quota .ant-table {
+  font-variant-numeric: tabular-nums;
+}
+
+.node-quota .node-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* 节点名之外的列按内容取宽，不断行。 */
+.node-quota th.ant-table-cell,
+.node-quota td.ant-table-cell:not(:first-child) {
+  white-space: nowrap;
+}
+
+.node-quota .node-ineligible > td,
+.node-quota .node-ineligible .node-name,
+.node-quota .node-ineligible .ant-badge-status-text {
+  color: var(--muted);
+  font-weight: 400;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -549,6 +577,17 @@ body {
   }
 
   .overview dl > div:nth-child(n + 4) {
+    grid-column: span 3;
+  }
+
+  /* 窄屏下“可分配 GPU”表头折成两行，把宽度留给节点名。 */
+  .node-quota th.ant-table-cell:nth-child(3) {
+    white-space: normal;
+    word-break: keep-all;
+  }
+
+  /* 四项额度两两一行，任务计数单独一行。 */
+  .overview dl.quota-overview > div {
     grid-column: span 3;
   }
 }

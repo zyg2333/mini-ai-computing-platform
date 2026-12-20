@@ -57,15 +57,16 @@ func WatchResources(parent context.Context, client kubernetes.Interface, namespa
 	}
 
 	core := client.CoreV1().RESTClient()
+	nodes, jobs, pods := observedScopes(namespace, managedBy)
 	var ready []cache.DoneChecker
 	for _, target := range []struct {
 		client                        cache.Getter
 		resource, namespace, selector string
 		object                        runtime.Object
 	}{
-		{core, "nodes", "", GPUNodeLabel + "=true", &corev1.Node{}},
-		{client.BatchV1().RESTClient(), "jobs", namespace, managedSelector(managedBy), &batchv1.Job{}},
-		{core, "pods", namespace, managedSelector(managedBy), &corev1.Pod{}},
+		{core, "nodes", nodes.namespace, nodes.selector, &corev1.Node{}},
+		{client.BatchV1().RESTClient(), "jobs", jobs.namespace, jobs.selector, &batchv1.Job{}},
+		{core, "pods", pods.namespace, pods.selector, &corev1.Pod{}},
 	} {
 		var informer cache.SharedInformer
 		lw := cache.NewFilteredListWatchFromClient(target.client, target.resource, target.namespace, func(opts *metav1.ListOptions) {
@@ -134,7 +135,7 @@ func writeNotification(out io.Writer, event watch.EventType, obj any) error {
 }
 
 func gpuCount(resources corev1.ResourceList) string {
-	value, ok := resources["nvidia.com/gpu"]
+	value, ok := resources[gpuResource]
 	if !ok {
 		return "-"
 	}
