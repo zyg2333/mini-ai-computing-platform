@@ -15,7 +15,7 @@
 | PR 展示核心改动与验证 | 已完成 | [PR #3（核心调度、任务生命周期与控制台）](https://github.com/zyg2333/mini-ai-computing-platform/pull/3) · [PR #5（并发一致性与拓扑恢复）](https://github.com/zyg2333/mini-ai-computing-platform/pull/5) · [PR #6（离线调度基准）](https://github.com/zyg2333/mini-ai-computing-platform/pull/6) · [PR #7（Kubernetes 设计与 Job 映射）](https://github.com/zyg2333/mini-ai-computing-platform/pull/7) | REQ-009 |
 | README | 已完成 | 本文档（[快速开始](#快速开始) · [架构](#架构) · [技术选型](#技术选型) · [测试方法](#测试方法) · [已知限制](#已知限制与未完成项)） | REQ-010 |
 | 普通开发环境复现 | 部分完成 | [本地工具链](#本地工具链) · [使用指南](docs/guide.md)（Docker 路径与一键演示脚本未开始） | REQ-010、REQ-017 |
-| 可运行的系统 | 已完成 | [本地工具链](#本地工具链) · [操作走查](docs/guide.md#操作走查) | REQ-001–REQ-006、REQ-010、REQ-012–REQ-017 |
+| 可运行的系统 | 已完成 | [本地工具链](#本地工具链) · [操作走查](docs/guide.md#操作走查) | REQ-001–REQ-006、REQ-010、REQ-012–REQ-016 |
 | 自动化测试 | 部分完成 | [测试方法](#测试方法) · [CI 工作流](.github/workflows/ci.yml) · [任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md)（需求验证对照表未开始） | REQ-007、REQ-018、REQ-019 |
 | Kubernetes 设计说明 | 部分完成 | [Kubernetes 设计说明](docs/k8s-design.md) · [独立 Job YAML](docs/k8s-design.md#独立示例)（正文与 YAML 已完成，开篇摘要与分工图未开始） | REQ-008 |
 | AI 使用说明 | 未开始 | — | REQ-011 |
@@ -59,22 +59,22 @@ flowchart LR
     Console --> API["HTTP API（httpapi）"]
     API --> Service["服务与调度器（service / scheduler）"]
     Service --> SQLite["SQLite（store）"]
-    Service -. "进行中：Kubernetes 执行模式" .-> K8s["Kubernetes 集群（jobmanifest / k8s）"]
+    Service -. "进行中：Kubernetes 执行模式" .-> K8s["Kubernetes 集群"]
 ```
 
 - **模块化单体**：单仓库、根目录单 Go 模块、单进程同端口同时提供 HTTP API 和前端静态资源（`cmd/platform` 组装依赖），便于本地单实例演示与部署。
 - **调度器纯计算**：`scheduler` 只读取显式传入的领域快照、策略、当前时刻与预留，直接或间接不依赖 SQL、HTTP 或 Kubernetes 客户端；在线模拟与离线调度基准（`bench`）共用同一套纯调度器。
 - **单写事务**：`service` 持有进程内写锁并划定事务范围，`store` 通过单连接 SQLite（WAL、外键约束、`synchronous=FULL`、`BEGIN IMMEDIATE`）在同一写事务内完成终态更新、槽位归还、队列重调度与事件历史记录，保障不变量一致。
-- **接口与扩展边界**：`httpapi` 映射请求并按 [OpenAPI 契约](api/openapi.yaml) 校验响应；`jobmanifest` 提供纯函数的离线 Job 映射，供设计示例与后续集群派发共用；集群访问模块 `k8s` 将通过入口注入接口或回调与 `service` 协作，不直接读写平台数据库。
+- **接口与扩展边界**：`httpapi` 将请求映射为服务操作、转换 HTTP 响应并单独处理静态资源，真实路由响应在契约测试中按 [OpenAPI 契约](api/openapi.yaml) 校验；`jobmanifest` 提供纯函数的离线 Job 映射，供设计示例与后续集群派发共用；集群访问模块 `k8s` 将通过入口注入接口或回调与 `service` 协作，不直接读写平台数据库。
 
-完整模块依赖与一致性规则见[系统架构](docs/architecture.md#1-决策状态)与[目录规划](docs/project-structure.md)。
+完整决策状态、模块依赖与一致性规则见[系统架构](docs/architecture.md)（[§1 决策状态](docs/architecture.md#1-决策状态) · [§2 后端模块与依赖](docs/architecture.md#2-后端模块与依赖)）与[目录规划](docs/project-structure.md)。
 
 ## 技术选型
 
 | 维度 | 选择 | 理由 | 放弃的方案（文档已记载） |
 |---|---|---|---|
-| 后端形态 | Go 模块化单体（单 Go 模块、标准库 `net/http` / `flag` / `slog` / `testing`） | 单实例即可在本地完成演示，任务状态与资源更新易于放在同一事务内；纯调度器与外围解耦并可被离线基准直接复用；优先使用标准库减少外部依赖 | 独立常驻执行器进程（架构与目录规划明确由 `cmd/platform` 组装，不单拆常驻进程）；`testify` 断言库与 `golangci-lint`（改用标准库 `testing`/`httptest` 与 `go.mod` 锁定的 `staticcheck`） |
-| 数据存储 | 纯 Go 驱动的 SQLite（`modernc.org/sqlite`，单连接 + WAL + `BEGIN IMMEDIATE`） | 本地持久化，省去单独部署数据库；纯 Go 驱动使构建和运行无需 C 编译器；单连接配 `BEGIN IMMEDIATE` 与进程内写锁保证写事务串行化，连接封装在 `store` 内部便于后续独立调整 | 单独部署外部数据库服务（增加本地复现门槛）；SQLite `:memory:` 内存库（测试也不采用，因其不支持 WAL、行为与真实文件不同）；读写分离连接池（暂不拆分，待确有并发读需求时仅在存储层内调整） |
+| 后端形态 | Go 模块化单体（单 Go 模块、标准库 `net/http` / `flag` / `slog` / `testing`） | 单实例即可在本地完成演示，任务状态与资源更新易于放在同一事务内；纯调度器与外围解耦并可被离线基准直接复用；优先使用标准库减少外部依赖 | 独立常驻执行器进程（目录规划明确由 `cmd/platform` 组装，不单独创建常驻执行器进程）；`testify` 断言库与 `golangci-lint`（改用标准库 `testing`/`httptest` 与 `go.mod` 锁定的 `staticcheck`） |
+| 数据存储 | 纯 Go 驱动的 SQLite（`modernc.org/sqlite`，单连接 + WAL + `BEGIN IMMEDIATE`） | 本地持久化，省去单独部署数据库；纯 Go 驱动使构建和运行无需 C 编译器；单连接配 `BEGIN IMMEDIATE` 与进程内写锁保证写事务串行化，连接封装在 `store` 内部便于后续独立调整 | SQLite `:memory:` 内存库（测试也不采用，因其不支持 WAL、行为与真实文件不同）；读写分离连接池（暂不拆分，待确有并发读需求时仅在存储层内调整） |
 | 前端技术栈 | React + TypeScript（strict）+ Vite + Ant Design + TanStack Query | Vite 提供开发代理与静态构建；TanStack Query 管理服务端查询、轮询和失效刷新；Ant Design 覆盖表格、表单、抽屉、提示与确认框（全部组件接入后 JS 产物约 1.06 MB / gzip 338 kB，本机托管可接受） | 前端路由 React Router 与独立任务详情页（确认详情在单页控制台抽屉中展示，出现独立 URL 需求后再加路由）；额外状态管理库与测试 mock 库 MSW（前端测试通过注入桩 `fetch` 模拟后端） |
 | 接口契约 | [api/openapi.yaml](api/openapi.yaml) + `openapi-typescript` + `openapi-fetch`，Go 端手写并用 `kin-openapi` 契约测试 | 契约作为前后端唯一事实来源，前端调用路径、参数与响应受生成类型约束，Go 端真实路由响应在测试中按同一契约校验，防止契约与实现漂移 | `oapi-codegen` 生成 Go 服务端代码（Go handler 与类型保持手写）；Spectral 与 Redocly 校验工具 |
 | 默认调度策略 | 可运行优先（`runnable-first`）+ Best Fit（`best-fit`），支持启动参数切换 | 离线调度基准在 `4+2` 和 `8+8+4+2` 两种拓扑、5 个固定种子上表明：可运行优先相对严格先来在平均等待、最大等待与全部完成用时三项均更短；Best Fit 在 `8+8+4+2` 的平均等待上 5 个种子均优于 First Fit，其余指标无一致差异。详见[离线调度基准证据](docs/evidence/scheduling-benchmark.md#策略取舍与适用边界) | 作为默认策略的严格先来 `strict-fifo`（三项等待与完成指标均劣于可运行优先）、First Fit（较大拓扑平均等待劣于 Best Fit 且依赖节点命名顺序），以及在线维护节点保护预留（仅离线基准比较，相对可运行优先无一致优势） |
@@ -116,9 +116,9 @@ flowchart LR
   - **下一步**：新增多阶段 Dockerfile、命名卷启动说明与容器冒烟测试并接入 CI；单二进制内嵌静态资源留待最终交付前评估。
 - **部分评审材料与演示脚本尚未交付（未开始）**：AI 使用说明、需求验证对照表、Kubernetes 设计说明开篇摘要与分工图以及一键六场景演示脚本尚未完成。
   - **原因**：分步交付，优先重构入口文档并保留完整操作指南。
-  - **风险**：当前核对 AI 参与记录、逐需求测试映射或执行无按钮终态重试场景（如重复完成与不存在任务）需要直接查阅设计正文、证据文档或手工调用 API。
+  - **风险**：当前核对 AI 参与记录、逐需求测试映射或执行无页面按钮的接口场景（如重复完成与操作不存在的任务）需要直接查阅设计正文、证据文档或手工调用 API。
   - **下一步**：依次补齐 AI 使用说明、Kubernetes 设计说明摘要、需求验证对照表和一键演示脚本，并在完成度表同步更新入口。
-- **SQLite 轮询与写入并发读延迟（未测量）**：任务可靠性验证覆盖了单机并发完成/取消、事务回滚、重启恢复和四种植入缺陷，但未测量多客户端轮询与写入并发时的 SQLite 读延迟，也未覆盖进程强杀、断电及 HTTP/页面层并发（见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)）。
+- **SQLite 轮询与写入并发读延迟（未测量）**：任务可靠性验证覆盖了单机并发完成/取消、事务回滚、重启恢复和四种植入缺陷，但未测量多客户端轮询与写入并发时的 SQLite 读延迟，也未覆盖进程强杀、断电、并发提交及 HTTP/页面层并发（见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)）。
   - **原因**：当前存储使用单连接 SQLite 简化写串行化；接入 Kubernetes 观测回调后才会出现第二个持续写入者，届时压测更具代表性。
   - **风险**：在大量历史任务和高频轮询叠加持续写入时，单连接可能抬高查询读延迟。
   - **下一步**：接入集群观测回调后执行并发读延迟实验（10,000 项任务、1 个写入者、3 个每秒轮询读者、60 秒，目标 P95 低于 100 ms）；若需改用多连接或只读连接池，重新验证并发终态一致性。
