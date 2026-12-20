@@ -18,6 +18,8 @@ import (
 	"github.com/zyg2333/mini-ai-computing-platform/internal/jobmanifest"
 )
 
+const dispatchRound = 1
+
 func (o *Observer) Enqueue(taskID string) {
 	if taskID != "" {
 		o.queue.Add(workItem{taskID: taskID})
@@ -29,7 +31,7 @@ func (o *Observer) syncTask(id string) error {
 	// against the stored task again before accepting any observation.
 	params := jobmanifest.DefaultParameters()
 	params.Namespace, params.RunSeconds = o.cfg.Namespace, o.cfg.RunSeconds
-	identity, err := jobmanifest.NewIdentity(id, 1, params.ManagedBy)
+	identity, err := jobmanifest.NewIdentity(id, dispatchRound, params.ManagedBy)
 	if err != nil {
 		o.cfg.Logger.WarnContext(o.ctx, "ignoring invalid task label", "task", id, "error", err)
 		return nil
@@ -106,7 +108,7 @@ func observeJob(identity jobmanifest.Identity, job *batchv1.Job) (*domain.Observ
 		return nil, fmt.Errorf("unexpected identity for Job %s (name %s, UID %s)", identity.Name, job.Name, job.UID)
 	}
 	observed := &domain.ObservedJob{
-		Round: 1, UID: string(job.UID), Deleting: job.DeletionTimestamp != nil,
+		Round: dispatchRound, UID: string(job.UID), Deleting: job.DeletionTimestamp != nil,
 		Protected: slices.Contains(job.Finalizers, jobmanifest.ResultFinalizer),
 	}
 	for _, condition := range job.Status.Conditions {

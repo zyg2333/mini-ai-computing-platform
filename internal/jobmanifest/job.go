@@ -8,6 +8,7 @@ import (
 	"math"
 	"regexp"
 	"strconv"
+	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -53,9 +54,21 @@ type Identity struct {
 
 var taskIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
+const jobPrefix = "mini-ai-t"
+
 // JobName is the deterministic name for an admitted task and its round.
 func JobName(taskID string, round int64) string {
-	return "mini-ai-t" + taskID + "-r" + strconv.FormatInt(round, 10)
+	return jobPrefix + taskID + "-r" + strconv.FormatInt(round, 10)
+}
+
+// TaskIDFromJobName is a routing hint only. The caller must still check
+// ownership labels and UID before accepting an observation.
+func TaskIDFromJobName(name string, round int64) string {
+	id, _, _ := strings.Cut(strings.TrimPrefix(name, jobPrefix), "-r")
+	if !taskIDPattern.MatchString(id) || JobName(id, round) != name {
+		return ""
+	}
+	return id
 }
 
 // NewIdentity validates the name and ownership labels for one execution round.

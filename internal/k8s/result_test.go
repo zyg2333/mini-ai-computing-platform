@@ -25,6 +25,45 @@ import (
 
 const protection = "mini-ai-platform.io/result-sync"
 
+func TestTerminalTaskWarnsWhenSameNameJobHasWrongTaskLabel(t *testing.T) {
+	for _, label := range []string{"", "00000000-0000-4000-8000-000000000002"} {
+		t.Run("label="+label, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logs bytes.Buffer
+				job := completedJob()
+				const key = "mini-ai-platform.io/task-id"
+				if label == "" {
+					delete(job.Labels, key)
+				} else {
+					job.Labels[key] = label
+				}
+				svc, client, o := cachedDispatch(t, slog.New(slog.NewTextHandler(&logs, nil)), job)
+				// Terminal tasks are absent from active scans. Only the Job event
+				// can route this conflict to the task whose name is occupied.
+				original := &domain.ObservedJob{UID: "job-A", Round: 1, Result: domain.Completed}
+				if _, err := svc.SyncTask(t.Context(), taskID, domain.TaskObservation{Job: original}); err != nil {
+					t.Fatal(err)
+				}
+				before := servicetest.ReadSnapshot(t, svc)
+				o.RunWorker()
+				synctest.Wait()
+				o.Stop()
+				if !bytes.Contains(logs.Bytes(), []byte("level=WARN")) || !bytes.Contains(logs.Bytes(), []byte(taskID)) {
+					t.Fatalf("missing ownership warning for the original task: %s", logs.String())
+				}
+				if !reflect.DeepEqual(servicetest.ReadSnapshot(t, svc), before) {
+					t.Fatal("conflicting Job changed the terminal task")
+				}
+				for _, a := range client.Actions() {
+					if a.GetVerb() != "watch" && a.GetVerb() != "list" {
+						t.Fatalf("unexpected cluster request: %v", a)
+					}
+				}
+			})
+		})
+	}
+}
+
 func TestProtectionRetryDoesNotRepeatCompletion(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
@@ -215,6 +254,9 @@ func TestOnlyTerminalConditionsOfTheRecordedJobReleaseQuota(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				var logs bytes.Buffer
 				job := managedJob()
+				if tc.want == domain.Running {
+					job.Finalizers = []string{protection}
+				}
 				if tc.replacement {
 					job.UID = "job-B"
 				}

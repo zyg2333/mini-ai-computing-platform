@@ -276,6 +276,14 @@ func (o *Observer) enqueueObject(obj any) {
 	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 		obj = tombstone.Obj
 	}
+	// Route a same-name Job to the original task even if its task label
+	// changed. The worker checks the labels against the expected identity.
+	if job, ok := obj.(*batchv1.Job); ok {
+		if id := jobmanifest.TaskIDFromJobName(job.Name, dispatchRound); id != "" {
+			o.Enqueue(id)
+			return
+		}
+	}
 	if meta, ok := obj.(metav1.Object); ok {
 		o.Enqueue(meta.GetLabels()[taskIDLabel])
 	}
