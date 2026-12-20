@@ -26,3 +26,4 @@
 ## Comments
 
 - 来自 03：容器冒烟可复用 Makefile 的 `$(IMAGE)`（mini-ai-computing-platform）和 `$(GIT_VERSION)`（在配方的 shell 中求值），映射容器端口 8080，挂专用命名卷到 `/data`。预演中重建后立即请求曾遇到连接重置（curl 56），两次启动都要在有限时间内轮询 `/healthz` 至 200，覆盖拒绝连接和连接重置。
+- 来自 03：上文的 `GIT_VERSION` 已更名为 `GIT_VERSION_SHELL_EXPR`。在 Makefile 配方中用 `version=$(GIT_VERSION_SHELL_EXPR) || exit 1` 取值，后续命令在同一 shell 中用 `"$$version"` 读取版本。

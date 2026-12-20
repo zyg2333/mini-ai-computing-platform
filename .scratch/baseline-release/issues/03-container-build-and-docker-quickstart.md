@@ -35,3 +35,4 @@
 - 留给 06（已同步至目标工单）：容器冒烟可复用 Makefile 的 `$(IMAGE)`（mini-ai-computing-platform）和 `$(GIT_VERSION)`（在配方的 shell 中求值），映射容器端口 8080，挂专用命名卷到 `/data`。预演中重建后立即请求曾遇到连接重置（curl 56），两次启动都要在有限时间内轮询 `/healthz` 至 200，覆盖拒绝连接和连接重置。
 - 留给 07（已同步至目标工单）：Docker 路径已交付。交付演示脚本时，把 README 的“普通开发环境复现”改为“已完成”，保留 Docker 和本地工具链入口，替换“一键演示脚本未开始”的说明。
 - 留给 08（已同步至目标工单）：本次仅在实现提交上传入示例版本预演。打标签后仍需在干净克隆检出 `v0.1.0`，原样执行 README 两条 Docker 命令完成验收例 3。先确认端口 8080、容器名 `mini-ai` 和卷名 `mini-ai-data` 可用，重建时保留该卷，等健康检查恢复 200 后按原任务 ID 核对，结束时只清理本次资源。
+- 留给 06（已同步至目标工单）：上文的 `GIT_VERSION` 已更名为 `GIT_VERSION_SHELL_EXPR`。在 Makefile 配方中用 `version=$(GIT_VERSION_SHELL_EXPR) || exit 1` 取值，后续命令在同一 shell 中用 `"$$version"` 读取版本。

@@ -4,7 +4,7 @@ GO_FMT_DIRS := ./cmd ./internal
 PLATFORM_BIN := .local/bin/platform
 WEB_DIST := web/dist
 IMAGE := mini-ai-computing-platform
-GIT_VERSION = $$(git describe --tags --always --dirty)
+GIT_VERSION_SHELL_EXPR = $$(git describe --tags --always --dirty)
 
 help: ## 列出可用命令
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  make %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -23,7 +23,7 @@ build: ## 构建前端并将 Git 版本写入平台二进制
 	npm --prefix web run build
 	ldflags=; \
 	if [ -e .git ] && command -v git >/dev/null; then \
-		version=$(GIT_VERSION) || exit 1; \
+		version=$(GIT_VERSION_SHELL_EXPR) || exit 1; \
 		ldflags="-X main.version=$$version"; \
 	fi; \
 	go build -ldflags "$$ldflags" -o $(PLATFORM_BIN) ./cmd/platform
@@ -32,7 +32,7 @@ run: build ## 在同一端口提供页面和 API
 	$(PLATFORM_BIN) --web-dir $(WEB_DIST)
 
 image: ## 构建带 Git 版本的 Docker 镜像
-	version=$(GIT_VERSION) && \
+	version=$(GIT_VERSION_SHELL_EXPR) && \
 	docker build --build-arg VERSION="$$version" -t $(IMAGE) .
 
 gen: ## 根据 OpenAPI 契约生成前端类型
