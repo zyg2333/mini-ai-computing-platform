@@ -1,4 +1,4 @@
-.PHONY: help deps dev-api dev-web build run image gen fmt lint test check bench-sched smoke smoke-image e2e db-reset clean
+.PHONY: help deps dev-api dev-web build run image gen fmt lint test check bench-sched smoke smoke-image e2e demo db-reset clean
 
 GO_FMT_DIRS := ./cmd ./internal
 PLATFORM_BIN := .local/bin/platform
@@ -72,6 +72,9 @@ smoke-image: ## 验证已构建镜像的版本、首页、正常退出和卷持�
 e2e: ## 用 Chromium 验证任务提交、排队和重新放行
 	@test -x $(PLATFORM_BIN) && test -f $(WEB_DIST)/index.html || $(MAKE) build
 	./scripts/e2e.sh $(PLATFORM_BIN) $(WEB_DIST)
+
+demo: ## 用独立空库演示六个必测场景和资源碎片
+	@node scripts/demo.mjs
 
 db-reset: ## 删除本地默认数据库和 WAL 相关文件（先停止平台）
 	rm -f .local/data/platform.db .local/data/platform.db-wal .local/data/platform.db-shm

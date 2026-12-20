@@ -14,7 +14,7 @@
 | 功能分支与提交 | 已完成 | [已合并 PR 与功能分支](https://github.com/zyg2333/mini-ai-computing-platform/pulls?q=is%3Apr+is%3Amerged) | REQ-009 |
 | PR 展示核心改动与验证 | 已完成 | [PR #3（核心调度、任务生命周期与控制台）](https://github.com/zyg2333/mini-ai-computing-platform/pull/3) · [PR #5（并发一致性与拓扑恢复）](https://github.com/zyg2333/mini-ai-computing-platform/pull/5) · [PR #6（离线调度基准）](https://github.com/zyg2333/mini-ai-computing-platform/pull/6) · [PR #7（Kubernetes 设计与 Job 映射）](https://github.com/zyg2333/mini-ai-computing-platform/pull/7) | REQ-009 |
 | README | 已完成 | 本文档（[快速开始](#快速开始) · [架构](#架构) · [技术选型](#技术选型) · [测试方法](#测试方法) · [已知限制](#已知限制与未完成项)） | REQ-010 |
-| 普通开发环境复现 | 部分完成 | [Docker 路径](#docker-路径) · [本地工具链](#本地工具链) · [使用指南](docs/guide.md)（一键演示脚本未开始） | REQ-010、REQ-017 |
+| 普通开发环境复现 | 已完成 | [Docker 路径](#docker-路径) · [本地工具链](#本地工具链) · [演示脚本](#演示脚本) · [使用指南](docs/guide.md) | REQ-010、REQ-017 |
 | 可运行的系统 | 已完成 | [本地工具链](#本地工具链) · [操作走查](docs/guide.md#操作走查) | REQ-001–REQ-006、REQ-010、REQ-012–REQ-016 |
 | 自动化测试 | 已完成 | [验证对照表](docs/verification.md) · [测试方法](#测试方法) · [CI 工作流](.github/workflows/ci.yml) · [任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) | REQ-007、REQ-018、REQ-019 |
 | Kubernetes 设计说明 | 已完成 | [Kubernetes 设计说明摘要与分工图](docs/k8s-design.md#摘要) · [独立 Job YAML](docs/k8s-design.md#独立示例) | REQ-008 |
@@ -108,6 +108,26 @@ flowchart LR
 
 [CI 工作流](.github/workflows/ci.yml) 在每次 PR 和推送到 `main` 时依次执行 `make deps`、`make check`、`make smoke`、`npm --prefix web run e2e:install`、`make e2e`、`make image` 和 `make smoke-image`，无需 Kubernetes 集群。更多命令见 `make help` 和[使用指南](docs/guide.md#数据库重置与日常维护)。
 
+### 演示脚本
+
+**一键运行**　按[本地工具链](#本地工具链)准备环境并执行 `make deps` 后，在仓库根目录运行：
+
+```sh
+make demo
+```
+
+脚本用两个独立的临时数据库和本机临时端口，先连续执行 [AC-01 至 AC-06](docs/requirements.md#3-六个必测场景)，再演示资源碎片。每步打印预期和实际，全部匹配时退出码为 0。结束或中断时自动关闭临时平台并清理数据库。缺少二进制或首页时自动构建，修改源码后请先运行 `make build`。
+
+**同步看控制台**　用空库启动本地平台或 Docker 容器，打开[控制台](http://localhost:8080/)，另开终端在仓库根目录用 Node.js 24+ 执行：
+
+```sh
+node scripts/demo.mjs --url http://127.0.0.1:8080
+```
+
+默认连续执行六场景。最后全局空闲 4 个 GPU，B 在 `node-b` 运行，C 已取消。页面每 5 秒刷新一次。只演示碎片时，请**另用一个空库**启动平台，再执行 `node scripts/demo.mjs --url http://127.0.0.1:8080 --scenario fragmented`。
+
+`--url` 会保留演示任务。若已有任务、拓扑不是 `node-a:4,node-b:2` 或策略不是可运行优先与 Best Fit，脚本会在写入前退出。演示期间请勿同时修改任务。两种用法都通过 Node.js 内置的 `fetch` 直连平台，无需 `curl` 或 `jq`。
+
 ## Kubernetes 设计
 
 [Kubernetes 设计说明](docs/k8s-design.md#摘要)在开篇摘要中简答 REQ-008 的五个问题并给出平台与 `kube-scheduler` 分工图，正文附详细说明及与 `internal/jobmanifest` 金标准逐字节核对的[独立 Job YAML 示例](docs/k8s-design.md#独立示例)（集群派发与回写尚未接入平台，当前只实现离线 Job 映射）。选择增加可选 Kubernetes 执行模式的决策记录见 [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md)，集群实测证据见[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)与[Job 集群实验证据](docs/evidence/k8s-design.md)。
@@ -122,10 +142,6 @@ flowchart LR
   - **原因**：先稳固模拟模式基线与评审复现材料，再把集群派发与对账接入平台主流程。
   - **风险**：当前尚未验证平台与集群之间的双写收敛和重启对账；此外模拟 GPU 不含 device plugin，无法证明真实 GPU 设备分配可用。
   - **下一步**：在平台接入集群派发、观测回写、取消清理与重启对账，补齐 kind 端到端实测证据后开放 `--mode=k8s`。
-- **一键六场景演示脚本（未开始）**
-  - **原因**：优先交付核心说明文档与容器运行路径。
-  - **风险**：演示重复完成、操作不存在的任务等页面上没有按钮的步骤时，需要手工调用 API。
-  - **下一步**：补齐一键演示脚本，并在完成度表中更新入口。
 - **SQLite 轮询与写入并发读延迟（未测量）**：任务可靠性验证覆盖了单机并发完成/取消、事务回滚、重启恢复和四种植入缺陷，但未测量多客户端轮询与写入并发时的 SQLite 读延迟，也未覆盖进程强杀、断电、并发提交及 HTTP/页面层并发（见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)）。
   - **原因**：当前存储使用单连接 SQLite 简化写串行化；接入 Kubernetes 观测回调后才会出现第二个持续写入者，届时压测更具代表性。
   - **风险**：在大量历史任务和高频轮询叠加持续写入时，单连接可能抬高查询读延迟。
