@@ -27,6 +27,13 @@ func (s *Service) SyncTask(ctx context.Context, id string, observation domain.Ta
 		if task.Status != domain.Running && task.Status != domain.Canceling {
 			return nil
 		}
+		if conflict := observation.JobConflict; conflict != nil {
+			if task.JobUID == "" || task.Status == domain.Canceling {
+				return conflict
+			}
+			s.logger.WarnContext(ctx, "ignoring conflicting Job", "task", id, "expectedUID", task.JobUID, "error", conflict)
+			return nil
+		}
 		job := observation.Job
 		if job != nil && (job.Round != task.Round || job.UID == "" || task.JobUID != "" && job.UID != task.JobUID) {
 			s.logger.WarnContext(ctx, "ignoring unexpected Job", "task", id, "round", job.Round, "uid", job.UID, "expectedUID", task.JobUID)

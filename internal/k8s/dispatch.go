@@ -37,10 +37,7 @@ func (o *Observer) syncTask(id string) error {
 	var observation domain.TaskObservation
 	job, err := o.jobCache.Get(identity.Name)
 	if err == nil {
-		observation.Job, err = observeJob(identity, job)
-		if err != nil {
-			return err
-		}
+		observation.Job, observation.JobConflict = observeJob(identity, job)
 	} else if !apierrors.IsNotFound(err) {
 		return err
 	}
@@ -82,10 +79,7 @@ func (o *Observer) syncTask(id string) error {
 	if err != nil {
 		return err
 	}
-	observation.Job, err = observeJob(identity, job)
-	if err != nil {
-		return err
-	}
+	observation.Job, observation.JobConflict = observeJob(identity, job)
 	_, err = o.sync.SyncTask(o.ctx, id, observation)
 	return err
 }

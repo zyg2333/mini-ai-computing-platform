@@ -19,6 +19,8 @@ type ObservedPod struct {
 type TaskObservation struct {
 	Pods []ObservedPod // Newest first, with stable ordering for ties.
 	Job  *ObservedJob
+	// JobConflict distinguishes a rejected same-name Job from a cache miss.
+	JobConflict error
 }
 
 // TaskAction is performed after the synchronization transaction commits.

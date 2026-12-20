@@ -1,10 +1,13 @@
 package k8s_test
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -29,7 +32,7 @@ const (
 	jobName   = "mini-ai-t" + taskID + "-r1"
 )
 
-func dispatchFixture(t *testing.T) (*service.Service, *fake.Clientset, string) {
+func dispatchFixture(t *testing.T, opts ...service.Option) (*service.Service, *fake.Clientset, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "dispatch.db")
 	db, err := store.Open(t.Context(), path, store.Migrations())
@@ -37,7 +40,7 @@ func dispatchFixture(t *testing.T) (*service.Service, *fake.Clientset, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	svc := service.New(db, servicetest.WithTaskIDs())
+	svc := service.New(db, append(opts, servicetest.WithTaskIDs())...)
 	if _, err := svc.Resume(t.Context(), domain.ModeK8s, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +52,17 @@ func dispatchFixture(t *testing.T) (*service.Service, *fake.Clientset, string) {
 		},
 	}
 	return svc, fake.NewSimpleClientset(node), path
+}
+
+func managedJob() *batchv1.Job {
+	return &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Name: jobName, Namespace: namespace, UID: "job-A",
+		Labels: map[string]string{
+			"mini-ai-platform.io/managed-by": "mini-ai-platform",
+			"mini-ai-platform.io/task-id":    taskID,
+			"mini-ai-platform.io/round":      "1",
+		},
+	}}
 }
 
 func observe(t *testing.T, svc *service.Service, client *fake.Clientset) *k8s.Observer {
@@ -225,6 +239,68 @@ func TestObserverClaimsOnlyMatchingLiveJobsAfterCreateError(t *testing.T) {
 	}
 }
 
+// Start with the informer cache populated, before the worker processes any item.
+func cachedDispatch(t *testing.T, logger *slog.Logger, objects ...runtime.Object) (*service.Service, *fake.Clientset, *k8s.Observer) {
+	t.Helper()
+	svc, client, _ := dispatchFixture(t, service.WithLogger(logger))
+	for _, obj := range objects {
+		if err := client.Tracker().Add(obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := t.Context()
+	o, err := k8s.StartObserver(ctx, client, svc, k8s.ObserverConfig{Namespace: namespace, Logger: logger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(o.Stop)
+	if err := svc.Start(ctx, domain.ModeK8s, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Submit(ctx, "demo", 2); err != nil {
+		t.Fatal(err)
+	}
+	return svc, client, o
+}
+
+func TestObserverRetriesCachedIdentityConflictOnlyBeforeClaim(t *testing.T) {
+	for _, uid := range []string{"job-A", ""} {
+		t.Run("recordedUID="+uid, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var logs bytes.Buffer
+				logger := slog.New(slog.NewTextHandler(&logs, nil))
+				job := managedJob()
+				job.Labels["mini-ai-platform.io/round"] = "2"
+				svc, client, o := cachedDispatch(t, logger, job)
+				if uid != "" {
+					claim := domain.TaskObservation{Job: &domain.ObservedJob{Round: 1, UID: uid}}
+					if _, err := svc.SyncTask(t.Context(), taskID, claim); err != nil {
+						t.Fatal(err)
+					}
+				}
+				synctest.Wait()
+				o.RunWorker()
+				time.Sleep(250 * time.Millisecond)
+				synctest.Wait()
+				o.Stop()
+
+				warnings := bytes.Count(logs.Bytes(), []byte("level=WARN"))
+				if !bytes.Contains(logs.Bytes(), []byte(taskID)) || (uid != "" && warnings != 1) || (uid == "" && warnings < 2) {
+					t.Fatalf("unexpected warnings for recorded UID %q: %s", uid, logs.String())
+				}
+				if task, err := svc.GetTask(t.Context(), taskID); err != nil || task.JobUID != uid {
+					t.Fatalf("unexpected claim: %+v, %v", task, err)
+				}
+				for _, a := range client.Actions() {
+					if a.GetVerb() != "list" && a.GetVerb() != "watch" {
+						t.Fatalf("unexpected cluster request: %v", a)
+					}
+				}
+			})
+		})
+	}
+}
+
 // Acceptance example 20. The API server has the Job but the SQLite transaction
 // that was meant to record it failed. Startup now sees it in the informer.
 func TestObserverRecoversClaimFromCacheWithoutAnotherCreate(t *testing.T) {
@@ -238,14 +314,8 @@ func TestObserverRecoversClaimFromCacheWithoutAnotherCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.Stop()
-	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: jobName, Namespace: namespace, UID: "job-A", Labels: map[string]string{
-			"mini-ai-platform.io/managed-by": "mini-ai-platform",
-			"mini-ai-platform.io/task-id":    taskID,
-			"mini-ai-platform.io/round":      "1",
-		}},
-		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}},
-	}
+	job := managedJob()
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 	if _, err := client.BatchV1().Jobs(namespace).Create(ctx, job, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
