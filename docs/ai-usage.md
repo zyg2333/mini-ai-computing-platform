@@ -25,6 +25,13 @@
 | 状态筛选测试每次都在整张任务表里找按钮，反复计算无关按钮的可访问名称 | [`965f414`](https://github.com/zyg2333/mini-ai-computing-platform/commit/965f4147c16bdc061b4dd8563292559147c3e506) 合入后，持续集成（CI）中该测试偶尔超过 5 秒，本地单核并发运行也能复现 | 把查询范围缩到“按状态筛选”按钮组，保留原断言和超时限制。相同单核条件下连续三次通过 | [PR #4 的修复与复测](https://github.com/zyg2333/mini-ai-computing-platform/pull/4) |
 | 前端测试环境 jsdom 计算按钮图标字号时，沿父元素逐层反复解析 `inherit` | [`679b94c`](https://github.com/zyg2333/mini-ai-computing-platform/commit/679b94c55469f232203a032e7a0732143c8cf281) 只改了文档，CI 却再次在按角色查找按钮时超时 | 仅在测试主题中把图标字号改为等效的 `1em`，保留可访问性检查和超时限制 | [修复提交 `b9a5587`](https://github.com/zyg2333/mini-ai-computing-platform/commit/b9a55870f5277284354cb377287c8404dc304171) |
 | 验证 Kubernetes 删除保护时，脚本的 30 秒定时器到期，却无法证明 Job 已保留满 30 秒 | 在本地 kind 集群实测时，两次采样时间只相差 29.230 秒，核对程序拒绝了这轮结果 | 脚本改为核对实际采样间隔，不足时补等。复测记录到 30.001 秒 | [实验与修复记录](../.scratch/k8s-design/issues/04-kind-ttl-and-finalizer.md#comments) |
+| Claude Code 写的测试核对节点列表时只看数量，误以为去掉 GPU 标签后节点仍应留在列表中 | Codex 对照接口契约和 [kind 自测](../.scratch/k8s-dispatch/issues/02-k8s-startup-and-cluster-view.md#comments)，发现模拟客户端（fake clientset）的 Watch 没有按标签过滤更新。集群中去掉标签后，节点在 1 秒内从列表消失 | 改为按节点名断言，先确认测试失败，再让容量计算跳过没有标签的节点 | [审查记录](../.scratch/k8s-dispatch/issues/02-k8s-startup-and-cluster-view.md#外部审查与修复) · [修复 `dfee4d6`](https://github.com/zyg2333/mini-ai-computing-platform/commit/dfee4d65406c2b8c267cd4fbab3caddb308af46b) |
+| Claude Code 的交接记录称，拓扑为空时提交任务会提示申请量超过上限（0 个 GPU） | Codex 核对提交逻辑，发现 `MAX(capacity)` 返回 `NULL`，读入整数时失败，接口实际返回 HTTP 500 `INTERNAL` | 先更正交接记录。随后让 Kubernetes 模式按最近观测到的最大单节点可分配量设置上限，为 0 时不因超限拒绝提交 | [更正记录 `c2ffa72`](https://github.com/zyg2333/mini-ai-computing-platform/commit/c2ffa724775be04e5c9f8da8c53ed921708d2a0d) · [代码修复 `0ae2b96`](https://github.com/zyg2333/mini-ai-computing-platform/commit/0ae2b96ae3110252f7c7244eaa7f3b6a1392de73)<br>该场景无集群实测 |
+| Codex 写的证据核对器漏查了取消重试后是否重复归还额度 | Claude Code 在 [kind 实测记录的副本](../.scratch/k8s-dispatch/issues/07-kind-evidence-and-k8s-mode-release.md#独立审查复核)中给重试后的任务详情追加第二条 `CANCELED` 事件，旧核对器仍然通过 | 重试后立即查询详情，逐份核对结束事件是否唯一、归还轮次和额度是否正确、结束时间是否不变。新核对器拒绝了这份副本 | [修复 `84a2a13`](https://github.com/zyg2333/mini-ai-computing-platform/commit/84a2a1396d312ae1478d38a3877ff59e51790991) · [kind 复跑](evidence/k8s-dispatch.md#独立审查后的复跑)确认只归还一次 |
+| 替代 Pod 已成功，任务也已完成，Codex 实现的任务详情仍显示旧节点和 `Pending` 状态 | Claude Code 用 fake clientset 和 SQLite 复现。两个 Pod 在同一秒创建时，旧 Pod 可能排在成功的 Pod 前面 | 已完成的任务优先显示同一 Job UID 下的成功 Pod。即使它离开缓存，也保留已存的成功快照 | [复现记录](../.scratch/k8s-dispatch/issues/05-result-writeback.md#外部审查与复核) · [修复 `34550e4`](https://github.com/zyg2333/mini-ai-computing-platform/commit/34550e4f052d2f0ef1f12034550664e2415128c7)<br>该场景无集群实测 |
+| 控制台的状态标签难以辨认，刷新失败时整块变淡，文字更难读。<br>实现者（早期阶段，无法归因到工具） | [Claude Code 的审计代理](../.scratch/final-delivery/spec.md#ai-使用说明)发现，排队、运行、取消中和失败四种标签的文字对比度只有 1.83:1 到 3.66:1 | 为六种状态分别设置文字和背景色。刷新失败时保留原有对比度，用左侧色条和“已过时”标记提示用户 | [配色验收记录](../.scratch/final-delivery/issues/01-console-contrast-aa.md#合入与关闭) · [合入修复 `e588e0b`](https://github.com/zyg2333/mini-ai-computing-platform/commit/e588e0b85cb6efd3bb34b6fc6eed7e9061f4b3f5) |
+
+我从 Kubernetes [派发、回写与取消](../.scratch/k8s-dispatch/issues/)和[重启对账](../.scratch/k8s-reconcile/issues/)两个阶段的 **115 条未去重的问题记录**中选了表中的 4 个交叉审查案例。配色问题单列，不计入统计。交叉审查发现 51 条（Claude Code 发现 Codex 实现中的 43 条，Codex 发现 Claude Code 实现中的 8 条），自查发现 64 条。约三分之一是维护性问题。除 [1 条未采纳](../.scratch/k8s-dispatch/issues/02-k8s-startup-and-cluster-view.md#外部审查与修复)外，其余都有对应的代码、测试或文档修改。
 
 ## 人为植入的缺陷
 
@@ -46,4 +53,6 @@
 
 ## 记录的局限
 
-从项目搭建到 Kubernetes 设计，早期记录只能区分实现者、审查者等角色，没有逐条记下哪个工具引入问题、哪个工具发现问题。对话中当场否决的建议也没有系统留存。本文只列出能从仓库核实的问题，不能据此比较各模型的出错率。
+从项目搭建到 Kubernetes 设计，早期记录只能区分实现者、审查者等角色。从 Kubernetes 派发阶段起，我可以根据工单 Comments 中的“实现者”和“发现者”标注，逐条追溯到具体工具。上述两个阶段中，工单只写“用户转交的独立审查”、未注明工具的，统一按 Claude Code 归因。
+
+只统计同时标注实现者和发现者的问题，不计标为“提出者”或“建议者”的建议。同一问题在不同审查维度各记一条时分别计数。问题由人工分类，对话中当场否决的建议也没有系统留存，不能据此比较各模型的出错率。
