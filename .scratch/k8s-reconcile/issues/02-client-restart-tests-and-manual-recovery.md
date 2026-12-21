@@ -29,3 +29,5 @@
 ## Comments
 
 - 来自拆票：service 层已有在同一数据库上新建服务、模拟终态任务带删除保护时重启的测试，验收例 3 把它提升到 Observer 层，确认 informer 首次列举会触发 PATCH。08K 的启动与周期扫描测试使用模拟的 TaskSync，本票验收例 5 第二组和验收例 12 要走真实服务。fake clientset 不模拟垃圾回收和 finalizer，删除时会直接移除对象；“对象仍在删除中”的状态需要在初始集群中直接构造。
+
+- 来自 01：可用 `internal/k8s/dispatch_test.go` 的 `dispatchAt(t, path)` 在原数据库上重建服务和 fake clientset，参见 `restart_test.go`。001、004 中 A 已完成但详情保留停机前的 Pod Running，请在已知限制中说明。更新 README 交付状态时同步核对 `docs/verification.md` 的 REQ-021 状态，完整测试映射仍留给阶段 10。

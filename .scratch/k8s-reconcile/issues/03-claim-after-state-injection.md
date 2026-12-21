@@ -19,3 +19,7 @@
 - [ ] 证据文档增加待实测项 4 的结果，写明这是数据库状态注入；README、证据文档、架构 §6 最后一段、`docs/k8s-design.md` 第 4 问证据行中“平台同名认领只有客户端测试”的说法改为引用本次集群证据。REQ-021 的状态不变
 - [ ] `make check`、`make smoke`、`make e2e` 通过，模拟模式不变，默认 CI 不依赖集群
 - [ ] 审查发现按 `agent-prompts.md` 第 6 节追加到本票 Comments，逐条写明实现者和发现者（A、B、C）
+
+## Comments
+
+- 来自 01：加入 S1 时为新的进程及快照分别命名，避免覆盖 S2 的 `initial`、`stopped`、`restart` 证据。Job、Pod 全程共用从空列表开始的独立监听，当前超时为 1200 秒，断流即失败。按任务 ID 分开核对 C 与 A、B，保留 S2 的 30 秒期限及反例重放。更新同名认领证据时同步核对 `docs/verification.md` 的 REQ-021 限制。
