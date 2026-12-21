@@ -76,11 +76,15 @@ function checkClaimWatch(c, stopped, direct) {
     const name = "mini-ai-t" + c + "-r1";
     const jobs = singleUIDHistory("jobs", c);
     checkWatchTimes(jobs);
-    // Count by name across the full stream, even if a replacement has a different task label.
-    const added = single(lines("jobs").filter(e => e.type === "ADDED" && e.object.metadata.name === name));
-    assert.deepEqual(added, jobs[0]);
+    // The task-label filter must not hide a conflicting update or a replacement.
+    const added = single(jobs.filter(e => e.type === "ADDED"));
     assert.ok(time(added.time) <= time(stopped.sent));
     const uid = added.object.metadata.uid;
+    for (const { object: { metadata } } of lines("jobs")) {
+        if (metadata.name === name || metadata.uid === uid) {
+            assert.equal(metadata.labels?.["mini-ai-platform.io/task-id"], c, "C Job identity changed");
+        }
+    }
     const pods = watchEventsForTask("pods", c);
     assert.ok(pods.some(e => time(e.time) <= time(stopped.sent) &&
         controlledBy(e.object, uid) && runningContainer(e.object, "task")));
@@ -95,6 +99,10 @@ function checkClaimWatch(c, stopped, direct) {
     assert.equal(metadata.namespace, added.object.metadata.namespace);
     assert.equal(metadata.name, name);
     assert.equal(metadata.uid, uid);
+    for (const key of ["managed-by", "task-id", "round"]) {
+        const label = "mini-ai-platform.io/" + key;
+        assert.equal(metadata.labels?.[label], added.object.metadata.labels[label], label);
+    }
     assert.ok(!metadata.deletionTimestamp);
     const results = jobs.map(e => terminal(e.object)).filter(Boolean);
     assert.ok(results.length && results.every(condition => condition.type === "Complete"));
@@ -150,7 +158,9 @@ function checkClaim() {
         assert.equal(checkRecordedJob(task, 2), uid);
     }
     const creation = event(claimed, "JOB_CREATED");
-    assert.ok(time(creation.occurredAt) >= time(restart.launched) && time(creation.occurredAt) <= time(snapshot.time));
+    const createdAt = time(creation.occurredAt);
+    assert.ok(createdAt >= time(restart.launched) && createdAt <= time(snapshot.time));
+    assert.notEqual(createdAt, time(restart.launched), "insufficient evidence: C JOB_CREATED in restart millisecond");
     const samples = polls.filter(e => e.body.id === c);
     const before = samples.filter(e => time(e.start) < time(stopped.time));
     const after = samples.slice(before.length);
@@ -166,17 +176,21 @@ function checkClaim() {
         if (body.execution.jobUid !== null) assert.equal(checkRecordedJob(body, 2), uid);
         else assert.ok(!body.events.some(e => e.kind === "JOB_CREATED"));
     }
-    const result = response("C.completed");
-    for (const task of [...active.map(e => e.body), completed.body, result]) {
-        assert.equal(checkRecordedJob(task, 2), uid);
-        assert.deepEqual(event(task, "JOB_CREATED"), creation);
+    const claimedPolls = waiting.filter(e => e.body.execution.jobUid !== null);
+    for (const { body, time: received } of [...claimedPolls, ...active, completed, json("C.completed")]) {
+        assert.equal(checkRecordedJob(body, 2), uid);
+        assert.deepEqual(event(body, "JOB_CREATED"), creation);
+        assert.ok(createdAt <= time(received), "creation after HTTP response");
     }
+    const result = response("C.completed");
     for (const task of [completed.body, result]) {
         assert.equal(ended("COMPLETED", c, 2, task).endedAt, result.endedAt);
     }
     const end = time(result.endedAt);
     assert.ok(end >= complete, "C ended before Job Complete");
-    assert.ok(end >= time(active.at(-1)?.start ?? direct.start), "C ended before last RUNNING request");
+    const lastRunning = time(active.at(-1)?.start ?? direct.start);
+    assert.ok(end >= lastRunning, "C ended before last RUNNING request");
+    assert.notEqual(end, lastRunning, "insufficient evidence: C endedAt in last RUNNING request millisecond");
     assert.ok(end <= time(completed.time));
     quota("C.initial.quota", 0);
     checkQuota("C.restart.quota", claimed);

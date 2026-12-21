@@ -74,6 +74,7 @@ async function waitRunning(api, id, name, jobs, pods) {
 // Reproduce the missing write-back only in the stopped experiment database.
 function inject(id, uid) {
     const db = new DatabaseSync(database);
+    let after;
     try {
         const task = db.prepare("SELECT * FROM tasks WHERE id = ?");
         const events = db.prepare("SELECT * FROM task_events WHERE task_id = ? ORDER BY event_seq");
@@ -86,16 +87,19 @@ function inject(id, uid) {
         changes.task = update.run(id, uid).changes;
         const remove = db.prepare("DELETE FROM task_events WHERE task_id = ? AND kind = ?");
         for (const kind of ["JOB_CREATED", "POD_STARTED"]) changes[kind] = remove.run(id, kind).changes;
+        after = { ...snapshot(), changes };
         log("S1 database injection", changes);
         assert.deepEqual(changes, { task: 1, JOB_CREATED: 1, POD_STARTED: 1 }, "invalid injection: row counts");
-        const after = snapshot();
         assert.equal(after.task.status, "RUNNING", "invalid injection: status");
         for (const key of ["job_uid", "pod_phase", "pod_node", "observed_at"]) {
             assert.equal(after.task[key], null, "invalid injection: " + key);
         }
         assert.deepEqual(after.events.map(e => e.kind), ["SUBMITTED", "ADMITTED"], "invalid injection: events");
         db.exec("COMMIT");
-        save("C.injected", { ...after, changes });
+        save("C.injected", after);
+    } catch (error) {
+        if (after && db.isTransaction) save("C.injection-failed", { ...after, committed: false });
+        throw error;
     } finally {
         db.close(); // Rolls back an uncommitted injection on any failed assertion.
     }

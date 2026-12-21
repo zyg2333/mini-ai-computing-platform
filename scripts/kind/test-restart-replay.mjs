@@ -13,12 +13,29 @@ function rejects(description, change, reason = /AssertionError/) {
 // Reports recorded before the S1 experiment contain only A and B.
 if (hasTask("C")) {
     rejects("missing all S1 snapshots", ({ omit }) => omit(/^C\./), /C.injected.json/);
-    rejects("C ended while still running", ({ json, edit, save }) => {
+    test("C can finish during the direct GET, before the first subsequent poll", t => check(t, ({ json, lines, edit, save }) => {
+        const query = json("C.job");
+        const snapshot = json("C.claimed");
+        const { id } = snapshot.body;
+        edit("poll", entries => {
+            const first = entries.findIndex(e => e.body.id === id && e.start >= query.time);
+            const done = entries.findIndex(e => e.body.id === id && e.body.status === "COMPLETED");
+            query.time = entries[done].start;
+            entries.splice(first, done - first);
+        });
+        // Place the two reads just before completion, without lengthening the GET by an entire run.
+        const complete = lines("jobs").find(e => e.object.metadata.uid === query.job.metadata.uid &&
+            e.object.status?.completionTime);
+        const start = new Date(Date.parse(complete.object.status.completionTime) - 100).toISOString();
+        if (start > query.start) snapshot.start = snapshot.time = query.start = start;
+        save("C.claimed", snapshot);
+        save("C.job", query);
+    }));
+    function changeEnd({ json, edit, save }, at) {
         const completed = json("C.completed");
-        const early = json("C.job").time;
         const moveEnd = task => {
-            task.endedAt = early;
-            task.events.find(e => e.kind === "COMPLETED").occurredAt = early;
+            task.endedAt = at;
+            task.events.find(e => e.kind === "COMPLETED").occurredAt = at;
         };
         moveEnd(completed.body);
         save("C.completed", completed);
@@ -27,7 +44,18 @@ if (hasTask("C")) {
                 if (body.id === completed.body.id && body.status === "COMPLETED") moveEnd(body);
             }
         });
-    }, /C ended before/);
+    }
+    rejects("C ended while still running", report => changeEnd(report, report.json("C.restart").launched),
+        /C ended before/);
+    rejects("C ended in the millisecond of the last RUNNING request", report => {
+        const running = report.json("C.claimed");
+        report.edit("poll", entries => {
+            const done = entries.findIndex(e => e.body.id === running.body.id && e.body.status === "COMPLETED");
+            running.start = running.time = entries[done].start;
+            entries.splice(done, 0, running);
+        });
+        changeEnd(report, running.start);
+    }, /insufficient evidence: C endedAt/);
 
     function corrupt(file, change) {
         return ({ json, save }) => {
@@ -63,6 +91,18 @@ if (hasTask("C")) {
         save("C.job", query);
     }, /out of order/);
     rejects("direct GET of a replacement", corrupt("C.job", s => { s.job.metadata.uid = "replacement"; }));
+    for (const key of ["managed-by", "task-id", "round"]) {
+        rejects("direct GET with conflicting " + key, corrupt("C.job", s => {
+            s.job.metadata.labels["mini-ai-platform.io/" + key] = "other";
+        }));
+    }
+    rejects("C's Job loses its task label before the direct GET", ({ json, edit }) => {
+        const { job } = json("C.job");
+        edit("jobs", entries => {
+            const seen = entries.find(e => e.object.metadata.resourceVersion === job.metadata.resourceVersion);
+            seen.object.metadata.labels["mini-ai-platform.io/task-id"] = "other";
+        });
+    });
     rejects("direct GET in a different namespace", corrupt("C.job", s => { s.job.metadata.namespace = "other"; }));
     rejects("claim snapshot from another path", corrupt("C.claimed", s => { s.path = "tasks/other"; }));
     rejects("C Job terminal before restart despite later notification", ({ json, edit }) => {
@@ -89,6 +129,33 @@ if (hasTask("C")) {
         claimed.body.events = json("C.running").body.events;
         save("C.claimed", claimed);
     });
+    const created = task => task.events.find(e => e.kind === "JOB_CREATED");
+    function changeClaimTime({ json, edit, save }, timestamp) {
+        const launch = json("C.restart").launched;
+        const claim = json("C.claimed");
+        edit("poll", entries => {
+            const samples = entries.filter(e => e.body.id === claim.body.id && e.start >= launch && e.body.execution.jobUid);
+            const at = timestamp(launch, samples[0]);
+            for (const { body } of samples) created(body).occurredAt = at;
+            for (const file of ["C.claimed", "C.completed"]) {
+                const sample = json(file);
+                created(sample.body).occurredAt = at;
+                save(file, sample);
+            }
+        });
+    }
+    rejects("first claim poll still reports the deleted creation event", ({ json, edit }) => {
+        const old = json("C.running").body;
+        const launch = json("C.restart").launched;
+        edit("poll", entries => {
+            const first = entries.find(e => e.body.id === old.id && e.start >= launch && e.body.execution.jobUid);
+            created(first.body).occurredAt = created(old).occurredAt;
+        });
+    });
+    rejects("claim occurred after the first response containing it", report =>
+        changeClaimTime(report, (_, first) => new Date(Date.parse(first.time) + 1).toISOString()));
+    rejects("C creation in restart millisecond", report => changeClaimTime(report, launch => launch),
+        /insufficient evidence: C JOB_CREATED/);
     for (const file of ["C.claimed", "C.completed"]) {
         rejects(file + " has a different UID", corrupt(file, s => { s.body.execution.jobUid = "replacement"; }));
         rejects(file + " creation event has a different UID", corrupt(file, s => {
