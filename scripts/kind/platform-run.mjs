@@ -24,13 +24,15 @@ export function kubectl(args, input) {
 
 export const objects = (kind, selector) => JSON.parse(kubectl(["get", kind, "-l", selector, "-o", "json"]));
 
-export async function wait(description, deadline, probe, interval = 300) {
+export async function wait(description, deadline, probe, interval = 300, observedAt = Date.now) {
     log("waiting for", description, "until", new Date(deadline).toISOString());
     for (;;) {
         abort.signal.throwIfAborted();
         checkWatches();
         const result = await probe();
-        if (Date.now() > deadline) throw new Error(now() + " timed out waiting for " + description);
+        // A buffered notification can arrive before the last polling interval ends.
+        const at = result ? observedAt(result) : Date.now();
+        if (!(at <= deadline)) throw new Error(now() + " timed out waiting for " + description);
         if (result) return result;
         await sleep(interval, null, { signal: abort.signal });
     }

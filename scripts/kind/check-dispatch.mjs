@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { resultSync as protection } from "./job-patch.mjs";
 import {
-    ended, event, history, json, lines, quota, read, response, submission, time,
+    ended, event, json, lines, quota, read, response, singleUIDHistory, submission, time,
 } from "./platform-evidence.mjs";
 import { blockerStartedAt, controlledBy, worker } from "./design-pod.mjs";
 
@@ -17,8 +17,8 @@ const polls = lines("poll");
 
 function execution(name, phase, gpus) {
     const id = submission(name, gpus);
-    const jobs = history("jobs", id);
-    const pods = history("pods", id);
+    const jobs = singleUIDHistory("jobs", id);
+    const pods = singleUIDHistory("pods", id);
     const job = jobs[0].object;
     assert.equal(job.metadata.name, "mini-ai-t" + id + "-r1");
     assert.ok(job.metadata.finalizers.includes(protection));

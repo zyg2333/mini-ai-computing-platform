@@ -101,8 +101,12 @@ async function run() {
     checkWatches();
     save("protected", jobs.get(a));
     const { api, deadline } = await start("restart", 30000);
-    await wait("A COMPLETED and Job DELETED", deadline, async () =>
-        (await api.detail(a)).status === "COMPLETED" && jobs.get(a).type === "DELETED");
+    await wait("A COMPLETED", deadline, async () => (await api.detail(a)).status === "COMPLETED");
+    await wait("A Job DELETED", deadline, () => {
+        const event = jobs.get(a);
+        assert.equal(event.object.metadata.uid, running.execution.jobUid);
+        return event.type === "DELETED" && event;
+    }, 100, event => Date.parse(event.time));
     await api.detail(a, "completed");
     confirmEmpty(a, "A.empty");
     await api.detail(b, "promoted");

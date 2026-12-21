@@ -70,6 +70,18 @@ open_kind_report() {
     echo "[$(date -Is)] $0 $1"
 }
 
+check_platform_preflight() {
+    local resources
+    gate_kubectl get nodes -o json > "$run/nodes.json"
+    resources=$(gate_kubectl api-resources --namespaced --verbs=list -o name | paste -sd,)
+    gate_kubectl get "$resources" -l mini-ai-platform.io/managed-by=mini-ai-platform -o name > "$run/preflight.txt"
+    if [[ -s $run/preflight.txt ]]; then
+        echo "Refusing to start with platform-managed objects"
+        cat "$run/preflight.txt"
+        exit 1
+    fi
+}
+
 # Bash disables errexit inside an until condition. Probes explicitly exit
 # on API errors so only an observed, not-yet-ready state is retried.
 wait_for_nodes() {

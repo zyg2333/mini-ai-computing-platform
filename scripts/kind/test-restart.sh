@@ -33,14 +33,7 @@ node --version
 go version
 go build -buildvcs=false -o "$gate_tmp/platform" ./cmd/platform
 sha256sum "$gate_tmp/platform" scripts/kind/{gate.bash,verify.sh,test-restart.sh,restart.mjs,platform-run.mjs,platform-evidence.mjs,dispatch.mjs,watch-events.mjs,design-pod.mjs,job-patch.mjs,check-restart.mjs}
-gate_kubectl get nodes -o json > "$run/nodes.json"
-resources=$(gate_kubectl api-resources --namespaced --verbs=list -o name | paste -sd,)
-gate_kubectl get "$resources" -l mini-ai-platform.io/managed-by=mini-ai-platform -o name > "$run/preflight.txt"
-if [[ -s $run/preflight.txt ]]; then
-    echo "Refusing to start with platform-managed objects"
-    cat "$run/preflight.txt"
-    exit 1
-fi
+check_platform_preflight
 
 # Let the driver stop its current platform child before cleanup reads SQLite.
 set -m

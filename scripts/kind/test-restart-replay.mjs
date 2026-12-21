@@ -9,42 +9,46 @@ function rejects(description, change, reason = /AssertionError/) {
     test(description, t => check(t, change, reason));
 }
 
-rejects("container exit in shutdown second is inconclusive", ({ json, edit }) => {
-    const stopped = json("stopped").time;
-    edit("pods", events => {
+// Restrict mutations to A even when other tasks share the same watch.
+function changeWatch({ json, edit }, kind, mutate) {
+    const id = json("running").body.id;
+    edit(kind, entries => mutate(entries.filter(e => e.object.metadata.labels["mini-ai-platform.io/task-id"] === id)));
+}
+
+function changeDeletion(report, kind, mutate) {
+    changeWatch(report, kind, events => mutate(events.find(e => e.type === "DELETED")));
+}
+
+rejects("container exit in shutdown second is inconclusive", report => {
+    const stopped = report.json("stopped").time;
+    changeWatch(report, "pods", events => {
         const end = events.find(e => e.object.status.containerStatuses?.[0].state.terminated);
         end.object.status.containerStatuses[0].state.terminated.finishedAt = stopped;
     });
 }, /insufficient evidence: container finishedAt/);
 
-rejects("Job Complete in shutdown second is inconclusive", ({ json, edit }) => {
-    edit("jobs", events => {
+rejects("Job Complete in shutdown second is inconclusive", report => {
+    changeWatch(report, "jobs", events => {
         const conditions = events.flatMap(e => e.object.status?.conditions ?? []);
-        conditions.find(c => c.type === "Complete").lastTransitionTime = json("stopped").time;
+        conditions.find(c => c.type === "Complete").lastTransitionTime = report.json("stopped").time;
     });
 }, /insufficient evidence: Job Complete/);
 
-rejects("early deletion timestamp", ({ edit }) => {
-    edit("jobs", events => {
+rejects("early deletion timestamp", report => {
+    changeWatch(report, "jobs", events => {
         const deleting = events.find(e => e.object.metadata.deletionTimestamp);
         deleting.object.metadata.deletionTimestamp = deleting.object.status.completionTime;
     });
 });
 
-rejects("Pod still exists at restart", ({ json, edit }) => {
-    const uid = json("running").body.execution.jobUid;
-    edit("pods", events => {
-        const deleted = events.find(e => e.type === "DELETED" && e.object.metadata.ownerReferences.some(ref => ref.uid === uid));
-        deleted.type = "MODIFIED";
-    });
+rejects("Pod still exists at restart", report => {
+    changeDeletion(report, "pods", e => { e.type = "MODIFIED"; });
 }, /not all Pods were deleted/);
 
 for (const delay of [-1, 30001]) {
-    rejects("Job DELETED at restart " + delay + " ms", ({ json, edit }) => {
-        const uid = json("running").body.execution.jobUid;
-        edit("jobs", events => {
-            const deleted = events.find(e => e.type === "DELETED" && e.object.metadata.uid === uid);
-            deleted.time = new Date(Date.parse(json("restart").launched) + delay).toISOString();
+    rejects("Job DELETED at restart " + delay + " ms", report => {
+        changeDeletion(report, "jobs", e => {
+            e.time = new Date(Date.parse(report.json("restart").launched) + delay).toISOString();
         });
     }, /Job DELETED outside restart window/);
 }
@@ -63,12 +67,8 @@ rejects("quota returned without admitting B", ({ json, save }) => {
     save("promoted.quota", sample);
 });
 
-rejects("DELETED for a replacement Job", ({ json, edit }) => {
-    const uid = json("running").body.execution.jobUid;
-    edit("jobs", events => {
-        const gone = events.find(e => e.object.metadata.uid === uid && e.type === "DELETED");
-        gone.object.metadata.uid = "replacement";
-    });
+rejects("DELETED for a replacement Job", report => {
+    changeDeletion(report, "jobs", e => { e.object.metadata.uid = "replacement"; });
 });
 
 rejects("result timestamp before restart", ({ json, save }) => {
@@ -97,4 +97,64 @@ rejects("foreground deletion still blocking TTL", ({ json, edit, save }) => {
         const seen = events.find(e => e.object.metadata.resourceVersion === last.object.metadata.resourceVersion);
         seen.object.metadata.finalizers = last.object.metadata.finalizers;
     });
+});
+
+rejects("Job DELETED in the same millisecond as endedAt is inconclusive", report => {
+    changeDeletion(report, "jobs", e => { e.time = new Date(report.json("completed").body.endedAt).toISOString(); });
+}, /insufficient evidence: endedAt/);
+
+rejects("quota contradicts the promoted task's request", ({ json, save }) => {
+    const promoted = json("promoted");
+    promoted.body.requestedGpus = 2;
+    promoted.body.events.find(e => e.kind === "ADMITTED").details.gpus = 2;
+    save("promoted", promoted);
+});
+
+rejects("final quota sampled during cancellation", ({ json, save }) => {
+    const sample = json("final.quota");
+    sample.start = sample.time = json("cancel").time;
+    save("final.quota", sample);
+});
+
+rejects("completion poll during downtime", ({ json, edit }) => {
+    const id = json("running").body.id;
+    edit("poll", entries => {
+        const done = entries.find(e => e.body.id === id && e.body.status === "COMPLETED");
+        done.start = done.time = json("stopped").time;
+    });
+});
+
+rejects("unexpected failure before completion", ({ json, edit }) => {
+    const id = json("running").body.id;
+    edit("poll", entries => {
+        const index = entries.findIndex(e => e.body.id === id && e.body.status === "COMPLETED");
+        const failure = structuredClone(entries[index]);
+        failure.time = failure.start;
+        failure.body.status = "FAILED";
+        failure.body.events.find(e => e.kind === "COMPLETED").kind = "FAILED";
+        entries.splice(index, 0, failure);
+    });
+});
+
+rejects("inconsistent Complete transition in intermediate watch event", report => {
+    changeWatch(report, "jobs", events => {
+        const complete = events.filter(e => e.object.status?.completionTime);
+        complete[1].object.status.conditions.find(c => c.type === "Complete").lastTransitionTime = report.json("stopped").time;
+    });
+});
+
+rejects("completionTime before shutdown", report => {
+    const last = report.json("protected");
+    const early = report.json("running").body.admittedAt;
+    last.object.status.completionTime = early;
+    report.save("protected", last);
+    changeWatch(report, "jobs", events => {
+        for (const { object } of events) {
+            if (object.status?.completionTime) object.status.completionTime = early;
+        }
+    });
+});
+
+rejects("Pod DELETED before termination", report => {
+    changeDeletion(report, "pods", e => { e.time = report.json("stopped").time; });
 });

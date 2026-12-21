@@ -42,7 +42,7 @@ const single = matches => {
 };
 const event = (task, kind) => single(task.events.filter(e => e.kind === kind));
 
-function taskEvents(kind, id) {
+function watchEventsForTask(kind, id) {
     const before = json(kind + ".before");
     assert.deepEqual(before.items, []);
     assert.ok(before.metadata.resourceVersion);
@@ -57,8 +57,8 @@ function taskEvents(kind, id) {
     return events;
 }
 
-function history(kind, id) {
-    const events = taskEvents(kind, id);
+function singleUIDHistory(kind, id) {
+    const events = watchEventsForTask(kind, id);
     for (const { object: { metadata } } of events) {
         assert.equal(metadata.uid, events[0].object.metadata.uid);
     }
@@ -75,4 +75,4 @@ function ended(status, id, gpus, task = response(status)) {
     return task;
 }
 
-export { ended, event, history, json, lines, quota, read, response, single, submission, taskEvents, time };
+export { ended, event, json, lines, quota, read, response, single, singleUIDHistory, submission, time, watchEventsForTask };

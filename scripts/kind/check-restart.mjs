@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { controlledBy, runningContainer, worker } from "./design-pod.mjs";
 import { resultSync } from "./job-patch.mjs";
 import {
-    ended, event, history, json, lines, quota, read, response, single, submission, taskEvents, time,
+    ended, event, json, lines, quota, read, response, single, singleUIDHistory, submission, time, watchEventsForTask,
 } from "./platform-evidence.mjs";
 
 const initial = json("initial");
@@ -13,6 +13,27 @@ const down = time(stopped.time);
 const up = time(restart.launched);
 const deadline = up + 30000;
 const polls = lines("poll");
+
+function inOrder(...samples) {
+    let previous = 0;
+    for (const sample of samples) {
+        const { start, time: received } = typeof sample === "string" ? json(sample) : sample;
+        const at = time(start);
+        assert.ok(previous <= at && at <= time(received), "out of order sample at " + start);
+        previous = time(received);
+    }
+}
+
+function checkQuota(name, ...tasks) {
+    const held = tasks.filter(t => t.status === "RUNNING" || t.status === "CANCELING");
+    quota(name, held.reduce((sum, t) => sum + t.requestedGpus, 0));
+}
+
+function checkActive(task, status) {
+    assert.equal(task.status, status);
+    assert.equal(task.endedAt, null);
+    assert.ok(!task.events.some(e => ["COMPLETED", "CANCELED", "FAILED"].includes(e.kind)));
+}
 
 function checkProcesses() {
     assert.equal(read("preflight.txt"), "");
@@ -39,18 +60,23 @@ function checkQueue() {
     assert.notEqual(a, b);
     const queued = response("queued");
     assert.equal(queued.id, b);
-    assert.equal(queued.status, "QUEUED");
+    assert.equal(queued.requestedGpus, 4);
+    checkActive(queued, "QUEUED");
     assert.equal(queued.queueReason.kind, "INSUFFICIENT_TOTAL");
     assert.equal(queued.admittedAt, null);
     assert.ok(!queued.events.some(e => e.kind === "ADMITTED"));
     const running = response("running");
     assert.equal(running.id, a);
-    assert.equal(running.status, "RUNNING");
+    assert.equal(running.requestedGpus, 4);
+    checkActive(running, "RUNNING");
     assert.equal(running.execution.podPhase, "Running");
     assert.equal(running.execution.podNode, worker);
     assert.equal(event(running, "JOB_CREATED").details.jobUid, running.execution.jobUid);
     assert.ok(time(json("running").time) <= time(stopped.sent) && time(json("queued").time) <= time(stopped.sent));
-    quota("before", 4);
+    const before = polls.filter(e => e.body.id === a && time(e.start) < down);
+    for (const { body } of before) checkActive(body, "RUNNING");
+    inOrder("initial.quota", "A", "B", ...before, "running", "queued", "before");
+    checkQuota("before", running, queued);
     return { a, b, uid: running.execution.jobUid };
 }
 
@@ -61,8 +87,19 @@ function afterShutdown(value, description) {
     assert.ok(second > stoppedSecond && time(value) < up, description + " outside downtime");
 }
 
+function checkWatchTimes(events) {
+    let previous = 0;
+    for (const e of events) {
+        assert.ok(["ADDED", "MODIFIED", "DELETED"].includes(e.type));
+        const received = time(e.time);
+        assert.ok(received >= previous, "watch events out of order");
+        previous = received;
+    }
+}
+
 function checkPods(a, uid) {
-    const pods = taskEvents("pods", a);
+    const pods = watchEventsForTask("pods", a);
+    checkWatchTimes(pods);
     const active = new Set();
     let running, finished;
     for (const { type, time: received, object: pod } of pods) {
@@ -76,8 +113,12 @@ function checkPods(a, uid) {
         const end = pod.status.containerStatuses?.find(c => c.name === "task")?.state.terminated;
         if (end) {
             afterShutdown(end.finishedAt, "container finishedAt");
+            assert.ok(time(end.finishedAt) <= time(received));
             assert.equal(end.exitCode, 0);
-            if (id === running) finished = end.finishedAt;
+            if (id === running) {
+                finished ??= end.finishedAt;
+                assert.equal(end.finishedAt, finished);
+            }
         }
     }
     assert.ok(finished, "missing termination of the running task container");
@@ -86,12 +127,14 @@ function checkPods(a, uid) {
 }
 
 function checkTTL(a, uid) {
-    const jobs = history("jobs", a);
+    const jobs = singleUIDHistory("jobs", a);
     const complete = job => job.status?.conditions?.find(c => c.type === "Complete" && c.status === "True");
     const first = jobs.find(e => complete(e.object));
     const transition = complete(first.object).lastTransitionTime;
     const completion = time(first.object.status.completionTime);
     afterShutdown(transition, "Job Complete");
+    afterShutdown(first.object.status.completionTime, "Job completionTime");
+    assert.ok(completion <= time(first.time) && time(transition) <= time(first.time));
     assert.ok(time(first.time) > down && time(first.time) <= up);
     assert.ok(up <= completion + 400000, "restart exceeded TTL wait");
     const finished = checkPods(a, uid);
@@ -99,13 +142,16 @@ function checkTTL(a, uid) {
     const gone = single(jobs.filter(e => e.type === "DELETED"));
     assert.equal(gone, jobs.at(-1));
     assert.ok(time(gone.time) >= up && time(gone.time) <= deadline, "Job DELETED outside restart window");
+    checkWatchTimes(jobs);
     const before = jobs.filter(e => time(e.time) <= up && e !== gone);
     const last = before.at(-1);
     assert.deepEqual(json("protected"), last);
     assert.ok(last.object.metadata.deletionTimestamp);
     assert.deepEqual(last.object.metadata.finalizers, [resultSync]);
-    assert.equal(complete(last.object).lastTransitionTime, transition);
-    assert.equal(time(last.object.status.completionTime), completion);
+    for (const { object } of jobs.slice(jobs.indexOf(first))) {
+        assert.equal(complete(object)?.lastTransitionTime, transition, "inconsistent Job Complete");
+        assert.equal(time(object.status.completionTime), completion);
+    }
     for (const { object, time: received } of jobs) {
         const meta = object.metadata;
         assert.equal(meta.uid, uid);
@@ -129,31 +175,57 @@ function checkRecovery(a, b, uid, gone) {
     const result = ended("COMPLETED", a, 4, response("completed"));
     const at = time(result.endedAt);
     assert.ok(up <= at && at <= gone, "endedAt outside restart to DELETED interval");
-    const samples = polls.filter(e => e.body.id === a && e.body.status === "COMPLETED");
-    assert.ok(samples.length && time(samples[0].time) <= deadline, "late or missing HTTP completion");
-    for (const task of [result, ...samples.map(e => e.body), response("final")]) {
+    // The driver records milliseconds. Date.parse truncates the platform's
+    // fractional milliseconds, so a tie cannot establish order.
+    assert.ok(at !== up && at !== gone, "insufficient evidence: endedAt shares a millisecond with restart or DELETED");
+    const samples = polls.filter(e => e.body.id === a && time(e.start) >= down);
+    const first = samples.findIndex(e => e.body.status === "COMPLETED");
+    assert.ok(first >= 0 && time(samples[first].time) <= deadline, "late or missing HTTP completion");
+    inOrder("restart.quota", ...samples, "completed", "A.empty");
+    for (const sample of samples.slice(0, first)) {
+        checkActive(sample.body, "RUNNING");
+        assert.ok(time(sample.start) <= at, "A still running after endedAt");
+    }
+    assert.ok(time(samples[first].time) >= at);
+    for (const task of [result, ...samples.slice(first).map(e => e.body), response("final")]) {
+        assert.equal(task.requestedGpus, 4);
         assert.equal(ended("COMPLETED", a, 4, task).endedAt, result.endedAt);
         assert.equal(task.execution.jobUid, uid);
         assert.equal(event(task, "JOB_CREATED").details.jobUid, uid);
     }
     checkEmpty(a, "A.empty", gone);
-    quota("restart.quota", 4);
+    console.log("PASS A completed", result.endedAt, "DELETED", gone - up, "ms after restart");
+    checkPromotion(b, result);
+}
+
+function checkPromotion(b, result) {
     const promoted = response("promoted");
     assert.equal(promoted.id, b);
-    assert.equal(promoted.status, "RUNNING");
-    quota("promoted.quota", 4);
+    checkActive(promoted, "RUNNING");
+    // Across the atomic handoff either A or B holds the same four GPUs.
+    checkQuota("restart.quota", result, promoted);
+    checkQuota("promoted.quota", result, promoted);
     const cancel = response("cancel", 202);
     assert.equal(cancel.task.id, b);
     assert.equal(cancel.task.status, "CANCELING");
+    assert.equal(cancel.task.requestedGpus, 4);
+    assert.equal(cancel.task.admittedAt, result.endedAt);
     const canceled = ended("CANCELED", b, 4, response("canceled"));
-    for (const task of [promoted, ...polls.filter(e => e.body.id === b).map(e => e.body), canceled]) {
+    const samples = polls.filter(e => e.body.id === b);
+    assert.equal(samples.at(-1)?.body.status, "CANCELED");
+    for (const sample of samples.slice(0, -1)) checkActive(sample.body, "CANCELING");
+    for (const task of [promoted, ...samples.map(e => e.body), canceled]) {
+        assert.equal(task.requestedGpus, 4);
         assert.equal(task.admittedAt, result.endedAt);
-        assert.equal(event(task, "ADMITTED").occurredAt, result.endedAt);
+        const admission = event(task, "ADMITTED");
+        assert.equal(admission.occurredAt, result.endedAt);
+        assert.deepEqual(admission.details, { round: 1, gpus: 4 });
         if (task.status === "CANCELED") assert.equal(ended("CANCELED", b, 4, task).endedAt, canceled.endedAt);
     }
     checkEmpty(b, "B.empty", time(canceled.endedAt));
-    quota("final.quota", 0);
-    console.log("PASS A completed and B admitted once", result.endedAt, "DELETED", gone - up, "ms after restart");
+    inOrder("A.empty", "promoted", "promoted.quota", "cancel", ...samples, "B.empty", "canceled", "final", "final.quota");
+    checkQuota("final.quota", result, canceled);
+    console.log("PASS B admitted once", promoted.admittedAt);
     console.log("PASS B canceled", canceled.endedAt, "no remaining objects or held quota");
 }
 
