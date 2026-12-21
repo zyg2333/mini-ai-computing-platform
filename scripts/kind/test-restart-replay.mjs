@@ -380,6 +380,16 @@ const external = hasTask("D");
 const accepted = external && json("D.cancel").code === 202;
 
 if (external) {
+    for (const [field, value] of [["round", 2], ["gpus", 4]]) {
+        rejects("D consistently wrong admission " + field, report => {
+            const id = report.json("D").body.id;
+            const change = ({ body }) => {
+                if (body.id === id) body.events.find(e => e.kind === "ADMITTED").details[field] = value;
+            };
+            report.edit("poll", entries => entries.forEach(change));
+            for (const file of ["D.running", "D.observed.task", "D.final"]) corrupt(file, change)(report);
+        });
+    }
     rejects("D observed quota from an unrelated endpoint", corrupt("D.observed.quota", s => { s.path = "other"; }));
     rejects("missing all external deletion snapshots", ({ omit }) => omit(/^D\./), /D.json/);
     rejects("D deleted without protection", corrupt("D.before", s => {
@@ -428,6 +438,10 @@ function delayNotice(kind, milliseconds) {
 }
 
 if (accepted) {
+    rejects("D cancellation identifies another task name", corrupt("D.cancel", s => { s.body.task.name = "OTHER"; }));
+    rejects("D cancellation contains a future Pod observation", corrupt("D.cancel", s => {
+        s.body.task.execution.observedAt = new Date(Date.parse(s.time) + 1).toISOString();
+    }), /future D execution observation/);
     rejects("D cancellation identifies another Job", corrupt("D.cancel", s => { s.body.task.execution.jobName = "other"; }));
     for (const kind of ["jobs", "pods"]) {
         rejects("D CANCELED observed before " + kind + " deletion", delayNotice(kind, 1),
@@ -477,9 +491,9 @@ function setJobResult({ json, edit, save }, type, reason) {
     save("D.observed", observed);
 }
 
-// Simulate a result committing between the last RUNNING read and the
-// cancellation response. Only a 409 with the matching outcome is valid.
-function resultFirst(report, status) {
+// By default the result commits between the last RUNNING read and the
+// cancellation response. An earlier result is visible in the pre-cancel reads.
+function resultFirst(report, status, observedEnd, reason = "BackoffLimitExceeded") {
     const { json, save, omit, edit } = report;
     const cancel = json("D.cancel");
     const final = json("D.final");
@@ -487,9 +501,18 @@ function resultFirst(report, status) {
     task.events = task.events.filter(e => e.kind !== "CANCEL_REQUESTED");
     const end = task.events.find(e => e.kind === "CANCELED");
     task.status = end.kind = status;
-    task.endedAt = end.occurredAt = cancel.start;
-    if (status === "FAILED") task.execution.failureReason = end.details.reason = "BackoffLimitExceeded";
+    task.endedAt = end.occurredAt = observedEnd ?? cancel.start;
+    if (status === "FAILED") task.execution.failureReason = end.details.reason = reason;
     save("D.final", final);
+    if (observedEnd) {
+        corrupt("D.observed.task", ({ body }) => {
+            body.status = status;
+            body.endedAt = observedEnd;
+            body.execution.failureReason = task.execution.failureReason;
+            body.events.push(end);
+        })(report);
+        corrupt("D.observed.quota", s => Object.assign(s.body, { admitted: 0, remaining: 6 }))(report);
+    }
     cancel.code = 409;
     cancel.body = {
         code: "STATE_CONFLICT", message: "状态冲突，任务当前为 " + status + "，无法取消",
@@ -501,7 +524,7 @@ function resultFirst(report, status) {
         const index = entries.findIndex(e => e.body.id === task.id && e.body.status !== "RUNNING");
         entries.splice(index);
     });
-    setJobResult(report, status === "FAILED" ? "Failed" : "Complete", end.details.reason);
+    setJobResult(report, status === "FAILED" ? "Failed" : "Complete", end.details.reason || undefined);
 }
 
 if (accepted) {
@@ -521,21 +544,91 @@ if (accepted) {
         resultFirst(report, "FAILED");
         setJobResult(report, "Complete");
     });
+    rejects("D pre-cancel detail contains a future Pod observation", report => {
+        resultFirst(report, "COMPLETED", report.json("D.observed").time);
+        corrupt("D.observed.task", s => {
+            s.body.execution.observedAt = new Date(Date.parse(s.time) + 1).toISOString();
+        })(report);
+    }, /future D execution observation/);
     test("D result already observed when canceling", t => check(t, report => {
-        resultFirst(report, "COMPLETED");
-        const at = report.json("D.observed").time;
-        const final = report.json("D.final");
-        final.body.endedAt = final.body.events.find(e => e.kind === "COMPLETED").occurredAt = at;
-        report.save("D.final", final);
-        corrupt("D.observed.task", s => { s.body = final.body; })(report);
-        corrupt("D.observed.quota", s => { s.body = report.json("D.final.quota").body; })(report);
+        resultFirst(report, "COMPLETED", report.json("D.observed").time);
     }));
+    test("D Failed condition without reason yields empty strings", t => check(t, report => {
+        resultFirst(report, "FAILED", report.json("D.observed").time, "");
+    }));
+    for (const field of ["execution", "event"]) {
+        rejects("D pre-cancel failure reason changed in " + field, report => {
+            resultFirst(report, "FAILED", report.json("D.observed").time);
+            corrupt("D.observed.task", ({ body }) => {
+                if (field === "execution") body.execution.failureReason = "WRONG_REASON";
+                else body.events.find(e => e.kind === "FAILED").details.reason = "WRONG_REASON";
+            })(report);
+        });
+    }
 }
 
 if (external) {
     const list = json("D.observed");
+    const running = o => o.kind === "Pod" && o.status.containerStatuses?.some(c => c.name === "task" && c.state.running);
+    const uid = json("D.before").items.find(running).metadata.uid;
+    const terminated = pod => pod.metadata.uid === uid &&
+        pod.status.containerStatuses?.find(c => c.name === "task")?.state.terminated;
+    // Use the long observation window only if the original container was
+    // still reported running and its termination arrived in a later version.
+    if (Date.parse(list.start) >= Date.parse(json("D.delete").time) + 2000 &&
+        list.items.some(o => o.metadata.uid === uid && running(o)) && lines("pods").some(e => terminated(e.object))) {
+        function delayedTermination(report, offset) {
+            const deletion = report.json("D.delete");
+            const start = Date.parse(deletion.start) + 2000;
+            const second = Math.floor(start / 1000) * 1000;
+            deletion.start = new Date(start).toISOString();
+            deletion.time = new Date(Date.parse(deletion.time) + 2000).toISOString();
+            report.save("D.delete", deletion);
+            const mark = job => {
+                if (job.metadata.name !== deletion.args[2] || !job.metadata.deletionTimestamp) return false;
+                job.metadata.deletionTimestamp = new Date(second).toISOString();
+                return true;
+            };
+            report.edit("jobs", entries => {
+                for (const e of entries) if (mark(e.object) && e.time < deletion.time) e.time = deletion.time;
+            });
+            corrupt("D.observed", s => s.items.forEach(mark))(report);
+            report.edit("pods", entries => {
+                for (const { object } of entries) {
+                    const end = terminated(object);
+                    if (end) end.finishedAt = new Date(second + offset).toISOString();
+                }
+            });
+        }
+        rejects("D original container stopped before deletion despite delayed notice",
+            report => delayedTermination(report, -1000), /D container stopped before deletion/);
+        test("D termination in the deletion second is not proof of an earlier stop",
+            t => check(t, report => delayedTermination(report, 0)));
+    }
     for (const object of list.items) {
         const stream = lines(object.kind === "Job" ? "jobs" : "pods").filter(e => e.object.metadata.uid === object.metadata.uid);
+        if (accepted && object.kind === "Job" && !object.status.conditions?.some(c =>
+            ["Complete", "Failed"].includes(c.type) && c.status === "True")) {
+            // The first terminal version follows the direct read. Its second-precision
+            // condition time alone cannot order the platform commit against that read.
+            const start = Date.parse(list.start);
+            const during = Math.floor((start + Date.parse(list.time)) / 2);
+            const result = ms => report => {
+                resultFirst(report, "FAILED", new Date(ms).toISOString());
+                report.save("D.observed", list);
+                report.edit("jobs", entries => {
+                    const jobs = entries.filter(e => e.object.metadata.uid === object.metadata.uid);
+                    const read = jobs.findIndex(e => e.object.metadata.resourceVersion === object.metadata.resourceVersion);
+                    const transition = new Date(Math.floor(ms / 1000) * 1000).toISOString();
+                    jobs.forEach((e, i) => {
+                        if (i <= read) e.object = stream[i].object;
+                        else e.object.status.conditions[0].lastTransitionTime = transition;
+                    });
+                });
+            };
+            rejects("D failed before a nonterminal direct read", result(start - 1), /D ended before nonterminal/);
+            test("D can finish during a nonterminal direct read", t => check(t, result(during)));
+        }
         if (stream.some(e => e.object.metadata.managedFields?.some(f => Date.parse(f.time) > Date.parse(list.time)))) {
             rejects("D missing still present " + object.kind, corrupt("D.observed", s => {
                 s.items = s.items.filter(o => o.metadata.uid !== object.metadata.uid);

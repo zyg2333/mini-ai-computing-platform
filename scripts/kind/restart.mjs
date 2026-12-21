@@ -8,7 +8,8 @@ import { DatabaseSync } from "node:sqlite";
 import { containerRunningState, controlledBy, createPodTracker, runningContainer } from "./design-pod.mjs";
 import { resultSync } from "./job-patch.mjs";
 import {
-    checkWatches, kubectl, log, namespace, now, objects, observe, platformAPI, prefix, receivedAt, report, save, stopWatches, taskKey, wait,
+    checkWatches, kubectl, log, namespace, now, objects, observe, platformAPI, prefix, receivedAt, report, save, stopWatches,
+    taskKey, wait, waitForDeletions,
 } from "./platform-run.mjs";
 
 const tmp = process.argv[3];
@@ -187,8 +188,7 @@ async function externalDeletion(api, jobs, pods, trackers) {
     } else {
         assert.equal(attempt.code, 409);
     }
-    await wait("D Job and Pod deletion notifications", deadline, () =>
-        jobs.get(id).type === "DELETED" && trackers.get(id).allDeleted());
+    await waitForDeletions(id, deadline, jobs, pods, trackers.get(id));
     await api.detail(id, "D.final");
     await api.quota("D.final.quota");
 }

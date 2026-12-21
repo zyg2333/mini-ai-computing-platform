@@ -1,7 +1,23 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
-import { platformAPI } from "./platform-run.mjs";
+import { createPodTracker } from "./design-pod.mjs";
+import { platformAPI, waitForDeletions } from "./platform-run.mjs";
+
+for (const [job, pod] of [[29990, 29980], [29990, 30000], [30001, 29980], [29990, 30001]]) {
+    test(`deletions received at ${job}/${pod} ms, direct list finished at 30097 ms`, async t => {
+        t.mock.timers.enable({ apis: ["Date"], now: 30097 });
+        const deleted = (uid, ms) => ({ type: "DELETED", time: new Date(ms).toISOString(), object: { metadata: { uid } } });
+        const jobs = new Map([["D", deleted("job", job)]]);
+        const pods = new Map([["D", deleted("pod", pod)]]);
+        const tracker = createPodTracker();
+        tracker.observe({ type: "ADDED", object: pods.get("D").object });
+        tracker.observe(pods.get("D"));
+        const done = waitForDeletions("D", 30000, jobs, pods, tracker);
+        if (job <= 30000 && pod <= 30000) await done;
+        else await assert.rejects(done, /timed out waiting for D Job and Pod deletion/);
+    });
+}
 
 for (const received of [29996, 30000, 30001]) {
     test(`completion received at ${received} ms with a 5 ms poll write`, async t => {

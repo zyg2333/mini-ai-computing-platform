@@ -491,9 +491,21 @@ function checkDeletionSnapshots(id, name, jobs, pods) {
     }
     const original = single(before.items.filter(o => o.kind === "Job"));
     assert.ok(!terminal(original) && !original.metadata.deletionTimestamp && original.metadata.finalizers?.includes(resultSync));
-    assert.ok(before.items.some(o => o.kind === "Pod" && runningContainer(o, "task")));
+    const start = time(deletion.start);
+    // A delayed notification may reveal a stop between the snapshot and
+    // kubectl. A second-precision finishedAt in the request second is ambiguous.
+    const requestSecond = Math.floor(start / 1000) * 1000;
+    const candidates = new Set(before.items.filter(o => o.kind === "Pod" && runningContainer(o, "task")).map(o => o.metadata.uid));
+    for (const { object, time: received } of pods) {
+        if (!candidates.has(object.metadata.uid)) continue;
+        const end = object.status.containerStatuses?.find(c => c.name === "task")?.state.terminated;
+        if (end && (time(received) < start || Date.parse(end.finishedAt) < requestSecond)) {
+            candidates.delete(object.metadata.uid);
+        }
+    }
+    assert.ok(candidates.size, "insufficient evidence: D container stopped before deletion");
     const marker = jobs.find(e => e.object.metadata.deletionTimestamp);
-    assert.ok(marker && time(marker.time) >= time(deletion.start) && time(marker.time) <= time(observed.start));
+    assert.ok(marker && time(marker.time) >= start && time(marker.time) <= time(observed.start));
     assert.ok(marker.object.metadata.finalizers?.includes(resultSync));
     const current = observed.items.find(o => o.kind === "Job");
     if (current) assert.ok(current.metadata.deletionTimestamp);
@@ -503,16 +515,24 @@ function checkDeletionSnapshots(id, name, jobs, pods) {
         "Job", current ? terminal(current)?.type ?? "nonterminal" : "absent");
 }
 
+function checkExternalTask(task, id, uid, received) {
+    assert.equal(task.id, id);
+    assert.equal(task.name, "D");
+    assert.equal(task.requestedGpus, 2);
+    assert.equal(task.execution.jobName, "mini-ai-t" + id + "-r1");
+    assert.equal(task.execution.round, 1);
+    assert.equal(task.execution.jobUid, uid);
+    if (task.execution.observedAt !== null) {
+        assert.ok(time(task.execution.observedAt) <= time(received), "future D execution observation");
+    }
+}
+
 function checkExternalCancellation(id, final, { jobs, pods }) {
     const cancel = json("D.cancel");
     const { changed, task } = response("D.cancel", 202);
     assert.equal(changed, true);
-    assert.equal(task.id, id);
+    checkExternalTask(task, id, final.execution.jobUid, cancel.time);
     assert.equal(task.status, "CANCELING");
-    assert.equal(task.requestedGpus, 2);
-    assert.equal(task.execution.jobUid, final.execution.jobUid);
-    assert.equal(task.execution.jobName, final.execution.jobName);
-    assert.equal(task.execution.round, 1);
     assert.equal(task.endedAt, null);
     const requested = event(final, "CANCEL_REQUESTED");
     assert.ok(time(cancel.start) <= time(requested.occurredAt) && time(requested.occurredAt) <= time(cancel.time));
@@ -558,6 +578,12 @@ function checkExternalResult(id, final, observed, jobs) {
     assert.ok(!final.events.some(e => e.kind === "CANCEL_REQUESTED"));
     const end = time(final.endedAt);
     assert.ok(end <= time(json("D.cancel").time));
+    // The condition can appear during a direct read. Its second-precision
+    // timestamp cannot override an earlier read of the same nonterminal Job.
+    const direct = json("D.observed");
+    const job = direct.items.find(o => o.kind === "Job");
+    const lastNonterminal = job && !terminal(job) ? direct : json("D.before");
+    assert.ok(end >= time(lastNonterminal.start), "D ended before nonterminal Job query");
     if (observed.status === "RUNNING") {
         checkActive(observed, "RUNNING");
         assert.ok(end >= time(json("D.observed.task").start));
@@ -570,9 +596,11 @@ function checkExternalResult(id, final, observed, jobs) {
     for (const condition of conditions) {
         assert.equal(condition.type, final.status === "COMPLETED" ? "Complete" : "Failed");
         assert.ok(time(condition.lastTransitionTime) <= end);
-        if (final.status === "FAILED") {
-            assert.equal(final.execution.failureReason, condition.reason);
-            assert.equal(event(final, "FAILED").details.reason, condition.reason);
+        for (const task of [observed, final]) {
+            if (task.status !== "FAILED") continue;
+            // Kubernetes omits an empty reason. The API preserves it as "".
+            assert.equal(task.execution.failureReason, condition.reason ?? "");
+            assert.equal(event(task, "FAILED").details.reason, condition.reason ?? "");
         }
     }
     console.log("PASS D result first", final.status, final.endedAt, "409; manual recovery not covered");
@@ -596,21 +624,19 @@ function checkExternalSamples(id, running) {
     inOrder("final.quota", "D", ...before, "D.running");
     inOrder(cancel, "D.final", "D.final.quota");
     for (const { body } of before) checkActive(body, "RUNNING");
+    const admission = event(running, "ADMITTED");
+    assert.deepEqual(admission.details, { round: 1, gpus: 2 });
     for (const sample of [...samples, json("D.running"), json("D.observed.task"), json("D.final")]) {
         const task = sample.body;
         assert.equal(sample.method, "GET");
         assert.equal(sample.path, path);
         assert.equal(sample.code, 200);
-        assert.equal(task.id, id);
-        assert.equal(task.name, "D");
-        assert.equal(task.requestedGpus, 2);
-        assert.equal(task.execution.jobName, "mini-ai-t" + id + "-r1");
-        assert.equal(task.execution.round, 1);
-        assert.deepEqual(event(task, "ADMITTED"), event(running, "ADMITTED"));
-        if (before.includes(sample) && task.execution.jobUid === null) {
+        const pending = before.includes(sample) && task.execution.jobUid === null;
+        checkExternalTask(task, id, pending ? null : running.execution.jobUid, sample.time);
+        assert.deepEqual(event(task, "ADMITTED"), admission);
+        if (pending) {
             assert.ok(!task.events.some(e => e.kind === "JOB_CREATED"));
         } else {
-            assert.equal(checkRecordedJob(task, 2), running.execution.jobUid);
             assert.deepEqual(event(task, "JOB_CREATED"), event(running, "JOB_CREATED"));
         }
         if (task.status !== "CANCELING" && task.status !== "CANCELED") {

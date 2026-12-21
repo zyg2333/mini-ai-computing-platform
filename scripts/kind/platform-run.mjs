@@ -39,6 +39,13 @@ export async function wait(description, deadline, probe, interval = 300, observe
     }
 }
 
+export function waitForDeletions(id, deadline, jobs, pods, tracker) {
+    return wait(id + " Job and Pod deletion notifications", deadline, () => {
+        const job = jobs.get(id);
+        return job.type === "DELETED" && tracker.allDeleted() && [job, pods.get(id)];
+    }, 300, ([job, pod]) => Math.max(receivedAt(job), receivedAt(pod)));
+}
+
 export function platformAPI(url) {
     async function request(path, file, method = "GET", payload, allowConflict = false) {
         const start = now();
