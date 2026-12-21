@@ -52,3 +52,13 @@
 
 - 票 03。同名认领的客户端对照是 `TestObserverRestartClaimsExistingJob`。加入 S1 状态注入实测后，同步更新 README 的“Kubernetes 执行模式的限制”、重启证据的“判定与证据边界”和 `docs/verification.md` 的 REQ-021 行。区分未在删除中的同名认领与 S1′，后者的恢复顺序仍只有客户端测试，人工 PATCH 未实测。
 - 票 04。用 `TestObserverRestartAfterExternalDeletion` 对照已记录 UID、没有终态条件的恢复分支。按 kind 实际命中的分支更新 README、重启证据与 `docs/verification.md` 的 REQ-021 限制。若结果先提交，注明未覆盖取消恢复。外部删除实测不覆盖 S1′ 的人工 PATCH。
+
+### 独立审查复核
+
+按常规票分工，A 为实现者，B 指用户转交的独立审查。
+
+- 规范 1，实现者 A，发现者 B。README 原链接只覆盖首次同步和监听。补上[取消时直接列举失败的测试](../../../internal/k8s/cancellation_test.go)，已核对 Job 和 Pod 两组失败后保留额度、重试成功的断言。
+- 规范 2，实现者 A，建议者 B。保留例 5、6 的三行断言。删除顺序、保护项和任务状态已有共用函数，例 5 还要单独检查 Job 消失后 Pod 仍阻塞取消，例 6 在 Job 消失后即可完成取消。
+- 规格 1，实现者 A，发现者 B。用临时 Go overlay 让例 4 第二轮读取任务时返回普通错误，worker 进入退避，原测试仍通过。现逐轮检查目标任务的失败日志，同一反例在第二轮被检出。原值回写仍命中 SQLite 故障标记，其他任务的重试日志不会误报。未发现生产逻辑缺陷。
+
+重启测试和取消直接列举测试随机排序运行 10 轮，竞态检测通过。`make check` 通过。工单保持 resolved。
