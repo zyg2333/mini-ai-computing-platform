@@ -43,7 +43,7 @@ git describe --tags --always --dirty
 
 ## 三次独立演示
 
-均在 `bdfc503` 上使用默认拓扑和策略。每次从空库启动，打开控制台确认任务为 0、全局空闲 6。第一轮用 Chromium 逐步填写表单和点击按钮，后两轮在浏览器保持打开时从另一终端执行[演示脚本](../../README.md#演示脚本)，对照自动刷新的任务表和槽位。
+均在 `bdfc503` 上使用默认拓扑和策略。每次从空库启动，打开控制台确认任务为 0、全局空闲 6。第一轮通过 Playwright 逐步在 Chromium 中填写表单和点击按钮，后两轮在浏览器保持打开时调用[演示脚本](../../README.md#演示脚本)，对照自动刷新的任务表和槽位。
 
 | 启动方式 | 操作与结果 | 本地原始输出 |
 |---|---|---|
@@ -83,7 +83,7 @@ docker rm mini-ai
 ## 调度与文档
 
 - **调度基准**（`bdfc503`）。运行 `make bench-sched`，将 `bench-sched.md` 与本机留存的 `.local/reports/scheduling-benchmark.md` 用 `cmp` 比较，逐字节一致。与[基准证据](scheduling-benchmark.md#大任务等待)对照，4+2 拓扑、ρ=0.8 的 5 个种子中，严格先来、可运行优先、节点保护的大任务最长等待分别为 241.412、201.075、133.608 秒。
-- **入口层**（`bdfc503`）。在 README、使用指南、验证对照表、AI 使用说明和 Kubernetes 设计说明开头至「0. 读法与环境」之前检索，内部代号匹配数为 0（`entry-awk.log`）。
+- **入口层**（`bdfc503`）。检索的 `08K` 和 `09K` 分别指 Kubernetes 派发与重启对账阶段，`S1′` 指未记录 UID 且已在删除中的同名 Job。检查 README、使用指南、验证对照表、AI 使用说明和 Kubernetes 设计说明开头至「0. 读法与环境」之前，匹配数为 0（`entry-awk.log`）。
 - **[核心逻辑导读](../../README.md#核心逻辑导读)**（`bdfc503`）。逐行打开六行导读的源码位置，9 个函数和 14 个测试均落在相应声明。最后两行分别有 2 个和 3 个入口。表外的 `Reconcile` 仅由可行性验证命令调用。按名执行 14 项 Go 竞态测试，另运行 `go test -count=1 -v ./internal/jobmanifest` 核对 Job YAML，均通过（`guide.log`、`guide-tests.log`、`jobmanifest.log`）。
 
 ```bash
@@ -117,8 +117,8 @@ BusyBox 多架构导入缺少镜像内容，`up.sh` 自动改用 linux/amd64 归
 |---|---|---|
 | 额度放行 | 先后放行 4、2 个 GPU，第三项申请 1 个，因剩余额度为 0 排队 | `full.json`、`one.json` |
 | 成功 | `success` 在 `mini-ai-gate-worker2` 启动。07:30:27 回写 COMPLETED，归还 2 个额度，剩余 6。成功 Job 的 300 秒 TTL 到期后 8.669 秒收到删除通知 | `success.observed.json`、`COMPLETED.quota.json`、`jobs.jsonl`、`success.final.json` |
-| 超时 | `deadline-A` 已放行但 Pod Pending。从 Job 启动计时到失败约 124.866 秒，原因为 `DeadlineExceeded`。其结束时刻与 `deadline-B` 的放行时刻相同，剩余额度 3 | `deadline-A.observed.json`、`FAILED.json`、`promoted.json` |
-| 取消 | 首次和重试均返回 202，`changed` 从 true 变为 false，取消中仍占 2 个额度。收到 Pod 和 Job 删除通知后，首次从详情看到 CANCELED 距发起取消 6.711 秒。再次取消返回 200、`changed=false`，仅归还一次 | `accepted.json`、`cancel.during.json`、`repeated.json`、`CANCELED.json`、`again.json` |
+| 超时 | `deadline-A` 已放行但 Pod Pending。从 Job 启动计时到失败约 124.866 秒，原因为 `DeadlineExceeded`。其结束时刻与 `deadline-B` 的放行时刻相同，剩余额度 3 | `deadline.start.json`、`deadline-A.observed.json`、`FAILED.json`、`FAILED.quota.json`、`promoted.json` |
+| 取消 | 首次和重试均返回 202，`changed` 从 true 变为 false，取消中仍占 2 个额度。07:32:35.241 发起取消，收到 Pod 和 Job 删除通知后于 07:32:41.952 首次从详情看到 CANCELED，耗时 6.711 秒。再次取消返回 200、`changed=false`，仅归还一次 | `accepted.json`、`cancel.during.json`、`repeated.json`、`poll.jsonl` 第 351 行、`CANCELED.json`、`again.json` |
 
 [控制台实拍](../images/kubernetes-running.png)来自 `bdfc503`。在派发脚本输出临时网址后用 Chromium 打开，截图中任务表更新于本机 01:29:31。`success · 7f3152c5` 同行显示“已放行”和“Pod Running”，对应 `success.observed.json` 的任务 ID 和执行阶段。此时占用 2、剩余 4，另三行是已取消的额度放行样例。
 
