@@ -6,25 +6,43 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"time"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/jobmanifest"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
 )
 
 type taskView struct {
 	ID            string            `json:"id"`
 	Name          string            `json:"name"`
-	RequestedGPUs int               `json:"requestedGpus"`
+	RequestedGPUs int64             `json:"requestedGpus"`
 	Status        domain.TaskStatus `json:"status"`
 	SubmittedAt   time.Time         `json:"submittedAt"`
 	AdmittedAt    *time.Time        `json:"admittedAt"`
 	EndedAt       *time.Time        `json:"endedAt"`
+	Execution     *taskExecution    `json:"execution"`
 	Placement     *placement        `json:"placement"`
 	QueueReason   *queueReason      `json:"queueReason"`
 	WaitSeconds   int64             `json:"waitSeconds"`
+}
+
+type taskExecution struct {
+	Round         *int64     `json:"round"`
+	JobName       *string    `json:"jobName"`
+	JobUID        *string    `json:"jobUid"`
+	PodPhase      *string    `json:"podPhase"`
+	PodNode       *string    `json:"podNode"`
+	ObservedAt    *time.Time `json:"observedAt"`
+	FailureReason *string    `json:"failureReason"`
+}
+
+func optionalString(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 type placement struct {
@@ -33,23 +51,36 @@ type placement struct {
 }
 
 type queueReason struct {
-	Kind        domain.QueueReasonKind `json:"kind"`
-	TotalFree   *int                   `json:"totalFree"`
-	MaxNodeFree *int                   `json:"maxNodeFree"`
+	Kind               domain.QueueReasonKind `json:"kind"`
+	TotalFree          *int                   `json:"totalFree"`
+	MaxNodeFree        *int                   `json:"maxNodeFree"`
+	MaxNodeAllocatable *int                   `json:"maxNodeAllocatable,omitempty"`
 }
 
-func viewTask(t domain.Task, observedAt time.Time) taskView {
+func (h *handler) viewTask(t domain.Task, asOf time.Time) taskView {
 	view := taskView{
 		ID: t.ID, Name: t.Name, RequestedGPUs: t.RequestedGPUs, Status: t.Status,
 		SubmittedAt: t.SubmittedAt, AdmittedAt: t.AdmittedAt, EndedAt: t.EndedAt,
-		WaitSeconds: t.WaitSeconds(observedAt),
+		WaitSeconds: t.WaitSeconds(asOf),
 	}
-	if p := t.Placement; p != nil {
+	if h.opts.Mode == domain.ModeK8s {
+		view.Execution = &taskExecution{
+			JobUID: optionalString(t.JobUID), PodPhase: optionalString(t.PodPhase),
+			PodNode: optionalString(t.PodNode), ObservedAt: t.ObservedAt,
+		}
+		if t.Status == domain.Failed {
+			view.Execution.FailureReason = &t.FailureReason
+		}
+		if t.Round > 0 {
+			view.Execution.Round = &t.Round
+			view.Execution.JobName = new(jobmanifest.JobName(t.ID, t.Round))
+		}
+	} else if p := t.Placement; p != nil {
 		view.Placement = viewPlacement(*p)
 	}
 	if r := t.QueueReason; r != nil {
-		view.QueueReason = &queueReason{Kind: r.Kind}
-		if r.Kind == domain.InsufficientTotal || r.Kind == domain.Fragmented {
+		view.QueueReason = &queueReason{Kind: r.Kind, MaxNodeAllocatable: r.MaxNodeAllocatable}
+		if r.MaxNodeAllocatable != nil || r.Kind == domain.InsufficientTotal || r.Kind == domain.Fragmented {
 			view.QueueReason.TotalFree = &r.TotalFree
 		}
 		if r.Kind == domain.Fragmented {
@@ -90,6 +121,8 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
 		})
 	case *service.TaskNotFoundError:
 		writeJSON(w, http.StatusNotFound, apiError{Code: "TASK_NOT_FOUND", Message: e.Error()})
+	case *service.CompleteNotSupportedError:
+		writeJSON(w, http.StatusConflict, apiError{Code: "COMPLETE_NOT_SUPPORTED", Message: e.Error()})
 	case *service.StateConflictError:
 		writeJSON(w, http.StatusConflict, apiError{
 			Code: "STATE_CONFLICT", Message: e.Error(),
@@ -140,28 +173,31 @@ func (h *handler) submitTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, invalidArgument(new("requestedGpus"), "申请 GPU 数必填且必须是整数"))
 		return
 	}
-	// The API accepts int64 even on 32-bit hosts. Saturate before converting
-	// so out-of-range requests still reach the service's capacity check.
-	requested := int(min(max(*gpus, math.MinInt), math.MaxInt))
-	task, err := h.tasks.Submit(r.Context(), *name, requested)
+	task, err := h.tasks.Submit(r.Context(), *name, *gpus)
 	if err != nil {
 		writeServiceError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, viewTask(task, task.SubmittedAt))
+	writeJSON(w, http.StatusCreated, h.viewTask(task, task.SubmittedAt))
 }
 
-func changeTask(change func(context.Context, string) (service.TaskChange, error)) http.HandlerFunc {
+func (h *handler) changeTask(change func(context.Context, string) (service.TaskChange, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		result, err := change(r.Context(), r.PathValue("id"))
 		if err != nil {
 			writeServiceError(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, struct {
+		status := http.StatusOK
+		if result.Task.Status == domain.Canceling {
+			status = http.StatusAccepted
+		}
+		// Only queued tasks need an observation time. WaitSeconds uses the
+		// stored admission or end time for every successful change response.
+		writeJSON(w, status, struct {
 			Changed bool     `json:"changed"`
 			Task    taskView `json:"task"`
-		}{result.Changed, viewTask(result.Task, *result.Task.EndedAt)})
+		}{result.Changed, h.viewTask(result.Task, time.Time{})})
 	}
 }
 
@@ -171,27 +207,49 @@ type eventView struct {
 	Details    any              `json:"details"`
 }
 
+func eventResources(d domain.EventDetails) any {
+	if d.Round > 0 {
+		return struct {
+			Round int64 `json:"round"`
+			GPUs  int   `json:"gpus"`
+		}{d.Round, d.GPUs}
+	}
+	if len(d.SlotNumbers) > 0 {
+		return placement{NodeName: d.NodeName, Slots: d.SlotNumbers}
+	}
+	return nil // Canceled while queued.
+}
+
 func viewEvent(e domain.TaskEvent) (eventView, error) {
 	view := eventView{Kind: e.Kind, OccurredAt: e.OccurredAt}
 	d := e.Details
-	slots := domain.Placement{NodeName: d.NodeName, SlotNumbers: d.SlotNumbers}
 	switch e.Kind {
 	case domain.Submitted:
 		view.Details = struct {
 			Name          string `json:"name"`
-			RequestedGPUs int    `json:"requestedGpus"`
+			RequestedGPUs int64  `json:"requestedGpus"`
 		}{d.Name, d.RequestedGPUs}
 	case domain.Admitted:
-		view.Details = viewPlacement(slots)
-	case domain.TaskCompleted, domain.TaskCanceled:
-		// A task canceled from the queue held no slots.
-		var released *placement
-		if len(d.SlotNumbers) > 0 {
-			released = viewPlacement(slots)
+		view.Details = eventResources(d)
+	case domain.JobCreated:
+		view.Details = struct {
+			JobUID string `json:"jobUid"`
+		}{d.JobUID}
+	case domain.PodStarted:
+		view.Details = struct {
+			NodeName string `json:"nodeName"`
+		}{d.NodeName}
+	case domain.CancelRequested:
+		view.Details = struct{}{}
+	case domain.TaskCompleted, domain.TaskCanceled, domain.TaskFailed:
+		var reason *string
+		if e.Kind == domain.TaskFailed {
+			reason = &d.FailureReason
 		}
 		view.Details = struct {
-			Released *placement `json:"released"`
-		}{released}
+			Released any     `json:"released"`
+			Reason   *string `json:"reason,omitempty"`
+		}{eventResources(d), reason}
 	default:
 		return eventView{}, fmt.Errorf("unknown task event kind %q", e.Kind)
 	}
@@ -215,7 +273,7 @@ func (h *handler) getTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, struct {
 		taskView
 		Events []eventView `json:"events"`
-	}{viewTask(detail.Task, detail.ObservedAt), events})
+	}{h.viewTask(detail.Task, detail.ObservedAt), events})
 }
 
 func (h *handler) listTasks(w http.ResponseWriter, r *http.Request) {
@@ -231,7 +289,7 @@ func (h *handler) listTasks(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]taskView, len(page.Items))
 	for i, task := range page.Items {
-		items[i] = viewTask(task, page.ObservedAt)
+		items[i] = h.viewTask(task, page.ObservedAt)
 	}
 	writeJSON(w, http.StatusOK, struct {
 		Items        []taskView                `json:"items"`

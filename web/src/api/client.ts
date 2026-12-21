@@ -43,6 +43,49 @@ async function readResponse<T>(
   return data;
 }
 
+// 没有合格节点时，任意正 int64 申请都可能入队。保留超出 JS 安全
+// 整数范围的数字原文，浏览器无法提供原文时用 null 表示精确值不可用。
+type ExactRequests<T> = T extends object
+  ? {
+      [K in keyof T]: K extends "requestedGpus"
+        ? T[K] | string | null
+        : ExactRequests<T[K]>;
+    }
+  : T;
+
+export type TaskResponse<K extends keyof components["schemas"]> = ExactRequests<
+  components["schemas"][K]
+>;
+
+export type TaskExecution = NonNullable<TaskResponse<"TaskExecution">>;
+
+async function readTaskResponse<
+  K extends "Task" | "TaskChange" | "TaskList" | "TaskDetail",
+>(
+  request: Promise<{ data?: string; error?: ErrorBody }>,
+): Promise<TaskResponse<K>> {
+  const text = await readResponse(request);
+  try {
+    const data: TaskResponse<K> = JSON.parse(
+      text,
+      (key: string, value: unknown, context?: { source?: string }) => {
+        if (
+          key === "requestedGpus" &&
+          typeof value === "number" &&
+          !Number.isSafeInteger(value)
+        ) {
+          return context?.source ?? null;
+        }
+        return value;
+      },
+    );
+    if (!data) throw new TypeError("Empty task response");
+    return data;
+  } catch (cause) {
+    throw new ApiError(undefined, { cause });
+  }
+}
+
 const requestTimeoutMs = 3000;
 
 function querySignal(signal: AbortSignal) {
@@ -73,8 +116,9 @@ export function createApiClient(fetch?: ClientOptions["fetch"]) {
       );
     },
     submitTask({ requestedGpus, ...fields }: TaskSubmission) {
-      return readResponse(
+      return readTaskResponse<"Task">(
         client.POST("/api/tasks", {
+          parseAs: "text",
           body: { ...fields, requestedGpus: Number(requestedGpus) },
           bodySerializer: (task) => serializeTask(task, requestedGpus),
           signal: AbortSignal.timeout(requestTimeoutMs),
@@ -82,24 +126,27 @@ export function createApiClient(fetch?: ClientOptions["fetch"]) {
       );
     },
     changeTask({ id, operation }: { id: string; operation: TaskOperation }) {
-      return readResponse(
+      return readTaskResponse<"TaskChange">(
         client.POST(`/api/tasks/{id}/${operation}`, {
+          parseAs: "text",
           params: { path: { id } },
           signal: AbortSignal.timeout(requestTimeoutMs),
         }),
       );
     },
     listTasks(query: TaskQuery, signal: AbortSignal) {
-      return readResponse(
+      return readTaskResponse<"TaskList">(
         client.GET("/api/tasks", {
+          parseAs: "text",
           params: { query },
           signal: querySignal(signal),
         }),
       );
     },
     getTask(id: string, signal: AbortSignal) {
-      return readResponse(
+      return readTaskResponse<"TaskDetail">(
         client.GET("/api/tasks/{id}", {
+          parseAs: "text",
           params: { path: { id } },
           signal: querySignal(signal),
         }),

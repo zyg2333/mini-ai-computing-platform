@@ -1,6 +1,6 @@
 # Mini AI Computing Platform
 
-轻量级 GPU 任务管理与调度平台，采用 Go 模块化单体、SQLite 本地持久化与 React 控制台，可在普通开发机上无需真实 GPU 或 Kubernetes 集群复现任务提交、单节点 GPU 槽位分配、排队恢复、并发终态一致性与离线调度基准。
+轻量级 GPU 任务管理与调度平台，采用 Go 模块化单体、SQLite 本地持久化与 React 控制台，可在普通开发机上无需真实 GPU 或 Kubernetes 集群复现任务提交、单节点 GPU 槽位分配、排队恢复、并发终态一致性与离线调度基准。另提供可选的 Kubernetes 执行模式，在本机 kind 集群上按额度放行任务、派发 Job，并回写结果和处理取消，重启对账尚未验证。
 
 ![Mini AI Computing Platform 主界面：默认拓扑下 A、B 运行中，C 因总量不足排队](docs/images/console-overview.png)
 
@@ -19,7 +19,7 @@
 | 自动化测试 | 已完成 | [验证对照表](docs/verification.md) · [测试方法](#测试方法) · [CI 工作流](.github/workflows/ci.yml) · [任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) | REQ-007、REQ-018、REQ-019 |
 | Kubernetes 设计说明 | 已完成 | [Kubernetes 设计说明摘要与分工图](docs/k8s-design.md#摘要) · [独立 Job YAML](docs/k8s-design.md#独立示例) | REQ-008 |
 | AI 使用说明 | 已完成 | [AI 使用说明](docs/ai-usage.md) | REQ-011 |
-| 选定的深入方向（Kubernetes 执行模式） | 进行中 | [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md)（设计与 Job 映射已完成，派发、回写与对账开发中） | REQ-021 |
+| 选定的深入方向（Kubernetes 执行模式） | 进行中 | [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md) · [平台 kind 实测](docs/evidence/k8s-dispatch.md)（派发、回写、取消已验证，重启对账未验证） | REQ-021 |
 
 ## 快速开始
 
@@ -49,18 +49,41 @@ make run
 
 看到 `platform started` 后打开 [http://localhost:8080/](http://localhost:8080/)。成功时应看到：
 
-- 首页顶栏显示“已连接”、Git 版本、`schema v1` 以及“模拟模式 | 可运行优先 | Best Fit”。
+- 首页顶栏显示“已连接”、Git 版本、`schema v2` 以及“模拟模式 | 可运行优先 | Best Fit”。
 - 概览区显示总容量 6、全局空闲 6、单节点最多空闲 4；节点占用区显示默认拓扑 `node-a`（4 GPU）和 `node-b`（2 GPU），全部槽位空闲。
 - 提交表单可直接提交任务并观察状态、槽位归属和排队原因。按 **Ctrl+C** 停止服务。
 
 完整的控制台操作走查、HTTP 接口速览、自定义节点拓扑、调度策略切换、双终端开发和数据库重置，见[使用指南](docs/guide.md)。
+
+### 本机 Kubernetes 模式
+
+模拟模式仍是默认值。要把任务交给 kind 执行，请在本机另备 Docker、kind 和 kubectl。Docker 本地需要 `kindest/node:v1.37.0` 和 `busybox:latest`，后者必须匹配[Kubernetes 可行性验证使用的镜像摘要](docs/evidence/k8s-gate.md#镜像导入)。在仓库根目录的同一个 Bash 中执行以下命令。首次建群前用 `kind get clusters` 确认没有同名集群。若已有专用集群和配置，设置 `KUBECONFIG` 后跳到 `verify.sh`。
+
+```bash
+make deps
+make build
+export KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig"
+kubectl config set current-context kind-mini-ai-gate
+scripts/kind/up.sh
+scripts/kind/setup-gpu.sh
+scripts/kind/verify.sh
+```
+
+先用 `scripts/kind/test-dispatch.sh "$(date +%Y%m%d%H%M%S)"` [复跑完整实验](docs/evidence/k8s-dispatch.md)。脚本打印临时网址，打开它可以看到任务运行、完成、因等待超时失败和取消。脚本要求命名空间内没有平台托管对象，运行约 6 分钟。手动试用时单独启动平台，使用独立的 K 模式数据库。
+
+```bash
+.local/bin/platform --mode=k8s --kube-context=kind-mini-ai-gate --namespace=mini-ai-gate \
+    --run-seconds=60 --web-dir=web/dist --db=.local/data/kind.db --addr=127.0.0.1:8080
+```
+
+打开 [控制台](http://127.0.0.1:8080/)，提交 2 GPU 任务。“已放行”表示取得额度，“Pod Running”表示容器已启动。等待自动完成，或在运行时点“取消”，观察额度变化。集群负责报告结果，不能手动完成。更多[操作、失败复现与清理步骤](docs/guide.md#本机-kubernetes-模式)。
 
 ### 支持的环境
 
 - **Linux / WSL2**：已验证，支持全部构建、运行与自动化测试。
 - **macOS**：未验证。
 - **Windows**：请使用 WSL2 或 [Docker 路径](#docker-路径)。
-- **Docker 路径边界**：Docker 路径仅用于运行和体验系统；运行自动化测试、静态检查和基准仍需本地工具链。
+- **Docker 路径边界**：Docker 路径仅支持模拟模式；运行自动化测试、静态检查和基准仍需本地工具链。
 
 ## 架构
 
@@ -70,13 +93,13 @@ flowchart LR
     Console --> API["HTTP API（httpapi）"]
     API --> Service["服务与调度器（service / scheduler）"]
     Service --> SQLite["SQLite（store）"]
-    Service -. "进行中：Kubernetes 执行模式" .-> K8s["Kubernetes 集群"]
+    Service -. "可选：Kubernetes 执行模式" .-> K8s["Kubernetes 集群"]
 ```
 
 - **模块化单体**：单仓库、根目录单 Go 模块、单进程同端口同时提供 HTTP API 和前端静态资源（`cmd/platform` 组装依赖），便于本地单实例演示与部署。
 - **调度器纯计算**：`scheduler` 只读取显式传入的领域快照、策略、当前时刻与预留，直接或间接不依赖 SQL、HTTP 或 Kubernetes 客户端；在线模拟与离线调度基准（`bench`）共用同一套纯调度器。
 - **单写事务**：`service` 持有进程内写锁并划定事务范围，在同一写事务内协调 `scheduler` 重调度与 `store` 事务读写；`store` 通过单连接 SQLite（WAL、外键约束、`synchronous=FULL`、`BEGIN IMMEDIATE`）持久化终态更新、槽位归还、放行结果与事件历史，保障不变量一致。
-- **接口与扩展边界**：`httpapi` 将请求映射为服务操作、转换 HTTP 响应并单独处理静态资源，真实路由响应在契约测试中按 [OpenAPI 契约](api/openapi.yaml) 校验；`jobmanifest` 提供纯函数的离线 Job 映射，供设计示例与后续集群派发共用；集群访问模块 `k8s` 将通过入口注入接口或回调与 `service` 协作，不直接读写平台数据库。
+- **接口与扩展边界**：`httpapi` 将请求映射为服务操作、转换 HTTP 响应并单独处理静态资源，真实路由响应在契约测试中按 [OpenAPI 契约](api/openapi.yaml) 校验；`jobmanifest` 提供纯函数的离线 Job 映射，供设计示例与集群派发共用；集群访问模块 `k8s` 通过入口注入的同步接口与 `service` 协作，不直接读写平台数据库。
 
 完整决策状态、模块依赖与一致性规则见[系统架构](docs/architecture.md)（[§1 决策状态](docs/architecture.md#1-决策状态) · [§2 后端模块与依赖](docs/architecture.md#2-后端模块与依赖)）与[目录规划](docs/project-structure.md)。
 
@@ -97,7 +120,7 @@ flowchart LR
 
 | 命令 | 覆盖范围 | 所需环境 |
 |---|---|---|
-| `make test` | Go 竞态测试（`go test -race ./...`，含调度、存储、服务并发与重启、HTTP 契约测试、Job 映射金标准与文档一致性测试）、前端 Vitest 组件测试、植入缺陷判定测试、Job 集群实验离线判据测试、E2E 启动脚本中断测试 | Go、Node.js（已执行 `make deps`）、Bash、CGO 及 C 编译器（如 GCC）；无需浏览器、Docker 或集群 |
+| `make test` | Go 竞态测试（`go test -race ./...`，含调度、存储、服务并发与重启、HTTP 契约测试、Job 映射金标准与文档一致性测试、Kubernetes 模式的模拟客户端与启动测试、依赖方向测试）、前端 Vitest 组件测试、植入缺陷判定测试、Job 集群实验离线判据测试、平台 kind 实测的清理回归测试、E2E 启动脚本中断测试 | Go、Node.js（已执行 `make deps`）、Bash、CGO 及 C 编译器（如 GCC）；无需浏览器、Docker 或集群 |
 | `make check` | `gofmt`、`go vet`、`staticcheck`、前端 ESLint / Prettier / `tsc`、`make test`，以及重新生成 `web/src/api/schema.d.ts` 并检查无未提交差异 | 同 `make test`，另需 Git |
 | `make smoke` | 构建前后端，以临时数据库和本机临时端口验证 `/`、`/healthz`、`/api/system` 及 SIGTERM 正常退出 | Go、Node.js、Bash、`curl`；无需 C 编译器、浏览器、Docker 或集群 |
 | `make e2e` | Playwright 驱动无头 Chromium 在真实平台上验证 AC-01 至 AC-04 和申请 0 个 GPU 的字段错误（缺少产物时自动构建） | Go、Node.js、Bash，并先执行 `npm --prefix web run e2e:install` 安装无头 Chromium（Linux/WSL2 装系统库可能需 `sudo`） |
@@ -105,6 +128,7 @@ flowchart LR
 | `make bench-sched` | 复用在线调度器在内存中重放人工算例及两种拓扑、5 个种子的随机负载，输出 Markdown 调度基准报告 | Go；无需启动平台、C 编译器、浏览器或集群 |
 | `node scripts/task-reliability.mjs` | 在临时工作树中复跑四种植入缺陷实验（约 9 分钟），见[任务可靠性验证证据](docs/evidence/task-reliability.md) | Git、Go、Node.js、CGO 及 C 编译器；无需前端依赖、浏览器或集群 |
 | `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-design.sh "$(date +%Y%m%d%H%M%S)"` | 在本地专用 kind 集群上复跑 Job 截止时间、终止宽限与删除保护实验（约 9 分钟），先按[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md#从零复跑)建群，见[Job 集群实验证据](docs/evidence/k8s-design.md#环境与复跑) | Docker、kind、kubectl（专用 `kind-mini-ai-gate` 上下文）、Node.js、Bash |
+| `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-dispatch.sh "$(date +%Y%m%d%H%M%S)"` | 在本地专用 kind 集群上以 Kubernetes 模式和临时数据库启动平台，通过 HTTP 复跑额度放行、派发、成功回写、等待超时失败和取消（约 6 分钟）。要求命名空间内没有平台托管对象，先按[本机 Kubernetes 模式](#本机-kubernetes-模式)建群并执行 `make build`，离线核对与重放命令见[平台 kind 实测](docs/evidence/k8s-dispatch.md#复跑) | Docker、kind、kubectl（专用 `kind-mini-ai-gate` 上下文）、Go、Node.js、Bash |
 
 [CI 工作流](.github/workflows/ci.yml) 在每次 PR 和推送到 `main` 时依次执行 `make deps`、`make check`、`make smoke`、`npm --prefix web run e2e:install`、`make e2e`、`make image` 和 `make smoke-image`，无需 Kubernetes 集群。更多命令见 `make help` 和[使用指南](docs/guide.md#数据库重置与日常维护)。
 
@@ -130,7 +154,7 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 
 ## Kubernetes 设计
 
-[Kubernetes 设计说明](docs/k8s-design.md#摘要)在开篇摘要中简答 REQ-008 的五个问题并给出平台与 `kube-scheduler` 分工图，正文附详细说明及与 `internal/jobmanifest` 金标准逐字节核对的[独立 Job YAML 示例](docs/k8s-design.md#独立示例)（集群派发与回写尚未接入平台，当前只实现离线 Job 映射）。选择增加可选 Kubernetes 执行模式的决策记录见 [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md)，集群实测证据见[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)与[Job 集群实验证据](docs/evidence/k8s-design.md)。
+[Kubernetes 设计说明](docs/k8s-design.md#摘要)在开篇摘要中简答 REQ-008 的五个问题并给出平台与 `kube-scheduler` 分工图，正文附详细说明及与 `internal/jobmanifest` 金标准逐字节核对的[独立 Job YAML 示例](docs/k8s-design.md#独立示例)（平台派发托管 Job 时使用同一映射）。选择增加可选 Kubernetes 执行模式的决策记录见 [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md)，集群实测证据见[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)、[Job 集群实验证据](docs/evidence/k8s-design.md)与[平台 kind 实测](docs/evidence/k8s-dispatch.md)。
 
 ## AI 使用说明
 
@@ -138,22 +162,23 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 
 ## 已知限制与未完成项
 
-- **Kubernetes 执行模式（进行中）**：设计与离线 Job 映射已完成，独立与托管 Job 清单的截止时间、终止宽限和删除保护已在本地 kind 模拟 GPU 集群上单独验证（[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)、[Job 集群实验证据](docs/evidence/k8s-design.md)），但平台进程的派发、观测回写、取消清理和重启对账正在开发，`--mode=k8s` 当前会拒绝启动。
-  - **原因**：先稳固模拟模式基线与评审复现材料，再把集群派发与对账接入平台主流程。
-  - **风险**：当前尚未验证平台与集群之间的双写收敛和重启对账；此外模拟 GPU 不含 device plugin，无法证明真实 GPU 设备分配可用。
-  - **下一步**：在平台接入集群派发、观测回写、取消清理与重启对账，补齐 kind 端到端实测证据后开放 `--mode=k8s`。
+- **Kubernetes 执行模式**　已开放本机启动，容器中不支持。实测使用模拟 GPU，未验证真实设备。平台按节点可分配量放行，具体节点由集群选择。节点容量下降时保留已放行任务，剩余额度最低为 0。
+  - **排队**　Pod Pending 仍占额度。Job 的截止时间为运行秒数加 60 秒，等待和运行共用，等待过久可能运行不满便以 `DeadlineExceeded` 失败。没有合格节点时仍接受申请，节点恢复后若申请超过最大单节点容量，排队原因仍为“总量不足”，除非扩容或取消，否则会一直排队。严格先来时还会阻塞后续任务。
+  - **清理**　RUNNING 期间已记录 UID 的 Job 若被外部删除，任务可能一直停在 RUNNING 并占住额度。未记录 UID 的同名 Job 若已在删除中且受保护，平台会持续重试，任务也可能长期占用额度。创建请求超时后集群才写入 Job 时，平台会清理迟到的 Job，但额度可能已提前归还。
+  - **重启对账**　本轮只验证了平台连续运行期间的结果回写。尚未在 Job 创建、结果回写或取消清理期间中断并重启平台，因此无法确认重启后任务状态能否与集群一致、额度能否恰好归还一次。
+  - **下一步**　在上述时点注入故障，重启后核对任务、集群对象和额度。另行验证客户端超时后的迟到创建和外部删除。平台认领路径目前只有客户端测试。
 - **SQLite 轮询与写入并发读延迟（未测量）**：任务可靠性验证覆盖了单机并发完成/取消、事务回滚、重启恢复和四种植入缺陷，但未测量多客户端轮询与写入并发时的 SQLite 读延迟，也未覆盖进程强杀、断电、并发提交及 HTTP/页面层并发（见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)）。
-  - **原因**：当前存储使用单连接 SQLite 简化写串行化；接入 Kubernetes 观测回调后才会出现第二个持续写入者，届时压测更具代表性。
-  - **风险**：在大量历史任务和高频轮询叠加持续写入时，单连接可能抬高查询读延迟。
-  - **下一步**：接入集群观测回调后执行并发读延迟实验（10,000 项任务、1 个写入者、3 个每秒轮询读者、60 秒，目标 P95 低于 100 ms）；若需改用多连接或只读连接池，重新验证并发终态一致性。
+  - **原因**　当前存储使用单连接 SQLite 简化写串行化。Kubernetes 模式的观测写入只在 Job、Pod 状态变化时发生，并由单个 worker 串行执行，写入频率有上限，因此不再安排这项实验。
+  - **风险**　在大量历史任务和高频轮询叠加持续写入时，单连接可能抬高查询读延迟。
+  - **下一步**　不安排。若出现明显的读延迟，可按 10,000 项任务、1 个写入者、3 个每秒轮询读者、60 秒、目标 P95 低于 100 ms 的方案测量；若需改用多连接或只读连接池，重新验证并发终态一致性。
 - **离线调度基准的适用边界**：离线基准使用固定负载参数与 5 个随机种子，负载不含取消，节点保护仅供离线比较，First Fit 结果依赖按容量降序的节点命名顺序（见[离线调度基准证据](docs/evidence/scheduling-benchmark.md#策略取舍与适用边界)）。
-  - **原因**：基准目标是为默认策略提供确定、可复现的对比依据，而非模拟全部生产流量特征。
-  - **风险**：在高频取消、不同申请量分布或不同节点命名顺序下，策略相对表现可能发生变化。
-  - **下一步**：继续通过启动参数支持切换队列与放置策略，后续按需扩展含取消与多样负载分布的基准场景。
+  - **原因**　基准目标是为默认策略提供确定、可复现的对比依据，而非模拟全部生产流量特征。
+  - **风险**　在高频取消、不同申请量分布或不同节点命名顺序下，策略相对表现可能发生变化。
+  - **下一步**　继续通过启动参数支持切换队列与放置策略，后续按需扩展含取消与多样负载分布的基准场景。
 - **运行平台覆盖范围**：本地工具链与测试目前仅在 Linux 和 WSL2 上验证，macOS 与原生 Windows 尚未实测。
-  - **原因**：开发与 CI 环境均为 Linux/WSL2，缺少 macOS 与原生 Windows 的实测环境。
-  - **风险**：在 macOS 或原生 Windows 上执行 shell 脚本、路径操作或安装 Playwright 浏览器依赖时可能遇到兼容性差异。
-  - **下一步**：Windows 推荐使用 WSL2 或 Docker 路径；文档持续如实标明 macOS 未验证。
+  - **原因**　开发与 CI 环境均为 Linux/WSL2，缺少 macOS 与原生 Windows 的实测环境。
+  - **风险**　在 macOS 或原生 Windows 上执行 shell 脚本、路径操作或安装 Playwright 浏览器依赖时可能遇到兼容性差异。
+  - **下一步**　Windows 推荐使用 WSL2 或 Docker 路径；文档持续如实标明 macOS 未验证。
 
 ## 更多文档
 
@@ -163,4 +188,4 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 - [目录规划](docs/project-structure.md) — 目录职责与文件归属判断
 - [领域词表](GLOSSARY.md) — 项目统一术语定义
 - [ADR-0001：增加可选的 Kubernetes 执行模式](docs/adr/0001-kubernetes-execution-mode.md)
-- 实验证据：[任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md)
+- 实验证据：[任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md) · [平台派发与回写证据](docs/evidence/k8s-dispatch.md)

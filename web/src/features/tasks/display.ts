@@ -1,24 +1,46 @@
+import type { TaskResponse } from "../../api/client";
 import type { components } from "../../api/schema";
 
-export type Task = components["schemas"]["Task"];
+export type Task = TaskResponse<"Task">;
 type Placement = components["schemas"]["Placement"];
 
 export const statusLabels: Record<Task["status"], string> = {
   QUEUED: "排队",
   RUNNING: "运行",
+  CANCELING: "取消中",
+  FAILED: "失败",
   COMPLETED: "已完成",
   CANCELED: "已取消",
 };
 
+export const quotaStatusLabels = { ...statusLabels, RUNNING: "已放行" };
+
 export const statusColors = {
   RUNNING: "success",
+  CANCELING: "warning",
+  FAILED: "error",
   QUEUED: "processing",
   COMPLETED: "default",
   CANCELED: "default",
 } as const;
 
+// 系统信息和资源视图都还不可用时，任务契约也能表明已采用额度。
+export function isQuotaTask(task: Task) {
+  return task.execution !== null;
+}
+
 export function taskLabel(task: Task) {
   return `${task.name} · ${task.id.slice(0, 8)}`;
+}
+
+export function requestedGpusText(
+  count: Task["requestedGpus"],
+  context: "table" | "detail" | "event",
+) {
+  if (count === null) return "申请量超出浏览器精确显示范围";
+  if (context === "event") return `申请 ${count} 个 GPU`;
+  if (context === "detail") return `${count} GPU`;
+  return String(count);
 }
 
 export function slotsText({ nodeName, slots }: Placement) {
@@ -28,12 +50,26 @@ export function slotsText({ nodeName, slots }: Placement) {
   return `${nodeName} 槽位 ${numbers}`;
 }
 
-export function taskLocation({ placement, queueReason }: Task) {
+export function taskLocation({
+  status,
+  execution,
+  placement,
+  queueReason,
+}: Task) {
+  if (status === "RUNNING" && execution) {
+    if (!execution.jobUid) return "Job 尚未确认";
+    if (!execution.podPhase) return "等待 Pod";
+    const phase = execution.podPhase;
+    return phase === "Succeeded" || phase === "Failed" ? phase : `Pod ${phase}`;
+  }
   if (placement) return slotsText(placement);
   if (!queueReason) return "—";
-  const { kind, totalFree, maxNodeFree } = queueReason;
+  const { kind, totalFree, maxNodeFree, maxNodeAllocatable } = queueReason;
   switch (kind) {
     case "INSUFFICIENT_TOTAL":
+      if (maxNodeAllocatable !== undefined) {
+        return `总量不足，剩余额度 ${totalFree} 个 GPU，最大单节点可分配量 ${maxNodeAllocatable} 个 GPU`;
+      }
       return `总量不足，全局空闲 ${totalFree} 个`;
     case "FRAGMENTED":
       return `资源碎片，全局空闲 ${totalFree} 个，单节点最多空闲 ${maxNodeFree} 个`;

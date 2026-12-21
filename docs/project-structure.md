@@ -16,7 +16,7 @@
 
 ## 2. 目录职责
 
-`[选]` 表示出现对应需求时建立，`[K]` 表示实施 REQ-021 时建立，`[产]` 表示 Git 忽略的本地产物。未标记项已存在或随所属功能建立。包内的文件划分由实现决定。
+`[选]` 表示出现对应需求时建立，`[产]` 表示 Git 忽略的本地产物。未标记项已存在或随所属功能建立。包内的文件划分由实现决定。
 
 ```text
 mini-ai-computing-platform/
@@ -29,17 +29,17 @@ mini-ai-computing-platform/
 ├── cmd/
 │   ├── platform/                      平台进程，加载配置并组装依赖
 │   ├── bench-sched/                   离线调度基准入口
-│   └── k8s-gate/                      门禁原型。实施 REQ-021 后改为调用 internal/k8s 和 jobmanifest 的身份构造，保留以复跑证据
+│   └── k8s-gate/                      门禁入口。调用 jobmanifest 构造身份，自行组装实验 Job，调用 internal/k8s 复跑证据
 ├── internal/
 │   ├── config/                        命令行参数解析与校验，包括拓扑、策略与执行模式
-│   ├── domain/                        任务、节点、槽位与合法状态转换
+│   ├── domain/                        任务、节点、槽位、合法状态转换及执行观测与动作类型
 │   ├── scheduler/                     纯调度器：队列规则、放置规则、排队原因。节点保护仅供基准
-│   ├── service/                       写锁、事务编排、重调度、重启恢复与拓扑对账
+│   ├── service/                       写锁、事务编排、重调度、按任务同步执行信息、重启恢复与拓扑对账
 │   ├── store/                         SQLite 连接、迁移与持久化
 │   ├── httpapi/                       路由、中间件、静态资源与契约测试
 │   ├── bench/                         随机负载、虚拟时钟、事件重放、指标与 Markdown 报告。RandomSeeds() 提供固定种子，testdata 放人工算例
 │   ├── jobmanifest/                   任务到 Job 的映射，派发与 REQ-008 示例共用
-│   └── k8s/                           [K] 集群客户端、Job 创建与认领、事件监听、删除保护
+│   └── k8s/                           Job 创建与认领、门禁删除保护移除、观测与只读对账；平台的集群连接、informer 与单 worker 工作队列（处理容量重算和任务派发与观测）
 ├── web/
 │   ├── src/api/                       契约生成的类型（提交 Git）与请求封装
 │   ├── src/features/                  按业务划分的组件与数据钩子，如 tasks、cluster
@@ -47,7 +47,7 @@ mini-ai-computing-platform/
 │   ├── src/pages/、src/router.tsx     [选] 出现独立 URL 需求时建立
 │   ├── e2e/                           AC-01 至 AC-04 主路径及 AC-06 中申请 0 个 GPU 的字段错误
 │   └── dist/                          [产] 前端构建产物
-├── scripts/                           本机与容器冒烟、E2E 启动与中断测试、植入缺陷实验、演示与架构检查脚本。kind/ 下为集群实验脚本
+├── scripts/                           本机与容器冒烟、E2E 启动与中断测试、植入缺陷实验、演示脚本。kind/ 下为集群实验脚本
 ├── deploy/kind/                       kind 集群声明与实验清单
 ├── docs/
 │   ├── requirements.md、architecture.md、project-structure.md
@@ -59,6 +59,8 @@ mini-ai-computing-platform/
 │   └── k8s-design.md、ai-usage.md、verification.md   交付文档
 └── .local/                            [产] 本地数据、编译产物与原始实验输出
 ```
+
+依赖方向测试随 `make check` 运行。[调度器测试](../internal/scheduler/dependencies_test.go)限制非标准库依赖为 `internal/domain`，并禁止 `database/sql` 和 `net/http`。[集群模块测试](../internal/k8s/dependencies_test.go)禁止依赖 `internal/store` 和 `database/sql`。两者都检查传递依赖。
 
 按用户能单独验收的行为划分 `.scratch/<feature>/`。一次释放后重新放行可以跨调度、存储和界面，一个模块也可以对应多份规格。测试默认放在被测代码旁。Git 不跟踪空目录。
 
@@ -83,7 +85,7 @@ mini-ai-computing-platform/
 
 前端调用方向为应用入口与路由装配页面，页面组合布局和业务功能，功能调用请求封装及通用组件。`features/` 不回引 `pages/`。两项业务的关联状态优先提升到它们共同的页面。只在有独立 URL 的需求出现时采用 React Router。基准报告先走命令行。
 
-Kubernetes 执行模式由 `cmd/platform` 组装，不单独创建常驻执行器进程。`domain` 定义同步状态，`service` 协调派发、取消与恢复，`store` 持久化。门禁原型的创建、认领与观察代码在实施 REQ-021 时按平台所需接口迁入 `internal/k8s`。
+Kubernetes 执行模式由 `cmd/platform` 组装，不单独创建常驻执行器进程。`domain` 定义同步状态以及观测和动作类型，`service` 在锁内判定派发、回写、取消与恢复的结果，`store` 持久化，`internal/k8s` 只通过入口注入的同步接口调用服务。门禁的观测在需要重新列举时退出，平台的 informer 则要重新列举并继续监听。
 
 ## 4. 结构怎样演进
 

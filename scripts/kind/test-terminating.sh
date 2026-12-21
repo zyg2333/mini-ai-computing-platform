@@ -5,10 +5,7 @@ source "$(dirname "$0")/gate.bash"
 open_gate_report "$@"
 
 template=deploy/kind/manifests/terminating.yaml.tmpl
-sources=(cmd/k8s-gate/*.go go.mod go.sum scripts/kind/{test-terminating.sh,check-terminating.mjs,gate.bash,verify.sh} "$template")
-echo "Input file changes (empty if clean):"
-git status --porcelain -- "${sources[@]}"
-sha256sum "${sources[@]}"
+record_gate_sources scripts/kind/{test-terminating.sh,check-terminating.mjs} "$template"
 scripts/kind/verify.sh
 gate_tmp=$(mktemp -d)
 trap 'rm -rf "$gate_tmp"' EXIT

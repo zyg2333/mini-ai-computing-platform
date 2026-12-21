@@ -5,7 +5,9 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
+	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
 )
 
@@ -116,5 +118,57 @@ func TestNonDefaultTopologyTaskLifecycle(t *testing.T) {
 	got := getTaskDetail(t, h, k.ID)
 	if got.Status != "RUNNING" || got.QueueReason != nil || !reflect.DeepEqual(got.Placement, &placement{"gpu-2", []int{0, 1}}) {
 		t.Errorf("K after completing J3 = %s placement=%+v queueReason=%+v, want RUNNING on gpu-2 slots 0–1 with no queue reason", got.Status, got.Placement, got.QueueReason)
+	}
+}
+
+type quotaCluster struct {
+	TotalAllocatable, Admitted, Remaining, MaxNodeAllocatable int
+	ObservedAt                                                string
+	Nodes                                                     []observedNode
+}
+
+type observedNode struct {
+	Name            string
+	Ready, Eligible bool
+	AllocatableGPUs int `json:"allocatableGpus"`
+}
+
+func TestClusterInKubernetesModeReportsQuotaAndObservedNodes(t *testing.T) {
+	p := newTestPlatform(t, "--mode=k8s", "--kube-context=kind-test")
+	h := p.handler(httpapi.Options{})
+	var got quotaCluster
+	if status := serveContractJSON(t, h, httptest.NewRequest("GET", "/api/cluster", nil), &got); status != 200 {
+		t.Fatalf("GET /api/cluster returned %d, want 200", status)
+	}
+	want := quotaCluster{
+		TotalAllocatable: 6, Admitted: 0, Remaining: 6, MaxNodeAllocatable: 4,
+		ObservedAt: "2026-01-01T09:59:30Z",
+		Nodes: []observedNode{
+			{"gpu-2", true, true, 2},
+			{"gpu-4", true, true, 4},
+			{"gpu-down", false, false, 1},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("cluster = %+v, want %+v", got, want)
+	}
+
+	// No node may be eligible. The view still answers, with an empty quota.
+	if err := p.tasks.UpdateCapacity(t.Context(), domain.ClusterCapacity{ObservedAt: time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)}); err != nil {
+		t.Fatal(err)
+	}
+	got = quotaCluster{}
+	serveContractJSON(t, h, httptest.NewRequest("GET", "/api/cluster", nil), &got)
+	if want := (quotaCluster{ObservedAt: "2026-01-01T10:00:00Z", Nodes: []observedNode{}}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("cluster without nodes = %+v, want %+v", got, want)
+	}
+}
+
+func TestSystemReportsKubernetesMode(t *testing.T) {
+	h := newTestPlatform(t, "--mode=k8s", "--kube-context=kind-test", "--placement=first-fit").handler(httpapi.Options{})
+	var got struct{ Mode, Placement string }
+	if status := serveContractJSON(t, h, httptest.NewRequest("GET", "/api/system", nil), &got); status != 200 ||
+		got.Mode != "k8s" || got.Placement != "first-fit" {
+		t.Fatalf("GET /api/system returned %d %+v, want k8s with the startup placement", status, got)
 	}
 }

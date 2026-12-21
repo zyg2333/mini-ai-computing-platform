@@ -8,6 +8,7 @@ import (
 	"math"
 	"regexp"
 	"strconv"
+	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -40,12 +41,35 @@ func DefaultParameters() Parameters {
 
 const managedByLabel = "mini-ai-platform.io/managed-by"
 
+// TaskContainerName identifies the workload container in the Pod status.
+const TaskContainerName = "task"
+
+// ResultFinalizer keeps the Job available until the platform commits its result.
+const ResultFinalizer = "mini-ai-platform.io/result-sync"
+
 type Identity struct {
 	Name   string
 	Labels map[string]string
 }
 
 var taskIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+const jobPrefix = "mini-ai-t"
+
+// JobName is the deterministic name for an admitted task and its round.
+func JobName(taskID string, round int64) string {
+	return jobPrefix + taskID + "-r" + strconv.FormatInt(round, 10)
+}
+
+// TaskIDFromJobName is a routing hint only. The caller must still check
+// ownership labels and UID before accepting an observation.
+func TaskIDFromJobName(name string, round int64) string {
+	id, _, _ := strings.Cut(strings.TrimPrefix(name, jobPrefix), "-r")
+	if !taskIDPattern.MatchString(id) || JobName(id, round) != name {
+		return ""
+	}
+	return id
+}
 
 // NewIdentity validates the name and ownership labels for one execution round.
 func NewIdentity(taskID string, round int64, managedBy string) (Identity, error) {
@@ -59,7 +83,7 @@ func NewIdentity(taskID string, round int64, managedBy string) (Identity, error)
 		return Identity{}, fmt.Errorf("invalid managed-by label: %s", errs[0])
 	}
 	r := strconv.FormatInt(round, 10)
-	name := "mini-ai-t" + taskID + "-r" + r
+	name := JobName(taskID, round)
 	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
 		return Identity{}, fmt.Errorf("invalid Job name: %s", errs[0])
 	}
@@ -89,6 +113,14 @@ const (
 
 const deadlineSlack = 60
 
+// ValidateRunSeconds checks that the deadline, run seconds plus 60, fits in an int64.
+func ValidateRunSeconds(seconds int64) error {
+	if seconds < 1 || seconds > math.MaxInt64-deadlineSlack {
+		return errors.New("run seconds must be positive and leave room for the deadline")
+	}
+	return nil
+}
+
 func NewJob(task Task, params Parameters, form Form) (*batchv1.Job, error) {
 	id, err := NewIdentity(task.ID, task.Round, params.ManagedBy)
 	if err != nil {
@@ -97,7 +129,7 @@ func NewJob(task Task, params Parameters, form Form) (*batchv1.Job, error) {
 	var finalizers []string
 	switch form {
 	case Managed:
-		finalizers = []string{"mini-ai-platform.io/result-sync"}
+		finalizers = []string{ResultFinalizer}
 	case Standalone:
 		delete(id.Labels, managedByLabel)
 	default:
@@ -109,8 +141,8 @@ func NewJob(task Task, params Parameters, form Form) (*batchv1.Job, error) {
 	if task.Name == "" {
 		return nil, errors.New("task name is required")
 	}
-	if params.RunSeconds < 1 || params.RunSeconds > math.MaxInt64-deadlineSlack {
-		return nil, errors.New("run seconds must be positive and leave room for the deadline")
+	if err := ValidateRunSeconds(params.RunSeconds); err != nil {
+		return nil, err
 	}
 	if params.Image == "" {
 		return nil, errors.New("container image is required")
@@ -125,7 +157,7 @@ func NewJob(task Task, params Parameters, form Form) (*batchv1.Job, error) {
 	}
 	gpus := corev1.ResourceList{"nvidia.com/gpu": *resource.NewQuantity(int64(task.RequestedGPUs), resource.DecimalSI)}
 	container := corev1.Container{
-		Name:            "task",
+		Name:            TaskContainerName,
 		Image:           params.Image,
 		ImagePullPolicy: params.ImagePullPolicy,
 		Command:         []string{"sleep", strconv.FormatInt(params.RunSeconds, 10)},

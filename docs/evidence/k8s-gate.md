@@ -222,10 +222,11 @@ sed -n '/] kind get clusters$/,/^\[/p' ".local/reports/k8s-gate/$run/run.log" | 
 ```bash
 KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-claim.sh 058
 node scripts/kind/check-claim.mjs .local/reports/k8s-gate/058
-KUBECONFIG=/dev/null go test -count=1 -v -run 'Test(CreateOrClaim|ReleaseHold)' ./cmd/k8s-gate
+KUBECONFIG=/dev/null go test -count=1 -v -run '^Test(CreateOrClaim|JobOwnership|ReleaseHold)$' ./internal/k8s
+KUBECONFIG=/dev/null go test -count=1 -v -run '^Test(CreateOrClaimHTTP|GateIdentityArguments|JobName|WatchJobIdentity)$' ./cmd/k8s-gate
 ```
 
-[实测脚本](../../scripts/kind/test-claim.sh)现场构建门禁程序。单次调用为 `k8s-gate claim TASK_ID ROUND`，限时 10 秒。stdout 输出一行 JSON，创建或认领成功退出 0，冲突、终止中或无法确定退出 1。每次调用前后独立执行 `kubectl get jobs --field-selector metadata.name=... -o json`，不按归属过滤。[核对脚本](../../scripts/kind/check-claim.mjs)比较名称、数量、标签、UID、删除状态和冲突对象版本。
+[实测脚本](../../scripts/kind/test-claim.sh)现场构建门禁程序。单次调用为 `k8s-gate claim TASK_ID ROUND`，限时 10 秒。门禁迁移后，`claim`、`release-hold` 和 `reconcile` 都要求规范小写 UUID v4 和正整数轮次，生成的 Job 名不超过 63 个字符。stdout 输出一行 JSON，创建或认领成功退出 0，冲突、终止中或无法确定退出 1。每次调用前后独立执行 `kubectl get jobs --field-selector metadata.name=... -o json`，不按归属过滤。[核对脚本](../../scripts/kind/check-claim.mjs)比较名称、数量、标签、UID、删除状态和冲突对象版本。
 
 从运行 058 起，顶层 `statusCode`、`reason` 始终描述 POST。优先记录实际 HTTP 状态码，无响应时使用 API 错误携带的码，两者都没有时记 0。成功响应是 Job，`Created` 是门禁程序给出的成功原因。API 拒绝请求时保留其原因，如 `AlreadyExists` 或 `Forbidden`。只有前者触发 GET，读取失败时另附 `readError`。读取失败和其他无法判定对象归属的错误均返回 `Unknown`，不再创建。若标签不符且正在删除，同时命中两条规则，沿用删除优先的 `Terminating`，不认领、不修改、不删除。
 
@@ -348,7 +349,7 @@ KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-watch.sh 042
 - 045–048 均现场构建，同一二进制先验证三种拒绝配置，再执行监听。四轮的二进制 SHA-256 均为 `ffa498cc70e4f31e173ce7a10024ce4cd80c38cde7c8ff8b9093223d0dfdf5d8`。这些运行使用提交前的工作区，`run.log` 和 `controls.log` 记录的源文件哈希与 `77d0293af4d779d2a50afc5a1501d0f8b75b970b` 一致，见 `043/source-audit.log`。
 - [对照脚本](../../scripts/kind/test-watch-controls.sh)在 046 验证仅带正确托管者、缺少任务 ID 和轮次的 Job 及 Pod 仍能被观察，另一托管者的对象未进入日志。同任务第 2 轮在第 1 轮清理后仍存在，随后单独清理。047、048 分别在写入 3 个 GPU 后和 Job 运行时中断，受测脚本退出 1，节点恢复 4/4 和 2/2，未遗留本轮对象。
 - 037、041、042、045、046 的[回放](../../scripts/kind/test-watch-replay.sh)均接受原始记录，并拒绝八种篡改。其中三种在修复前会漏过，分别是未采样时刻的 Job 失败数错误、初始 Pod 节点错误、插入多余的 Node 删除通知。详见 `043/red-replay.log` 和 `043/replay-*.log`。
-- [门禁测试](../../cmd/k8s-gate/watch_test.go)用内存流单独验证了 410 Expired 后需要重新列举时报告断流，以及关闭时保留输出错误。真实集群实测期间没有主动注入断流。
+- [门禁测试](../../internal/k8s/watch_test.go)用内存流单独验证了 410 Expired 后需要重新列举时报告断流，以及关闭时保留输出错误。真实集群实测期间没有主动注入断流。
 
 ## 条件 5 · 重新列举与最小对账
 
@@ -367,10 +368,10 @@ KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-watch.sh 042
 KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-reconcile.sh 064
 node scripts/kind/check-reconcile.mjs .local/reports/k8s-gate/064
 KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-reconcile-replay.sh 064
-KUBECONFIG=/dev/null go test -count=1 -v -run TestReconcile ./cmd/k8s-gate
+KUBECONFIG=/dev/null go test -count=1 -v -run ^TestReconcile ./internal/k8s
 ```
 
-[实测脚本](../../scripts/kind/test-reconcile.sh)现场构建门禁程序，保存 `expected.json`。单独对账使用 `k8s-gate reconcile EXPECTED.json`。预期文件是 JSON 数组，每项如 `{"taskID":"42","round":1,"name":"mini-ai-t42-r1","state":"Running"}`。名称必须与任务 ID、轮次相符且唯一。预期状态可取 `Running`、`Succeeded` 或 `Failed`。
+[实测脚本](../../scripts/kind/test-reconcile.sh)现场构建门禁程序，保存 `expected.json`。单独对账使用 `k8s-gate reconcile EXPECTED.json`。预期文件是 JSON 数组，每项如 `{"taskID":"872bcaf9-e8a7-4214-8537-a5aabc290d61","round":1,"name":"mini-ai-t872bcaf9-e8a7-4214-8537-a5aabc290d61-r1","state":"Running"}`。名称必须与任务 ID、轮次相符且唯一。预期状态可取 `Running`、`Succeeded` 或 `Failed`。
 
 每次调用在 `mini-ai-gate` 命名空间按 `mini-ai-platform.io/managed-by=mini-ai-gate` 发起一次无分页限制的 LIST，超时 10 秒。标准输出为一份 JSON 报告，成功列举时包含列表版本。脚本另用 `kubectl get jobs -l … -o json` 保存独立快照。[离线核对脚本](../../scripts/kind/check-reconcile.mjs)逐项比较预期、快照、报告和操作顺序，并检查每个预期 Job 在停机前的 ADDED 通知、Job 完成和创建时间及清理结果。
 

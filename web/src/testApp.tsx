@@ -113,7 +113,14 @@ export const emptyList: components["schemas"]["TaskList"] = {
   total: 0,
   page: 1,
   pageSize: 20,
-  statusCounts: { QUEUED: 0, RUNNING: 0, COMPLETED: 0, CANCELED: 0 },
+  statusCounts: {
+    QUEUED: 0,
+    RUNNING: 0,
+    COMPLETED: 0,
+    CANCELED: 0,
+    CANCELING: 0,
+    FAILED: 0,
+  },
 };
 
 /** 只含给定任务的第 1 页，计数按这些任务统计。 */
@@ -146,10 +153,10 @@ export function queryTaskPage(
   };
 }
 
-type Cluster = components["schemas"]["Cluster"];
+type SlotCluster = components["schemas"]["SlotCluster"];
 
 /** 按 `名称:容量` 生成全部空闲的节点占用。 */
-export function freeCluster(...nodes: [string, number][]): Cluster {
+export function freeCluster(...nodes: [string, number][]): SlotCluster {
   const capacity = nodes.reduce((sum, [, n]) => sum + n, 0);
   return {
     totalCapacity: capacity,
@@ -168,13 +175,43 @@ export function freeCluster(...nodes: [string, number][]): Cluster {
   };
 }
 
+type QuotaCluster = components["schemas"]["QuotaCluster"];
+type ObservedNode = components["schemas"]["ObservedNode"];
+
+/** 按 `名称:可分配量:Ready` 生成 Kubernetes 模式的资源视图，合格与否按规则推出。 */
+export function quotaCluster(
+  nodes: [string, number, boolean][],
+  {
+    admitted = 0,
+    // 本地时间，与 startPollingClock 同一天。
+    observedAt = new Date(2026, 0, 1, 9, 4, 58).toISOString(),
+  } = {},
+): QuotaCluster {
+  const observed: ObservedNode[] = nodes.map(([name, gpus, ready]) => ({
+    name,
+    ready,
+    eligible: ready && gpus > 0,
+    allocatableGpus: gpus,
+  }));
+  const eligible = observed.filter((node) => node.eligible);
+  const total = eligible.reduce((sum, node) => sum + node.allocatableGpus, 0);
+  return {
+    totalAllocatable: total,
+    admitted,
+    remaining: Math.max(total - admitted, 0),
+    maxNodeAllocatable: Math.max(0, ...eligible.map((n) => n.allocatableGpus)),
+    observedAt,
+    nodes: observed,
+  };
+}
+
 /** 把 `nodeName` 上的 `slots` 交给 `task`，并重新计算空闲量。 */
 export function occupy(
-  cluster: Cluster,
+  cluster: SlotCluster,
   nodeName: string,
   slots: number[],
   task: { id: string; name: string },
-): Cluster {
+): SlotCluster {
   const nodes = cluster.nodes.map((node) => {
     if (node.name !== nodeName) return node;
     const taken = node.slots.map((slot) =>

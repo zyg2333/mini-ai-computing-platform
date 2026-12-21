@@ -87,7 +87,7 @@ func Run(topology domain.Topology, policies domain.SchedulingPolicies, workload 
 			id := strconv.Itoa(seq + 1)
 			waiting[id] = seq
 			queue = append(queue, domain.Task{
-				ID: id, RequestedGPUs: task.RequestedGPUs, Status: domain.Queued,
+				ID: id, RequestedGPUs: int64(task.RequestedGPUs), Status: domain.Queued,
 				SubmittedAt: epoch.Add(now),
 			})
 		}

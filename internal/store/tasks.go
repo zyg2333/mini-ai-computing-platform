@@ -29,6 +29,18 @@ func (t *Tx) InsertTask(ctx context.Context, task domain.Task) error {
 	})
 }
 
+// AdmittedGPUs sums the GPUs requested by admitted tasks still holding quota.
+func (t *Tx) AdmittedGPUs(ctx context.Context) (int, error) {
+	var admitted int
+	err := t.tx.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(requested_gpus), 0) FROM tasks WHERE status IN (?, ?)`,
+		domain.Running, domain.Canceling).Scan(&admitted)
+	if err != nil {
+		return 0, fmt.Errorf("read admitted GPUs: %w", err)
+	}
+	return admitted, nil
+}
+
 func (t *Tx) Queue(ctx context.Context) ([]domain.Task, error) {
 	return t.queryTasks(ctx, " WHERE status = ? ORDER BY submission_seq", domain.Queued)
 }
@@ -105,8 +117,9 @@ func (t *Tx) TaskStatusCounts(ctx context.Context) (map[domain.TaskStatus]int, e
 		return nil, fmt.Errorf("count tasks by status: %w", err)
 	}
 	defer rows.Close()
-	counts := map[domain.TaskStatus]int{
-		domain.Queued: 0, domain.Running: 0, domain.Completed: 0, domain.Canceled: 0,
+	counts := make(map[domain.TaskStatus]int)
+	for _, status := range domain.TaskStatuses() {
+		counts[status] = 0
 	}
 	for rows.Next() {
 		var status domain.TaskStatus
@@ -120,7 +133,9 @@ func (t *Tx) TaskStatusCounts(ctx context.Context) (map[domain.TaskStatus]int, e
 }
 
 func (t *Tx) queryTasks(ctx context.Context, clause string, args ...any) ([]domain.Task, error) {
-	const query = "SELECT id, name, requested_gpus, status, submitted_at, admitted_at, ended_at FROM tasks"
+	const query = `SELECT id, name, requested_gpus, status, submitted_at, admitted_at, ended_at,
+		COALESCE(execution_round, 0), COALESCE(job_uid, ''), observed_at,
+		COALESCE(pod_phase, ''), COALESCE(pod_node, ''), COALESCE(failure_reason, '') FROM tasks`
 	rows, err := t.tx.QueryContext(ctx, query+clause, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read tasks: %w", err)
@@ -130,8 +145,9 @@ func (t *Tx) queryTasks(ctx context.Context, clause string, args ...any) ([]doma
 	for rows.Next() {
 		var task domain.Task
 		var submitted string
-		var admitted, ended *string
-		if err := rows.Scan(&task.ID, &task.Name, &task.RequestedGPUs, &task.Status, &submitted, &admitted, &ended); err != nil {
+		var admitted, ended, observed *string
+		if err := rows.Scan(&task.ID, &task.Name, &task.RequestedGPUs, &task.Status, &submitted, &admitted, &ended,
+			&task.Round, &task.JobUID, &observed, &task.PodPhase, &task.PodNode, &task.FailureReason); err != nil {
 			return nil, err
 		}
 		task.SubmittedAt, err = time.Parse(time.RFC3339Nano, submitted)
@@ -143,6 +159,10 @@ func (t *Tx) queryTasks(ctx context.Context, clause string, args ...any) ([]doma
 			return nil, err
 		}
 		task.EndedAt, err = parseOptionalTime(ended)
+		if err != nil {
+			return nil, err
+		}
+		task.ObservedAt, err = parseOptionalTime(observed)
 		if err != nil {
 			return nil, err
 		}
@@ -181,6 +201,18 @@ func (t *Tx) Admit(ctx context.Context, id string, placement domain.Placement, a
 	return t.appendEvent(ctx, id, domain.Admitted, at, placementDetails(placement))
 }
 
+func (t *Tx) AdmitQuota(ctx context.Context, task domain.Task) error {
+	result, err := t.tx.ExecContext(ctx, `
+		UPDATE tasks SET status = ?, admitted_at = ?, execution_round = ? WHERE id = ? AND status = ?`,
+		task.Status, task.AdmittedAt.Format(time.RFC3339Nano), task.Round, task.ID, domain.Queued)
+	if err := requireOneRow(result, err); err != nil {
+		return fmt.Errorf("admit task %s with quota: %w", task.ID, err)
+	}
+	return t.appendEvent(ctx, task.ID, domain.Admitted, *task.AdmittedAt, domain.EventDetails{
+		Round: task.Round, GPUs: int(task.RequestedGPUs),
+	})
+}
+
 func (t *Tx) EndTask(ctx context.Context, current domain.Task, target domain.TaskStatus, at time.Time) error {
 	var kind domain.EventKind
 	switch target {
@@ -204,6 +236,8 @@ func (t *Tx) EndTask(ctx context.Context, current domain.Task, target domain.Tas
 			return fmt.Errorf("release slots for task %s: %w", current.ID, err)
 		}
 		details = placementDetails(released)
+	} else if current.Status == domain.Canceling {
+		details = domain.EventDetails{Round: current.Round, GPUs: int(current.RequestedGPUs)}
 	}
 	return t.appendEvent(ctx, current.ID, kind, at, details)
 }
@@ -212,7 +246,7 @@ func placementDetails(p domain.Placement) domain.EventDetails {
 	return domain.EventDetails{NodeName: p.NodeName, SlotNumbers: p.SlotNumbers}
 }
 
-func (t *Tx) releaseSlots(ctx context.Context, id string, requestedGPUs int) (domain.Placement, error) {
+func (t *Tx) releaseSlots(ctx context.Context, id string, requestedGPUs int64) (domain.Placement, error) {
 	rows, err := t.tx.QueryContext(ctx, `
 		UPDATE slots SET task_id = NULL WHERE task_id = ? RETURNING node_name, slot_number`, id)
 	if err != nil {
@@ -235,7 +269,7 @@ func (t *Tx) releaseSlots(ctx context.Context, id string, requestedGPUs int) (do
 	if err := rows.Err(); err != nil {
 		return domain.Placement{}, err
 	}
-	if n := len(released.SlotNumbers); n != requestedGPUs {
+	if n := len(released.SlotNumbers); int64(n) != requestedGPUs {
 		return domain.Placement{}, fmt.Errorf("released %d slots, expected %d", n, requestedGPUs)
 	}
 	// SQLite does not guarantee the order of RETURNING rows.

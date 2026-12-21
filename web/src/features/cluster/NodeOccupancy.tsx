@@ -3,8 +3,8 @@ import { type CSSProperties, useEffect, useId, useState } from "react";
 import type { components } from "../../api/schema";
 import { QueryNotice, QueryTime } from "../../components/QueryNotice";
 import type { FreshQuery } from "../../lib/useFreshQuery";
+import { type Cluster, isQuotaCluster } from "./useCluster";
 
-type Cluster = components["schemas"]["Cluster"];
 type ClusterNode = components["schemas"]["Node"];
 type Slot = components["schemas"]["Slot"];
 
@@ -20,6 +20,7 @@ export function NodeOccupancy({
   ...links
 }: { query: FreshQuery<Cluster> } & SlotLinks) {
   const id = useId();
+  const data = query.data && !isQuotaCluster(query.data) ? query.data : null;
   return (
     <section className="node-occupancy" aria-labelledby={id}>
       <div className="occupancy-heading">
@@ -28,9 +29,9 @@ export function NodeOccupancy({
       </div>
       <QueryNotice query={query} />
       {query.isPending && <Skeleton active title={false} />}
-      {query.data && (
+      {data && (
         <div className={`nodes${query.isRefetchError ? " stale-data" : ""}`}>
-          {query.data.nodes.map((node) => (
+          {data.nodes.map((node) => (
             <NodeCard key={node.name} node={node} {...links} />
           ))}
         </div>

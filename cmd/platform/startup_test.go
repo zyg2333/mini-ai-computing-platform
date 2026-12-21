@@ -20,6 +20,7 @@ import (
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/config"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/k8s"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service/servicetest"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
@@ -56,6 +57,12 @@ func requireStartupFailure(t *testing.T, path, arg string) string {
 // system information must report the startup flags.
 func requireStartup(t *testing.T, path string, flags ...string) {
 	t.Helper()
+	requireStartupWith(t, cluster{newClient: k8s.NewClient}, nil, path, flags...)
+}
+
+// requireStartupWith also runs check against the ready server, if given.
+func requireStartupWith(t *testing.T, kube cluster, check func(ctx context.Context, addr string) error, path string, flags ...string) {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +79,7 @@ func requireStartup(t *testing.T, path string, flags ...string) {
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	go func() { done <- run(ctx, args) }()
+	go func() { done <- runWith(ctx, args, kube) }()
 
 	poll := time.NewTicker(10 * time.Millisecond)
 	defer poll.Stop()
@@ -91,6 +98,9 @@ func requireStartup(t *testing.T, path string, flags ...string) {
 			var settingsErr error
 			if resp.StatusCode == http.StatusOK {
 				settingsErr = checkSystemSettings(ctx, addr, flags)
+				if settingsErr == nil && check != nil {
+					settingsErr = check(ctx, addr)
+				}
 			}
 			// Let run release the database before any failure ends the test.
 			cancel()
@@ -158,11 +168,15 @@ func requireUnchangedStartupState(t *testing.T, path string, before servicetest.
 	}
 }
 
-func TestRunRejectsUnimplementedModeWithoutInitializingDatabase(t *testing.T) {
+func TestRunRequiresKubeContextWithoutInitializingDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
 	err := run(t.Context(), []string{"--addr=invalid", "--db", path, "--mode=k8s"})
-	if err == nil || !strings.Contains(err.Error(), "k8s") || !strings.Contains(err.Error(), "尚未实现") {
-		t.Fatalf("run returned %v, want unimplemented k8s mode", err)
+	if err == nil || !strings.Contains(err.Error(), "--kube-context") ||
+		!strings.Contains(err.Error(), path) {
+		t.Fatalf("run returned %v, want missing kube context for %s", err, path)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("expected the rejection after opening the database: %v", err)
 	}
 	if got := checkInvariantsAndReadSnapshot(t, path).Nodes; len(got) != 0 {
 		t.Fatalf("rejected startup saved nodes: %+v", got)
@@ -176,14 +190,14 @@ func TestRunRejectsUnimplementedModeWithoutInitializingDatabase(t *testing.T) {
 	}
 }
 
-func TestRunRejectsModeChangeBeforeCheckingImplementation(t *testing.T) {
+func TestRunRejectsModeChangeBeforeCheckingKubeContext(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "platform.db")
 	requireStartup(t, path, "--mode=sim")
 	before := checkInvariantsAndReadSnapshot(t, path)
 	output := requireStartupFailure(t, path, "--mode=k8s")
 	if !strings.Contains(output, `level=ERROR msg="platform failed" error=`) || !strings.Contains(output, path) ||
 		!strings.Contains(output, "另一个 --db") || !strings.Contains(output, "sim") ||
-		!strings.Contains(output, "k8s") || strings.Contains(output, "尚未实现") {
+		!strings.Contains(output, "k8s") || strings.Contains(output, "--kube-context") {
 		t.Fatalf("expected logged mode mismatch for %q with a suggestion to change --db, stderr: %s", path, output)
 	}
 	requireUnchangedStartupState(t, path, before)
@@ -322,7 +336,7 @@ func seedStartupTasks(t *testing.T, path string, flags []string, requests ...sta
 	}
 	servicetest.CheckInvariants(t, svc, cfg.Policies.Queue)
 	for _, request := range requests {
-		if _, err := svc.Submit(t.Context(), request.name, request.gpus); err != nil {
+		if _, err := svc.Submit(t.Context(), request.name, int64(request.gpus)); err != nil {
 			t.Fatal(err)
 		}
 		servicetest.CheckInvariants(t, svc, cfg.Policies.Queue)

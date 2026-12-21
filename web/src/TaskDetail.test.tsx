@@ -30,6 +30,7 @@ const a: Task = {
   submittedAt: at(0),
   admittedAt: at(0),
   endedAt: null,
+  execution: null,
   placement: { nodeName: "node-a", slots: [0, 1, 2, 3] },
   queueReason: null,
   waitSeconds: 0,

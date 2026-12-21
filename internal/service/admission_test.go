@@ -102,7 +102,7 @@ func openPlatform(t *testing.T, path string, args []string, resume bool, options
 
 func submit(t *testing.T, svc *service.Service, name string, gpus int) domain.Task {
 	t.Helper()
-	task, err := svc.Submit(t.Context(), name, gpus)
+	task, err := svc.Submit(t.Context(), name, int64(gpus))
 	if err != nil {
 		t.Fatalf("submit %s: %v", name, err)
 	}
@@ -204,7 +204,7 @@ func requireAdmittedAt(t *testing.T, task domain.Task, want time.Time) {
 func requireQueued(t *testing.T, task domain.Task, want domain.QueueReason) {
 	t.Helper()
 	if task.Status != domain.Queued || task.Placement != nil || task.AdmittedAt != nil ||
-		task.QueueReason == nil || *task.QueueReason != want {
+		!reflect.DeepEqual(task.QueueReason, &want) {
 		t.Fatalf("%s = %s, reason %+v, want queued with %+v", task.Name, task.Status, task.QueueReason, want)
 	}
 }
@@ -469,7 +469,7 @@ func requireUnchanged(t *testing.T, svc *service.Service, before servicetest.Sna
 func requireRejectedGPURequest(t *testing.T, svc *service.Service, name string, gpus, limit int) {
 	t.Helper()
 	before := servicetest.ReadSnapshot(t, svc)
-	_, err := svc.Submit(t.Context(), name, gpus)
+	_, err := svc.Submit(t.Context(), name, int64(gpus))
 	if gpus < 1 {
 		if invalid, ok := errors.AsType[*service.InvalidRequestError](err); !ok ||
 			invalid.Field != "requestedGPUs" || invalid.Reason == "" {

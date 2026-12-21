@@ -30,7 +30,7 @@ type TopologyViolation struct {
 	Reason        TopologyViolationReason
 	Placement     domain.Placement // Running tasks retain their full placement in the report.
 	RemovedSlots  []int
-	RequestedGPUs int // Queued tasks are checked against the new limit.
+	RequestedGPUs int64 // Queued tasks are checked against the new limit.
 	Limit         int
 }
 
@@ -65,6 +65,12 @@ const (
 	OperationComplete TaskOperation = "complete"
 	OperationCancel   TaskOperation = "cancel"
 )
+
+type CompleteNotSupportedError struct{}
+
+func (*CompleteNotSupportedError) Error() string {
+	return "Kubernetes 模式下任务由集群结束"
+}
 
 type StateConflictError struct {
 	ID        string

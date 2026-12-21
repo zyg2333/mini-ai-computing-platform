@@ -5,8 +5,7 @@ source "$(dirname "$0")/gate.bash"
 
 start_gate_run "$@"
 template=deploy/kind/manifests/watch.yaml.tmpl
-git status --short -- cmd/k8s-gate go.mod go.sum scripts/kind "$template"
-sha256sum cmd/k8s-gate/*.go go.mod go.sum scripts/kind/{test-watch.sh,check-watch.mjs,gate.bash} "$template"
+record_gate_sources scripts/kind/{test-watch.sh,check-watch.mjs} "$template"
 scripts/kind/verify.sh
 
 gate_tmp=$(mktemp -d)

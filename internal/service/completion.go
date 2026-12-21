@@ -37,9 +37,28 @@ func (s *Service) endTask(ctx context.Context, id string, target domain.TaskStat
 			rejection = &TaskNotFoundError{ID: id}
 			return rejection
 		}
+		if s.mode == domain.ModeK8s && operation == OperationComplete {
+			rejection = &CompleteNotSupportedError{}
+			return rejection
+		}
 		current := tasks[0]
 		result.Task = current
-		result.Changed, err = result.Task.EndAs(target)
+		if s.mode == domain.ModeK8s && operation == OperationCancel {
+			switch current.Status {
+			case domain.Canceling:
+				return nil
+			case domain.Running:
+				if err := result.Task.TransitionTo(s.mode, domain.Canceling); err != nil {
+					return err
+				}
+				result.Changed = true
+				if s.enqueue != nil {
+					tx.AfterCommit(func() { s.enqueue(id) })
+				}
+				return tx.RequestCancellation(ctx, id, s.now().UTC())
+			}
+		}
+		result.Changed, err = result.Task.EndAs(s.mode, target)
 		if err != nil {
 			rejection = &StateConflictError{ID: id, Status: current.Status, Operation: operation}
 			return rejection
@@ -52,7 +71,7 @@ func (s *Service) endTask(ctx context.Context, id string, target domain.TaskStat
 			return err
 		}
 		result.Task.EndedAt = &at
-		return s.schedule(ctx, tx, at, nil)
+		return s.scheduleAfterEnd(ctx, tx, at)
 	})
 	if err != nil {
 		return TaskChange{}, taskWriteError(err, rejection)

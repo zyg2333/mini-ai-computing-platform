@@ -1,37 +1,87 @@
-import { Drawer, Skeleton, Tag, Typography } from "antd";
-import type { components } from "../../api/schema";
+import { TaskStatusTag } from "./TaskStatusTag";
+import { Drawer, Skeleton, Typography } from "antd";
+import type { TaskResponse, TaskExecution } from "../../api/client";
 import { QueryNotice, QueryTime } from "../../components/QueryNotice";
 import type { FreshQuery } from "../../lib/useFreshQuery";
 import { useMediaQuery } from "../../lib/useMediaQuery";
 import {
   localTime,
+  requestedGpusText,
   slotsText,
-  statusColors,
   taskLocation,
   waitDuration,
 } from "./display";
 
-type TaskDetail = components["schemas"]["TaskDetail"];
-type TaskEvent = components["schemas"]["TaskEvent"];
+type TaskDetail = TaskResponse<"TaskDetail">;
+type TaskEvent = TaskResponse<"TaskEvent">;
 
 const eventLabels: Record<TaskEvent["kind"], string> = {
   SUBMITTED: "提交",
   ADMITTED: "放行",
+  JOB_CREATED: "Job 已创建",
+  POD_STARTED: "Pod 开始运行",
+  CANCEL_REQUESTED: "取消请求",
   COMPLETED: "完成",
+  FAILED: "失败",
   CANCELED: "取消",
 };
 
 function eventText(event: TaskEvent) {
   switch (event.kind) {
     case "SUBMITTED":
-      return `${event.details.name}，申请 ${event.details.requestedGpus} 个 GPU`;
+      return `${event.details.name}，${requestedGpusText(event.details.requestedGpus, "event")}`;
     case "ADMITTED":
-      return slotsText(event.details);
+      return "round" in event.details
+        ? `第 ${event.details.round} 轮，取得 ${event.details.gpus} 个 GPU 额度`
+        : slotsText(event.details);
+    case "JOB_CREATED":
+      return `UID ${event.details.jobUid}`;
+    case "POD_STARTED":
+      return `节点 ${event.details.nodeName}`;
+    case "CANCEL_REQUESTED":
+      return "清理集群对象后归还额度";
     default: {
       const { released } = event.details;
-      return released ? `归还 ${slotsText(released)}` : "未占用资源";
+      if (!released) return "未占用资源";
+      return "round" in released
+        ? `第 ${released.round} 轮，归还 ${released.gpus} 个 GPU 额度`
+        : `归还 ${slotsText(released)}`;
     }
   }
+}
+
+function ExecutionInfo({ execution }: { execution: TaskExecution }) {
+  return (
+    <section className="execution-info" aria-labelledby="execution-heading">
+      <h3 id="execution-heading">执行信息</h3>
+      <dl>
+        <dt>Job 名称</dt>
+        <dd>{execution.jobName ?? "—"}</dd>
+        <dt>Job UID</dt>
+        <dd>{execution.jobUid ?? "—"}</dd>
+        <dt>Pod 阶段</dt>
+        <dd>{execution.podPhase ?? "—"}</dd>
+        <dt>所在节点</dt>
+        <dd>{execution.podNode ?? "—"}</dd>
+        <dt>最近观测</dt>
+        <dd>
+          {execution.observedAt ? (
+            <time dateTime={execution.observedAt}>
+              {localTime(execution.observedAt)}
+            </time>
+          ) : (
+            "—"
+          )}
+        </dd>
+        {execution.failureReason !== null && (
+          <>
+            <dt>失败原因</dt>
+            <dd>{execution.failureReason || "—"}</dd>
+          </>
+        )}
+      </dl>
+    </section>
+  );
 }
 
 /**
@@ -40,10 +90,12 @@ function eventText(event: TaskEvent) {
  * 半屏面板。断点与 global.css 中 `.page.detail-open` 的相同。
  */
 export function TaskDetailDrawer({
+  kubernetes,
   query,
   open,
   onClose,
 }: {
+  kubernetes: boolean;
   query: FreshQuery<TaskDetail>;
   open: boolean;
   onClose: () => void;
@@ -71,15 +123,18 @@ export function TaskDetailDrawer({
             {task.id}
           </Typography.Text>
           <div className="task-state">
-            <Tag color={statusColors[task.status]}>{task.status}</Tag>
-            {(task.placement || task.queueReason) && (
+            <TaskStatusTag status={task.status} kubernetes={kubernetes} />
+            {(task.status === "RUNNING" || task.queueReason) && (
               <span>{taskLocation(task)}</span>
             )}
           </div>
           <div className="task-facts">
-            <span>{task.requestedGpus} GPU</span>
+            <span>{requestedGpusText(task.requestedGpus, "detail")}</span>
             <span>等待 {waitDuration(task.waitSeconds)}</span>
           </div>
+          {kubernetes && task.execution && (
+            <ExecutionInfo execution={task.execution} />
+          )}
           <ol className="timeline">
             {task.events.map((event, index) => (
               <li key={index} data-kind={event.kind}>

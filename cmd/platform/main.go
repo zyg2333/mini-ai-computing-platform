@@ -16,8 +16,12 @@ import (
 	"syscall"
 	"time"
 
+	"k8s.io/client-go/kubernetes"
+
 	"github.com/zyg2333/mini-ai-computing-platform/internal/config"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/k8s"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/store"
 )
@@ -69,7 +73,17 @@ func newLogger(level slog.Level) *slog.Logger {
 	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 }
 
-func run(ctx context.Context, args []string) (err error) {
+// cluster holds what Kubernetes mode needs from outside the process.
+type cluster struct {
+	newClient   func(kubeContext string) (kubernetes.Interface, error)
+	syncTimeout time.Duration // Zero uses the observer default.
+}
+
+func run(ctx context.Context, args []string) error {
+	return runWith(ctx, args, cluster{newClient: k8s.NewClient})
+}
+
+func runWith(ctx context.Context, args []string, kube cluster) (err error) {
 	cfg, err := config.Parse(args)
 	if errors.Is(err, flag.ErrHelp) {
 		return nil
@@ -107,12 +121,28 @@ func run(ctx context.Context, args []string) (err error) {
 		}
 	}
 
-	startupLog := newLogger(slog.LevelInfo).With("db", cfg.DBPath,
-		"queue-policy", cfg.Policies.Queue, "placement", cfg.Policies.Placement)
-	tasks := service.New(db, service.WithPolicies(cfg.Policies), service.WithStartupLogger(startupLog))
+	startupAttrs := []any{"db", cfg.DBPath, "queue-policy", cfg.Policies.Queue}
+	if cfg.Mode == domain.ModeK8s {
+		startupAttrs = append(startupAttrs, "kube-context", cfg.KubeContext, "namespace", cfg.Namespace, "run-seconds", cfg.RunSeconds)
+	} else {
+		startupAttrs = append(startupAttrs, "placement", cfg.Policies.Placement)
+	}
+	startupLog := newLogger(slog.LevelInfo).With(startupAttrs...)
+	logger := newLogger(cfg.LogLevel)
+	tasks := service.New(db, service.WithPolicies(cfg.Policies), service.WithStartupLogger(startupLog), service.WithLogger(logger))
 	resumed, err := tasks.Resume(ctx, cfg.Mode, cfg.Topology)
 	if err != nil {
 		return taskStartupError(cfg.DBPath, err)
+	}
+	if cfg.Mode == domain.ModeK8s {
+		observer, err := observeCluster(ctx, cfg, kube, tasks, startupLog, logger)
+		if err != nil {
+			return taskStartupError(cfg.DBPath, err)
+		}
+		// Deferred after the database, so the worker and informers stop first.
+		defer observer.Stop()
+		tasks.SetTaskEnqueuer(observer.Enqueue)
+		observer.RunWorker()
 	}
 
 	listener, err := net.Listen("tcp", cfg.Addr)
@@ -130,7 +160,6 @@ func run(ctx context.Context, args []string) (err error) {
 			return taskStartupError(cfg.DBPath, err)
 		}
 	}
-	logger := newLogger(cfg.LogLevel)
 	server := &http.Server{
 		Handler: httpapi.NewHandler(db, tasks, httpapi.Options{
 			Version:  version,
@@ -150,6 +179,30 @@ func run(ctx context.Context, args []string) (err error) {
 	}
 	logger.DebugContext(ctx, "HTTP server stopped")
 	return nil
+}
+
+// observeCluster connects to the cluster and returns once capacity is
+// initialized from the first complete Node snapshot.
+func observeCluster(ctx context.Context, cfg config.Config, kube cluster, tasks *service.Service, startupLog, logger *slog.Logger) (*k8s.Observer, error) {
+	for _, name := range []string{"nodes", "placement"} {
+		if cfg.Explicit[name] {
+			startupLog.InfoContext(ctx, "flag ignored in k8s mode", "flag", "--"+name)
+		}
+	}
+	// An explicit context keeps the platform off whatever cluster kubeconfig currently selects.
+	if cfg.KubeContext == "" {
+		return nil, errors.New("--kube-context 在 Kubernetes 模式下必须指定")
+	}
+	client, err := kube.newClient(cfg.KubeContext)
+	if err != nil {
+		return nil, err
+	}
+	if err := k8s.CheckNamespace(ctx, client, cfg.Namespace); err != nil {
+		return nil, err
+	}
+	return k8s.StartObserver(ctx, client, tasks, k8s.ObserverConfig{
+		Namespace: cfg.Namespace, RunSeconds: cfg.RunSeconds, SyncTimeout: kube.syncTimeout, Logger: logger,
+	})
 }
 
 func taskStartupError(path string, err error) error {

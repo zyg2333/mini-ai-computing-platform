@@ -1,14 +1,12 @@
-package main
+package k8s
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
-	"net/http"
+	"maps"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -17,16 +15,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
-	"k8s.io/client-go/rest"
-	restfake "k8s.io/client-go/rest/fake"
 	ktesting "k8s.io/client-go/testing"
 )
 
 func TestCreateOrClaim(t *testing.T) {
-	id := JobIdentity{TaskID: "42", Round: 7}
-	const name = "mini-ai-t42-r7"
+	id := testIdentity(t, 7)
+	const name = testPrefix + "7"
 	existing := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
-		Name: name, Namespace: namespace, Labels: id.Labels(), UID: "old", ResourceVersion: "75",
+		Name: name, Namespace: namespace, Labels: maps.Clone(id.Labels), UID: "old", ResourceVersion: "75",
 	}}
 	alreadyExists := apierrors.NewAlreadyExists(batchv1.Resource("jobs"), name)
 	foreign := existing.DeepCopy()
@@ -108,13 +104,14 @@ func TestCreateOrClaim(t *testing.T) {
 				})
 			}
 			jobs := client.BatchV1().Jobs(namespace)
-			got, err := CreateOrClaim(t.Context(), jobs, id)
+			desired := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: id.Labels}}
+			got, err := CreateOrClaim(t.Context(), jobs, desired)
 			log, errLog := json.Marshal(got)
 			if errLog != nil {
 				t.Fatal(errLog)
 			}
 			t.Logf("%s, err=%v", log, err)
-			if (err != nil) != (tc.want.Outcome == claimUnknown) || !reflect.DeepEqual(got, tc.want) {
+			if (err != nil) != (tc.want.Outcome == ClaimUnknown) || !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("got %+v, %v, want %+v", got, err, tc.want)
 			}
 			list, err := jobs.List(t.Context(), metav1.ListOptions{})
@@ -132,83 +129,21 @@ func TestCreateOrClaim(t *testing.T) {
 				if !reflect.DeepEqual(job, tc.existing) {
 					t.Fatalf("existing job changed: %+v", job)
 				}
-			} else if !id.Matches(job.Labels) || !id.Matches(job.Spec.Template.Labels) {
-				t.Fatalf("missing ownership labels: Job %v, Pod %v", job.Labels, job.Spec.Template.Labels)
+			} else if !maps.Equal(job.Labels, id.Labels) {
+				t.Fatalf("missing ownership labels: Job %v", job.Labels)
 			}
 		})
 	}
-	for _, outcome := range []ClaimOutcome{jobCreated, jobClaimed, claimConflict, jobTerminating, claimUnknown} {
+	for _, outcome := range []ClaimOutcome{JobCreated, JobClaimed, ClaimConflict, JobTerminating, ClaimUnknown} {
 		if !covered[outcome] {
 			t.Errorf("missing case for %s", outcome)
 		}
 	}
 }
 
-// Exercise the command's JSON via client-go and an in-memory HTTP transport.
-func TestCreateOrClaimHTTP(t *testing.T) {
-	const job = `{"kind":"Job","apiVersion":"batch/v1","metadata":{"name":"mini-ai-t42-r7","uid":"old","resourceVersion":"75"}}`
-	const exists = `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"AlreadyExists","code":409}`
-	const missing = `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404,"message":"Job disappeared"}`
-	const forbidden = `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403,"message":"Create forbidden"}`
-	for _, tc := range []struct {
-		name    string
-		post    int
-		body    string
-		get     int
-		outcome string
-		reason  string
-	}{
-		{"created", 201, job, 0, "Created", "Created"},
-		{"forbidden", 403, forbidden, 0, "Unknown", "Forbidden"},
-		{"truncated response", 201, job[:20], 0, "Unknown", "ResponseError"},
-		{"foreign", 409, exists, 200, "Conflict", "AlreadyExists"},
-		{"gone", 409, exists, 404, "Unknown", "AlreadyExists"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			posts := 0
-			httpClient := restfake.CreateHTTPClient(func(req *http.Request) (*http.Response, error) {
-				code, body := tc.post, tc.body
-				switch req.Method {
-				case http.MethodPost:
-					posts++
-				case http.MethodGet:
-					if tc.get == 0 {
-						t.Fatal("unexpected lookup without AlreadyExists")
-					}
-					code, body = tc.get, job
-					if code == 404 {
-						body = missing
-					}
-				default:
-					t.Fatalf("unexpected write to %s: %s", req.URL.Path, req.Method)
-				}
-				return &http.Response{
-					StatusCode: code, Header: http.Header{"Content-Type": {"application/json"}},
-					Body: io.NopCloser(strings.NewReader(body)),
-				}, nil
-			})
-			cfg := &rest.Config{Host: "https://gate.test", Transport: httpClient.Transport}
-			var out bytes.Buffer
-			err := RunClaim(t.Context(), cfg, JobIdentity{TaskID: "42", Round: 7}, &out)
-			t.Logf("%s%v", out.String(), err)
-			var got ClaimResult
-			if decodeErr := json.Unmarshal(out.Bytes(), &got); decodeErr != nil {
-				t.Fatal(decodeErr)
-			}
-			if posts != 1 || (err == nil) != (tc.outcome == "Created") || string(got.Outcome) != tc.outcome ||
-				got.StatusCode != int32(tc.post) || got.Reason != tc.reason {
-				t.Fatalf("unexpected claim response after %d POSTs: %s", posts, out.String())
-			}
-			if tc.get == 404 && (got.ReadError == nil || got.ReadError.StatusCode != 404 || got.ReadError.Reason != "NotFound") {
-				t.Fatal("missing read failure")
-			}
-		})
-	}
-}
-
 func TestReleaseHold(t *testing.T) {
-	id := JobIdentity{TaskID: "42", Round: 7}
-	const name = "mini-ai-t42-r7"
+	id := testIdentity(t, 7)
+	const name = testPrefix + "7"
 	const hold = "mini-ai-platform.io/gate-hold"
 	now := metav1.Now()
 	for _, tc := range []struct {
@@ -225,7 +160,7 @@ func TestReleaseHold(t *testing.T) {
 	} {
 		t.Run(tc.description, func(t *testing.T) {
 			job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
-				Name: name, Namespace: namespace, Labels: id.Labels(), UID: types.UID(tc.uid),
+				Name: name, Namespace: namespace, Labels: maps.Clone(id.Labels), UID: types.UID(tc.uid),
 				DeletionTimestamp: tc.deleting, Finalizers: []string{hold, "example.org/keep"},
 			}}
 			job.Labels[roundLabel] = tc.round
@@ -246,5 +181,36 @@ func TestReleaseHold(t *testing.T) {
 				t.Fatalf("got finalizers %q, want %q", got.Finalizers, want)
 			}
 		})
+	}
+}
+
+func TestJobOwnership(t *testing.T) {
+	id := testIdentity(t, 7)
+	desired := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: id.Name, Namespace: namespace, Labels: id.Labels}}
+	labels := map[string]string{
+		"mini-ai-platform.io/managed-by": "mini-ai-gate",
+		"mini-ai-platform.io/task-id":    testTaskID,
+		"mini-ai-platform.io/round":      "7",
+	}
+	if !maps.Equal(id.Labels, labels) {
+		t.Fatalf("got labels %v, want %v", id.Labels, labels)
+	}
+	labels["batch.kubernetes.io/job-name"] = testPrefix + "7"
+	check := func(existing map[string]string, want ClaimOutcome) {
+		t.Helper()
+		job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: id.Name, Namespace: namespace, Labels: existing}}
+		jobs := fake.NewSimpleClientset(job).BatchV1().Jobs(namespace)
+		got, err := CreateOrClaim(t.Context(), jobs, desired)
+		if err != nil || got.Outcome != want {
+			t.Errorf("labels %v: got %v, %v, want %s", existing, got, err, want)
+		}
+	}
+	check(labels, JobClaimed)
+	for key := range id.Labels {
+		changed := maps.Clone(labels)
+		delete(changed, key)
+		check(changed, ClaimConflict)
+		changed[key] = "other"
+		check(changed, ClaimConflict)
 	}
 }

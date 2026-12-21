@@ -55,13 +55,11 @@ func parseTaskQuery(raw string) (domain.TaskQuery, *apiError) {
 			q.Ascending = value == "asc"
 		case "status":
 			status := domain.TaskStatus(value)
-			switch status {
-			case domain.Queued, domain.Running, domain.Completed, domain.Canceled:
-				if !slices.Contains(q.Statuses, status) {
-					q.Statuses = append(q.Statuses, status)
-				}
-			default:
+			if !slices.Contains(domain.TaskStatuses(), status) {
 				return invalidQuery(field, "任务状态无效")
+			}
+			if !slices.Contains(q.Statuses, status) {
+				q.Statuses = append(q.Statuses, status)
 			}
 		default:
 			return invalidQuery(field, "未定义的查询参数")

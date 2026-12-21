@@ -10,14 +10,13 @@ fi
 open_gate_report "$1"
 echo "Seed r4 with ${2:-claim}"
 template=deploy/kind/manifests/reconcile.yaml.tmpl
-sources=(cmd/k8s-gate/*.go go.mod go.sum scripts/kind/{test-reconcile.sh,check-reconcile.mjs,gate.bash,verify.sh} "$template")
-git status --porcelain -- "${sources[@]}"
-sha256sum "${sources[@]}"
+record_gate_sources scripts/kind/{test-reconcile.sh,check-reconcile.mjs} "$template"
 scripts/kind/verify.sh
 gate_tmp=$(mktemp -d)
 trap 'rm -rf "$gate_tmp"' EXIT
 gate=$gate_tmp/k8s-gate
-KUBECONFIG=/dev/null go test -count=1 -v -run TestReconcile ./cmd/k8s-gate | tee "$run/fake.log"
+run_gate_tests ./internal/k8s TestReconcile TestReconcileEmptyManagedList TestReconcileInconclusiveList \
+    TestReconcileRejectsInvalidExpectations TestReconcileJobState TestReconcileDifferentOwner TestReconcileDeletingJob
 go build -buildvcs=false -o "$gate" ./cmd/k8s-gate
 sha256sum "$gate" | awk '{print "k8s-gate SHA-256", $1}'
 use_gate_credentials "$gate_tmp"

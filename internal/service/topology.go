@@ -93,7 +93,7 @@ func topologyViolations(requested domain.Topology, nodes []domain.NodeOccupancy,
 		limit = max(limit, capacity)
 	}
 	for _, task := range queue {
-		if task.RequestedGPUs > limit {
+		if task.RequestedGPUs > int64(limit) {
 			violations = append(violations, TopologyViolation{
 				TaskID: task.ID, TaskName: task.Name, Status: task.Status,
 				Reason: ExceedsNewLimit, RequestedGPUs: task.RequestedGPUs, Limit: limit,

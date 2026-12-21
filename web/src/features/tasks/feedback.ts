@@ -2,6 +2,7 @@ import type { NotificationArgsProps } from "antd";
 import {
   ApiError,
   type TaskOperation,
+  type TaskResponse,
   type TaskSubmission,
 } from "../../api/client";
 import type { components } from "../../api/schema";
@@ -21,6 +22,7 @@ const rejectionCodes = new Set<components["schemas"]["ErrorCode"]>([
   "INVALID_ARGUMENT",
   "GPU_REQUEST_EXCEEDS_LIMIT",
   "STATE_CONFLICT",
+  "COMPLETE_NOT_SUPPORTED",
   "TASK_NOT_FOUND",
 ]);
 
@@ -49,7 +51,9 @@ export function submissionFeedback(
       ? {
           role: "status",
           type: "success",
-          title: `已放行 ${task.name} 到 ${taskLocation(task)}`,
+          title: task.placement
+            ? `已放行 ${task.name} 到 ${taskLocation(task)}`
+            : `已放行 ${task.name} · ${taskLocation(task)}`,
         }
       : {
           role: "status",
@@ -80,12 +84,19 @@ export function submissionFeedback(
 
 export function changeFeedback(
   { task, operation }: TaskAction,
-  result: components["schemas"]["TaskChange"] | undefined,
+  result: TaskResponse<"TaskChange"> | undefined,
   error: Error | null,
 ): NotificationArgsProps & { canRetry?: boolean } {
   const action = operationLabels[operation];
   if (result) {
     const { name, status } = result.task;
+    if (status === "CANCELING") {
+      return {
+        type: "info",
+        role: "status",
+        title: "已接受取消，正在清理集群对象",
+      };
+    }
     if (!result.changed) {
       return {
         type: "info",

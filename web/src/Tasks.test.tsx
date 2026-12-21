@@ -33,6 +33,7 @@ const running: Task = {
   submittedAt: "2026-01-01T10:00:00Z",
   admittedAt: "2026-01-01T10:00:00Z",
   endedAt: null,
+  execution: null,
   placement: { nodeName: "node-a", slots: [0, 1, 2, 3] },
   queueReason: null,
   waitSeconds: 0,
@@ -73,7 +74,12 @@ test("任务表格显示结构化的排队原因、位置、等待时长和本�
     total: 23,
     page: 1,
     pageSize: 20,
-    statusCounts: { QUEUED: 2, RUNNING: 3, COMPLETED: 18, CANCELED: 0 },
+    statusCounts: {
+      ...emptyList.statusCounts,
+      QUEUED: 2,
+      RUNNING: 3,
+      COMPLETED: 18,
+    },
   };
   renderApp({ tasks: async () => Response.json(page) });
   const table = within(screen.getByRole("region", { name: "任务" }));
@@ -762,6 +768,7 @@ test("提交进行中时禁用按钮，重复点击和按回车只发一次请�
 });
 
 test.each([
+  ["只收到 JSON null", async () => Response.json(null, { status: 201 })],
   [
     "连接失败",
     async () => {

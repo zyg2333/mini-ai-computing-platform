@@ -10,7 +10,7 @@ if [[ $# != 1 && ! ( $# == 2 && ( $2 == --interrupt || $2 == --interrupt-ttl ) )
 fi
 open_kind_report k8s-design "$usage" "$1"
 echo "mode=${2:-experiments}"
-sha256sum scripts/kind/{gate.bash,verify.sh,test-design.sh,design.mjs,design-deadline.mjs,design-pod.mjs,check-design.mjs} \
+sha256sum scripts/kind/{gate.bash,verify.sh,test-design.sh,design.mjs,design-deadline.mjs,design-pod.mjs,watch-events.mjs,job-patch.mjs,check-design.mjs} \
     internal/jobmanifest/testdata/{S1,S2}.yaml deploy/kind/manifests/{gpu-4,control}.yaml
 scripts/kind/verify.sh
 gate_tmp=$(mktemp -d)

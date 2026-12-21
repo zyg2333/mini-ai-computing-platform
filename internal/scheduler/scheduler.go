@@ -40,7 +40,7 @@ func Schedule(nodes []domain.NodeOccupancy, queue []domain.Task, policies domain
 		}
 	}
 	waiting := visitQueue(queue, policies.Queue, slots.fits, func(task domain.Task) {
-		placement := slots.place(task.RequestedGPUs, policies.Placement)
+		placement := slots.place(int(task.RequestedGPUs), policies.Placement)
 		result.Admissions = append(result.Admissions, Admission{Task: task, Placement: placement})
 	})
 	if policies.Queue == domain.NodeProtection {
@@ -54,7 +54,7 @@ func Schedule(nodes []domain.NodeOccupancy, queue []domain.Task, policies domain
 	return result
 }
 
-func visitQueue(queue []domain.Task, policy domain.QueuePolicy, fits func(int) bool, admit func(domain.Task)) []domain.Task {
+func visitQueue(queue []domain.Task, policy domain.QueuePolicy, fits func(int64) bool, admit func(domain.Task)) []domain.Task {
 	var waiting []domain.Task
 	for i, task := range queue {
 		if fits(task.RequestedGPUs) {
@@ -92,12 +92,12 @@ func freeSlots(nodes []domain.NodeOccupancy) slotModel {
 	return model
 }
 
-func (m slotModel) reservationCandidate(gpus int) string {
+func (m slotModel) reservationCandidate(gpus int64) string {
 	// Nodes are already in bytewise name order. Keep the first exact tie.
 	var best *slotNode
 	for i := range m {
 		node := &m[i]
-		if node.capacity < gpus {
+		if int64(node.capacity) < gpus {
 			continue
 		}
 		if best == nil || len(node.free) > len(best.free) ||
@@ -111,9 +111,9 @@ func (m slotModel) reservationCandidate(gpus int) string {
 	return best.name
 }
 
-func (m slotModel) fits(gpus int) bool {
+func (m slotModel) fits(gpus int64) bool {
 	for _, node := range m {
-		if len(node.free) >= gpus {
+		if int64(len(node.free)) >= gpus {
 			return true
 		}
 	}
@@ -164,9 +164,9 @@ func (c freeCapacity) reasons(tasks []domain.Task, policy domain.QueuePolicy) ma
 		if task.Status != domain.Queued {
 			continue
 		}
-		if c.totalFree < task.RequestedGPUs {
+		if int64(c.totalFree) < task.RequestedGPUs {
 			reasons[task.ID] = &domain.QueueReason{Kind: domain.InsufficientTotal, TotalFree: c.totalFree}
-		} else if c.maxNodeFree < task.RequestedGPUs {
+		} else if int64(c.maxNodeFree) < task.RequestedGPUs {
 			reasons[task.ID] = &domain.QueueReason{Kind: domain.Fragmented, TotalFree: c.totalFree, MaxNodeFree: c.maxNodeFree}
 		} else if policy == domain.StrictFIFO {
 			reasons[task.ID] = &domain.QueueReason{Kind: domain.BlockedByHead}

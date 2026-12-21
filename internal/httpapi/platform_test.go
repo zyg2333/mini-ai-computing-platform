@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/config"
+	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/httpapi"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service"
 	"github.com/zyg2333/mini-ai-computing-platform/internal/service/servicetest"
@@ -70,10 +71,27 @@ func testPlatformWith(t *testing.T, flags []string, options ...service.Option) *
 		servicetest.WithTaskIDs(),
 	}
 	tasks := service.New(db, append(defaults, options...)...)
+	if cfg.Mode == domain.ModeK8s {
+		// Kubernetes mode observes the cluster before it starts.
+		if err := tasks.UpdateCapacity(t.Context(), testCapacity); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := tasks.Start(t.Context(), cfg.Mode, cfg.Topology); err != nil {
 		t.Fatal(err)
 	}
 	return &testPlatform{db: db, tasks: tasks, cfg: cfg}
+}
+
+// testCapacity is the Node observation of a Kubernetes-mode test platform:
+// eligible nodes of 4 and 2 GPUs, plus a node that is not ready.
+var testCapacity = domain.ClusterCapacity{
+	ObservedAt: time.Date(2026, 1, 1, 9, 59, 30, 0, time.UTC),
+	Nodes: []domain.ObservedNode{
+		{Name: "gpu-2", Ready: true, AllocatableGPUs: 2, Eligible: true},
+		{Name: "gpu-4", Ready: true, AllocatableGPUs: 4, Eligible: true},
+		{Name: "gpu-down", AllocatableGPUs: 1},
+	},
 }
 
 // handler always reports the platform's own mode and policies, replacing any

@@ -1,4 +1,4 @@
-package main
+package k8s
 
 import (
 	"bytes"
@@ -28,14 +28,23 @@ func watchClient(t *testing.T, podEvents string) kubernetes.Interface {
 		if kind == "Job" {
 			version = "batch/v1"
 		}
+		// A Pod already present at startup must not appear in the watch log.
+		// client-go can use either a normal or a streaming initial list.
+		initial := ""
+		if kind == "Pod" {
+			initial = `{"apiVersion":"v1","kind":"Pod","metadata":{"name":"preexisting","namespace":"mini-ai-gate","resourceVersion":"9","labels":{"mini-ai-platform.io/managed-by":"mini-ai-gate"}}}`
+		}
 		reader, writer := io.Pipe()
 		go func() {
 			defer writer.Close()
 			if r.URL.Query().Get("watch") != "true" {
-				fmt.Fprintf(writer, `{"kind":"%sList","apiVersion":"%s","metadata":{"resourceVersion":"10"},"items":[]}`, kind, version)
+				fmt.Fprintf(writer, `{"kind":"%sList","apiVersion":"%s","metadata":{"resourceVersion":"10"},"items":[%s]}`, kind, version, initial)
 				return
 			}
 			if r.URL.Query().Get("sendInitialEvents") == "true" {
+				if initial != "" {
+					fmt.Fprintf(writer, `{"type":"ADDED","object":%s}`, initial)
+				}
 				fmt.Fprintf(writer, `{"type":"BOOKMARK","object":{"kind":"%s","apiVersion":"%s","metadata":{"resourceVersion":"10","annotations":{"k8s.io/initial-events-end":"true"}}}}`, kind, version)
 			}
 			if kind == "Pod" {
@@ -67,7 +76,7 @@ func TestWatchTerminatingAndBlockedPods(t *testing.T) {
 		var out bytes.Buffer
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
-		if err := WatchResources(ctx, watchClient(t, addedPod+events), &out); err != nil {
+		if err := WatchResources(ctx, watchClient(t, addedPod+events), namespace, managedByValue, &out); err != nil {
 			t.Fatal(err)
 		}
 		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
@@ -90,7 +99,7 @@ func TestWatchReportsFailureDuringShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
-		err := WatchResources(ctx, watchClient(t, addedPod), interruptedOutput{cancel})
+		err := WatchResources(ctx, watchClient(t, addedPod), namespace, managedByValue, interruptedOutput{cancel})
 		if !errors.Is(err, io.ErrClosedPipe) {
 			t.Fatalf("lost output error on shutdown: %v", err)
 		}
@@ -103,7 +112,7 @@ func TestWatchRejectsRelistAfterExpiration(t *testing.T) {
 		var out bytes.Buffer
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
-		err := WatchResources(ctx, watchClient(t, addedPod+expired), &out)
+		err := WatchResources(ctx, watchClient(t, addedPod+expired), namespace, managedByValue, &out)
 		if err == nil || !strings.Contains(err.Error(), "pods watch lost continuity") {
 			t.Fatalf("expected a watch gap error, got %v", err)
 		}

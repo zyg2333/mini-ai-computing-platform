@@ -1,4 +1,4 @@
-package main
+package k8s
 
 import (
 	"context"
@@ -17,8 +17,9 @@ import (
 	"k8s.io/client-go/tools/cache"
 )
 
-// WatchResources writes one line per notification until canceled or a watch gap occurs.
-func WatchResources(parent context.Context, client kubernetes.Interface, out io.Writer) error {
+// WatchResources verifies gate watch continuity. It ignores the initial list
+// and fails on relist, so it must not drive the platform's work queue.
+func WatchResources(parent context.Context, client kubernetes.Interface, namespace, managedBy string, out io.Writer) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var wg sync.WaitGroup
@@ -56,15 +57,16 @@ func WatchResources(parent context.Context, client kubernetes.Interface, out io.
 	}
 
 	core := client.CoreV1().RESTClient()
+	nodes, jobs, pods := observedScopes(namespace, managedBy)
 	var ready []cache.DoneChecker
 	for _, target := range []struct {
 		client                        cache.Getter
 		resource, namespace, selector string
 		object                        runtime.Object
 	}{
-		{core, "nodes", "", gpuNodeLabel + "=true", &corev1.Node{}},
-		{client.BatchV1().RESTClient(), "jobs", namespace, managedSelector, &batchv1.Job{}},
-		{core, "pods", namespace, managedSelector, &corev1.Pod{}},
+		{core, "nodes", nodes.namespace, nodes.selector, &corev1.Node{}},
+		{client.BatchV1().RESTClient(), "jobs", jobs.namespace, jobs.selector, &batchv1.Job{}},
+		{core, "pods", pods.namespace, pods.selector, &corev1.Pod{}},
 	} {
 		var informer cache.SharedInformer
 		lw := cache.NewFilteredListWatchFromClient(target.client, target.resource, target.namespace, func(opts *metav1.ListOptions) {
@@ -133,7 +135,7 @@ func writeNotification(out io.Writer, event watch.EventType, obj any) error {
 }
 
 func gpuCount(resources corev1.ResourceList) string {
-	value, ok := resources["nvidia.com/gpu"]
+	value, ok := resources[gpuResource]
 	if !ok {
 		return "-"
 	}
