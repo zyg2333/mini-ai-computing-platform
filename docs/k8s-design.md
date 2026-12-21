@@ -1,6 +1,6 @@
 # Kubernetes 设计说明
 
-本文回答 [REQ-008](requirements.md#2-题目要求--must) 的五个问题，并给出一份可以直接执行的独立 Job YAML（S1，见第 1 问）。Job 映射已在 `internal/jobmanifest` 实现。平台的 Kubernetes 执行模式（REQ-021）已支持在本机启动，派发、状态监听、结果回写和取消清理已有[平台实测](evidence/k8s-dispatch.md)，[重启实测](evidence/k8s-reconcile.md)覆盖了数据库状态注入后的同名认领、已记录 UID 的 Job 在停机期间成功结束的情形，以及 Job 被外部删除后由用户取消恢复。约束性规则见[架构 §6](architecture.md#6-kubernetes-执行模式)，选择该模式的理由见 [ADR-0001](adr/0001-kubernetes-execution-mode.md)，实测记录见[Kubernetes 可行性验证证据](evidence/k8s-gate.md)和[Job 集群实验证据](evidence/k8s-design.md)。
+本文回答 [REQ-008](requirements.md#2-题目要求--must) 的五个问题，并给出一份可以直接执行的独立 Job YAML（见第 1 问）。Job 映射已在 `internal/jobmanifest` 实现。平台的 Kubernetes 执行模式（REQ-021）已支持在本机启动，派发、状态监听、结果回写和取消清理已有[平台实测](evidence/k8s-dispatch.md)，[重启实测](evidence/k8s-reconcile.md)覆盖了数据库状态注入后的同名认领、已记录 UID 的 Job 在停机期间成功结束的情形，以及 Job 被外部删除后由用户取消恢复。约束性规则见[架构 §6](architecture.md#6-kubernetes-执行模式)，选择该模式的理由见 [ADR-0001](adr/0001-kubernetes-execution-mode.md)，实测记录见[Kubernetes 可行性验证证据](evidence/k8s-gate.md)和[Job 集群实验证据](evidence/k8s-design.md)。
 
 ## 摘要
 
@@ -36,7 +36,7 @@ flowchart TD
 
 ## 0. 读法与环境
 
-**编号。** 摘要之后的正文是设计与实验记录，保留开发阶段编号和实验运行编号。“门禁”指 Kubernetes 可行性验证，06 是 Job 映射设计阶段，08K 和 09K 分别是平台派发、回写与取消阶段和重启对账阶段。运行编号对应证据文档中的实验运行。
+**编号。** 摘要之后的正文是设计与实验记录，保留开发阶段编号和实验运行编号。“门禁”指 Kubernetes 可行性验证，06 是 Job 映射设计阶段，08K 和 09K 分别是平台派发、回写与取消阶段和重启对账阶段。各阶段独立编排运行编号。同一编号可能对应不同实验，查原始输出时要同时核对证据类别和运行编号。
 
 **环境。** 所有实测都在门禁的专用 kind 集群上完成：kind v0.33.0，节点镜像 `kindest/node:v1.37.0`，kubectl v1.37.4。集群有一个带 NoSchedule 污点的控制面节点，以及两个带 `mini-ai-platform.io/gpu-node=true` 标签的工作节点。两个工作节点通过 Node 的 `status` 子资源分别登记 4 个和 2 个 `nvidia.com/gpu`，等 kubelet 同步到 `allocatable`。
 
@@ -50,9 +50,12 @@ flowchart TD
 | 06 kind 实测（运行编号） | 本阶段用金标准的提交副本在 kind 上实测。编号与复跑命令见[实验证据](evidence/k8s-design.md)，原始输出在本地 `.local/reports/k8s-design/<运行编号>/` |
 | 金标准测试 | `make check` 中的离线测试：映射输出与人工审核的金标准逐字节比较，并用不调用映射代码的独立解析逐项断言 |
 | 08K 平台实测 | [通过 HTTP 驱动平台并独立观察集群](evidence/k8s-dispatch.md)，原始输出在本地 `.local/reports/k8s-dispatch/<运行编号>/` |
+| 09K 重启实测 | [平台重启对账与外部删除后的取消恢复](evidence/k8s-reconcile.md)，原始输出在本地 `.local/reports/k8s-reconcile/<运行编号>/` |
 | 未验证（原因及后续阶段） | 有明确说法但还没有证据，写明原因和由哪个阶段补上 |
 
-06 完成三项 kind 实验。实验 1、3 用独立 S1 核实截止时间计入 Pending 和 5 秒终止宽限，实验 2 用托管 S2 核实 TTL 与删除保护。S2 的删除保护由实验脚本移除。08K 另行观察了平台回写及移除保护的过程。
+**样例编号。** 06 的三份 [Job 金标准](../internal/jobmanifest/testdata/)中，S1 是独立 Job，S2 是托管 Job，S3 是任务名为 `no` 的托管 Job，用于核对 YAML 字符串解析。
+
+06 的 kind 实验 1、3 用 S1 分别核实截止时间计入 Pending 和 5 秒终止宽限。实验 2 用 S2 核实 TTL 与删除保护，由实验脚本移除保护。08K 另行观察了平台回写及移除保护的过程。
 
 本文不把 YAML、离线测试或模拟客户端的结果写成集群执行已通过（[需求 §5](requirements.md#5-深入方向--optional)）。
 

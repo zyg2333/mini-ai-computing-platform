@@ -16,7 +16,7 @@
 | 已定 | 增加可选的 Kubernetes 执行模式，模拟模式保留并作为默认 | 见 [ADR-0001](adr/0001-kubernetes-execution-mode.md) |
 | 已定 | 启动参数 `--mode` 选择执行模式，默认模拟。首次启动时写入数据库，以不同模式启动同一数据库时拒绝 | 避免槽位和额度两种记账口径混在同一份数据中。细节见 `task-lifecycle-admission` 规格 |
 | 已定 | Kubernetes 模式用 informer 观测 Job、Pod、Node，事件只把任务 ID（Node 事件为容量重算项）放进单 worker 工作队列，worker 在锁内重读本地状态后决定锁外动作 | 观测回调、周期入队和用户操作不会并发处理同一任务，按当前状态而非事件内容决策，重启后可从头重新进入。细节见 `k8s-dispatch` 规格 |
-| 待定 | 静态资源最终打包方式 | 决策条件见需求基线 §6。可用原型验证，未选方案不纳入正式实现 |
+| 已定 | 单镜像交付，Go 可执行文件与前端静态资源分别放入镜像 | 本地和容器共用 `--web-dir` 指定静态目录，由同一进程提供页面与 API |
 
 ## 2. 后端模块与依赖
 
@@ -96,7 +96,7 @@
 | 容器交付（已实现） | 多阶段构建将静态 Go 二进制与前端产物放进 distroless 非 root 镜像。沿用静态目录参数 `--web-dir /web/dist`，监听 `:8080`，SQLite 数据库保存在卷内的 `/data/platform.db`。容器内不支持 Kubernetes 模式，镜像不挂载 kubeconfig |
 | 容器冒烟 | CI 在浏览器测试后运行 `make image` 和 `make smoke-image`。通过本机临时端口核对健康状态、Git 版本和首页，检查 `docker stop` 后容器退出码为 0，再用同一镜像和命名卷重建容器，按原 ID 查回任务 |
 | kind 实测 | `scripts/kind/` 下的脚本只在本机专用 kind 集群上手动运行，不进 CI。两项实验各用临时数据库，通过 HTTP 驱动并独立监听集群，原始输出留在本地。`test-dispatch.sh` 验证[派发、回写和取消](evidence/k8s-dispatch.md)，`test-restart.sh` 依次验证[数据库状态注入后的同名认领、停机期间任务结束后的重启对账和外部删除后的取消恢复](evidence/k8s-reconcile.md) |
-| 单文件分发 | 确认有独立分发需要后再评估 `go:embed`。可用 `fs.FS` 切换静态资源来源并复用路由测试 |
+| 单文件分发 | 本期不分发预构建二进制。Go 可执行文件不嵌入静态资源，单独复制它无法提供控制台页面。交付方式见[需求基线 §6](requirements.md#6-范围外与交付方式) |
 
 当前不提供 SPA 回退。若启用前端路由，只让页面导航回退到 `index.html`，保留未知 API 的错误响应和缺失静态资源的 404。
 

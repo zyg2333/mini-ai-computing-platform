@@ -165,4 +165,4 @@ make e2e
 
 ### 维护 Job 映射金标准
 
-有意修改 Job 映射时，用 `go test ./internal/jobmanifest -run '^TestGoldenJobs$' -update` 重新生成 `internal/jobmanifest/testdata/` 中的金标准，逐字段审阅 diff 后随 PR 提交，不要静默覆盖。独立示例 S1 同时嵌入[Kubernetes 设计说明](k8s-design.md#独立示例)，修改后需同步文档中的代码块，`make check` 会核对两者一致。运行 `make help` 可查看全部命令说明。
+有意修改 Job 映射时，用 `go test ./internal/jobmanifest -run '^TestGoldenJobs$' -update` 重新生成 `internal/jobmanifest/testdata/` 中的金标准，逐字段审阅 diff 后随 PR 提交，不要静默覆盖。[独立 Job 金标准](../internal/jobmanifest/testdata/S1.yaml)同时嵌入[Kubernetes 设计说明](k8s-design.md#独立示例)，修改后需同步文档中的代码块，`make check` 会核对两者一致。运行 `make help` 可查看全部命令说明。

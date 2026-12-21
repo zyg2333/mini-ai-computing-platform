@@ -1,6 +1,6 @@
 # 验证对照表
 
-**如何查 CI 结果**　单元、HTTP、浏览器和离线检查以 `v0.1.0` 指向的提交在 `main` 上的 push CI 运行为准。打开 [v0.1.0 的提交历史](https://github.com/zyg2333/mini-ai-computing-platform/commits/v0.1.0)，复制第一条提交的完整 SHA。在 [Actions 的 main 分支运行列表](https://github.com/zyg2333/mini-ai-computing-platform/actions?query=branch%3Amain) 中按 SHA 前缀找到对应的 CI 运行，核对完整 SHA、分支 `main` 和事件 `push`，再查看各步骤的结果。
+**如何查 CI 结果**　单元、HTTP、浏览器和离线检查以 `v1.0.0` 指向的提交在 `main` 上的 push CI 运行为准。打开 [v1.0.0 的提交历史](https://github.com/zyg2333/mini-ai-computing-platform/commits/v1.0.0)，复制第一条提交的完整 SHA。在 [Actions 的 main 分支运行列表](https://github.com/zyg2333/mini-ai-computing-platform/actions?query=branch%3Amain) 中按 SHA 前缀找到对应的 CI 运行，核对完整 SHA、分支 `main` 和事件 `push`，再查看各步骤的结果。
 
 **CI 之外的证据**　CI 会测试实验的判定逻辑和基准报告的生成逻辑。以下工作单独执行，以各自的记录为准。
 
@@ -24,7 +24,7 @@
 | REQ-006 | AC-01 至 AC-04 逐步核对任务行、排队提示、槽位和空闲数，再检查 AC-06 申请 0 个 GPU 时字段报错、任务表不变 | [`web/e2e/task-lifecycle.spec.ts`](../web/e2e/task-lifecycle.spec.ts) | `make e2e` | 浏览器 | Chromium 连接真实后端，跳过 AC-05、AC-06 的未知任务操作和碎片示例 |
 | REQ-006 | 完成与取消按钮的可用状态、连续点击和超时重试 | [`web/src/TaskActions.test.tsx`](../web/src/TaskActions.test.tsx) | `make check` | 单元 | 组件测试使用模拟响应，实际确认取消见[手工记录](../.scratch/task-lifecycle-console/issues/08-e2e-main-path-and-ci.md#comments) |
 | REQ-007 | AC-01 至 AC-06 的 HTTP 用例见 REQ-001 至 REQ-005。另核对可运行优先与 Best Fit 的放行、选节点规则 | [`internal/service/admission_test.go:TestRunnableFirst`](../internal/service/admission_test.go)<br>[`internal/service/admission_test.go:TestBestFit`](../internal/service/admission_test.go) | `make check` | 单元 | 固定算例验证规则，[策略选择依据](../README.md#技术选型)见 REQ-018 的对比实验 |
-| REQ-008 | 核对[设计五问](k8s-design.md#摘要)，检查[独立示例](k8s-design.md#独立示例)与 S1 金标准逐字节一致 | [`internal/jobmanifest/designdoc_test.go:TestDesignDocEmbedsStandaloneGolden`](../internal/jobmanifest/designdoc_test.go) | `make check` | 离线 | 自动比对限于 YAML，五问的文字回答需人工审阅 |
+| REQ-008 | 核对[设计五问](k8s-design.md#摘要)，检查[独立示例](k8s-design.md#独立示例)与[独立 Job 金标准](../internal/jobmanifest/testdata/S1.yaml)逐字节一致（忽略末尾换行） | [`internal/jobmanifest/designdoc_test.go:TestDesignDocEmbedsStandaloneGolden`](../internal/jobmanifest/designdoc_test.go) | `make check` | 离线 | 自动比对限于 YAML，五问的文字回答需人工审阅 |
 | REQ-008 | 金标准比对、独立解析托管 Job 的身份和 GPU 数量、核对独立与托管两种形态的差异 | [`internal/jobmanifest/golden_test.go:TestGoldenJobs`](../internal/jobmanifest/golden_test.go)<br>[`internal/jobmanifest/contract_test.go:TestManagedGoldenFields`](../internal/jobmanifest/contract_test.go)<br>[`internal/jobmanifest/golden_test.go:TestJobForms`](../internal/jobmanifest/golden_test.go) | `make check` | 离线 | 只允许托管者标签和删除保护有差异，不访问集群 |
 | REQ-008 | kind 实测 Job 截止时间、终止宽限和删除保护 | [`scripts/kind/test-design.sh`](../scripts/kind/test-design.sh) | `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-design.sh "$(date +%Y%m%d%H%M%S)"` | 集群 | 先按[说明建群](evidence/k8s-gate.md#从零复跑)，仅登记模拟 GPU 数量，未验证设备分配 |
 | REQ-009 | 从提交历史追溯功能分支、核心改动和 PR 验证记录 | [README.md](../README.md#交付完成度) · [.github/pull_request_template.md](../.github/pull_request_template.md) | `git log --oneline --graph --all` | 人工 | 访问权限、来源分支和 PR 正文需在 GitHub 核对 |

@@ -1,6 +1,6 @@
-# 06 kind 实测 · Job 截止时间、终止宽限与删除保护
+# Job 映射设计阶段（06）的 kind 实测 · 截止时间、终止宽限与删除保护
 
-> 说明：本文为开发与实验记录，文中的阶段编号和运行编号是开发阶段与实验运行的编号。
+> 实验 1 检查截止时间，实验 2 检查 TTL 与删除保护，实验 3 检查终止宽限。标题括号中的三位数字是运行编号，对应本地 `.local/reports/k8s-design/<运行编号>/`。一轮运行可覆盖多项实验。
 
 [工单 03](../../.scratch/k8s-design/issues/03-kind-deadline-and-grace.md)使用独立 [S1](../../internal/jobmanifest/testdata/S1.yaml)，[工单 04](../../.scratch/k8s-design/issues/04-kind-ttl-and-finalizer.md)使用托管 [S2](../../internal/jobmanifest/testdata/S2.yaml)。两份 Job 均来自[规格](../../.scratch/k8s-design/spec.md)审定的金标准。结论限于这些清单和下述集群，平台未参与实验。
 
@@ -143,4 +143,4 @@ node scripts/kind/check-design.mjs .local/reports/k8s-design/022 grace
 node scripts/kind/check-design.mjs .local/reports/k8s-design/022 ttl
 ```
 
-实验 1、3 未等待独立 S1 自行完成或 TTL 清理，也未模拟 Pending 较久后才开始运行的任务。实验 2 由脚本移除托管 S2 的删除保护。平台持久化结果、归还额度、移除保护的顺序和取消耗时待 08K 集成验证。
+实验 1、3 未等待独立 S1 自行完成或 TTL 清理，也未模拟 Pending 较久后才开始运行的任务。实验 2 由脚本移除托管 S2 的删除保护。平台持久化结果、归还额度、移除保护的顺序和取消耗时见后续[派发、回写与取消阶段（08K）的集成验证](k8s-dispatch.md)。
