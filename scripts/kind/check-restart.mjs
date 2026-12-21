@@ -1,10 +1,9 @@
 // Replay restart evidence without a cluster, server or database.
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
 import { controlledBy, runningContainer, worker } from "./design-pod.mjs";
 import { resultSync } from "./job-patch.mjs";
 import {
-    ended, event, json, lines, quota, read, response, single, singleUIDHistory, submission, time, watchEventsForTask,
+    ended, event, hasTask, json, lines, quota, read, response, single, singleUIDHistory, submission, time, watchEventsForTask,
 } from "./platform-evidence.mjs";
 
 const initial = json("initial");
@@ -93,48 +92,70 @@ function checkClaimWatch(c, stopped, direct) {
         }
     }
     const { metadata } = direct.job;
+    assert.equal(metadata.namespace, added.object.metadata.namespace);
     assert.equal(metadata.name, name);
     assert.equal(metadata.uid, uid);
     assert.ok(!metadata.deletionTimestamp);
     const results = jobs.map(e => terminal(e.object)).filter(Boolean);
     assert.ok(results.length && results.every(condition => condition.type === "Complete"));
-    return uid;
+    // Kubernetes condition times have second precision. A direct read resolves
+    // ties, but cannot agree with a condition from an earlier second.
+    const querySecond = Math.floor(time(direct.start) / 1000);
+    for (const condition of results) {
+        assert.ok(time(condition.lastTransitionTime) >= querySecond * 1000,
+            "insufficient evidence: C Job terminal before direct query");
+    }
+    return { uid, complete: time(results[0].lastTransitionTime) };
 }
 
-function checkClaim() {
-    const first = json("C.initial");
-    const stopped = json("C.stopped");
-    const restart = json("C.restart");
-    const direct = json("C.job");
-    const c = submission("C", 2);
+function checkRestart(prefix, firstTask, lastSample) {
+    const first = json(prefix + "initial");
+    const stopped = json(prefix + "stopped");
+    const restart = json(prefix + "restart");
     assert.equal(first.pid, stopped.pid);
     assert.equal(stopped.signal, "SIGKILL");
     assert.equal(stopped.code, null);
     assert.deepEqual(first.args, restart.args);
+    assert.ok(first.args.some(arg => arg.startsWith("--db=")));
+    assert.ok(time(first.launched) <= time(first.ready) && time(first.ready) <= time(json(firstTask).start));
+    assert.ok(time(json(lastSample).time) <= time(stopped.sent) && time(stopped.sent) <= time(stopped.time));
+    assert.ok(time(stopped.time) < time(restart.launched));
+    const quota = json(prefix + "restart.quota");
+    assert.ok(time(restart.launched) <= time(quota.start) && time(quota.time) <= time(restart.ready));
+    return { stopped, restart };
+}
+
+function checkClaim() {
+    checkInjection();
+    const { stopped, restart } = checkRestart("C.", "C", "C.running");
+    const direct = json("C.job");
+    assert.ok(!terminal(direct.job), "insufficient evidence: C Job already terminal");
+    const c = submission("C", 2);
+    const snapshot = json("C.claimed");
     assert.deepEqual(restart.args, initial.args);
-    assert.ok(time(first.launched) <= time(first.ready) && time(first.ready) <= time(json("C").start));
-    assert.ok(time(json("C.running").time) <= time(stopped.sent) && time(stopped.sent) <= time(stopped.time));
-    assert.ok(time(restart.launched) <= time(json("C.restart.quota").start) &&
-        time(json("C.restart.quota").time) <= time(restart.ready) && time(restart.ready) <= time(json("C.claimed").start));
+    assert.ok(time(restart.ready) <= time(snapshot.start));
     assert.ok(time(json("C.completed.quota").time) <= time(initial.launched));
-    const uid = checkClaimWatch(c, stopped, direct);
+    const { uid, complete } = checkClaimWatch(c, stopped, direct);
     const running = response("C.running");
     const claimed = response("C.claimed");
     assert.equal(running.execution.podPhase, "Running");
+    for (const file of ["C.running", "C.claimed", "C.completed"]) {
+        const sample = json(file);
+        assert.equal(sample.method, "GET");
+        assert.equal(sample.path, "tasks/" + c);
+    }
     for (const task of [running, claimed]) {
         assert.equal(task.id, c);
         checkActive(task, "RUNNING");
         assert.equal(checkRecordedJob(task, 2), uid);
     }
     const creation = event(claimed, "JOB_CREATED");
-    assert.ok(time(creation.occurredAt) >= time(restart.launched) &&
-        time(creation.occurredAt) <= time(json("C.claimed").time));
+    assert.ok(time(creation.occurredAt) >= time(restart.launched) && time(creation.occurredAt) <= time(snapshot.time));
     const samples = polls.filter(e => e.body.id === c);
     const before = samples.filter(e => time(e.start) < time(stopped.time));
     const after = samples.slice(before.length);
     const completed = after.pop();
     assert.equal(completed.body.status, "COMPLETED");
-    const snapshot = json("C.claimed");
     const waiting = after.filter(e => time(e.time) <= time(snapshot.start));
     const active = after.slice(waiting.length);
     inOrder("C.initial.quota", "C", ...before, "C.running", "C.restart.quota", ...waiting,
@@ -153,7 +174,10 @@ function checkClaim() {
     for (const task of [completed.body, result]) {
         assert.equal(ended("COMPLETED", c, 2, task).endedAt, result.endedAt);
     }
-    assert.ok(time(result.endedAt) >= time(direct.start) && time(result.endedAt) <= time(completed.time));
+    const end = time(result.endedAt);
+    assert.ok(end >= complete, "C ended before Job Complete");
+    assert.ok(end >= time(active.at(-1)?.start ?? direct.start), "C ended before last RUNNING request");
+    assert.ok(end <= time(completed.time));
     quota("C.initial.quota", 0);
     checkQuota("C.restart.quota", claimed);
     checkQuota("C.completed.quota", result);
@@ -162,14 +186,7 @@ function checkClaim() {
 
 function checkProcesses() {
     assert.equal(read("preflight.txt"), "");
-    assert.equal(initial.pid, stopped.pid);
-    assert.equal(stopped.signal, "SIGKILL");
-    assert.equal(stopped.code, null);
-    assert.deepEqual(initial.args, restart.args);
-    assert.ok(initial.args.some(arg => arg.startsWith("--db=")));
-    assert.ok(time(initial.launched) <= time(initial.ready) && time(initial.ready) <= time(json("A").start));
-    assert.ok(time(json("before").time) <= time(stopped.sent) && time(stopped.sent) <= down && down < up);
-    assert.ok(up <= time(json("restart.quota").start) && time(json("restart.quota").time) <= time(restart.ready));
+    checkRestart("", "A", "before");
     assert.ok(time(restart.ready) <= deadline);
     assert.ok(time(json("watched").until) >= time(json("final.quota").time));
     assert.deepEqual(json("cleanup").items, []);
@@ -358,11 +375,7 @@ function checkPromotion(b, result) {
 }
 
 // Historical S2-only reports have no C submission or injection.
-if (readdirSync(process.argv[2]).some(name => name.startsWith("C."))) {
-    checkInjection();
-    assert.ok(!terminal(json("C.job").job), "insufficient evidence: C Job already terminal");
-    checkClaim();
-}
+if (hasTask("C")) checkClaim();
 checkProcesses();
 const { a, b, uid } = checkQueue();
 checkRecovery(a, b, uid, checkTTL(a, uid));

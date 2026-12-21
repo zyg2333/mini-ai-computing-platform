@@ -1,6 +1,6 @@
 # Kubernetes 模式的重启对账
 
-[REQ-021](../requirements.md#5-深入方向--optional) 的[重启规格](../../.scratch/k8s-reconcile/spec.md)把“Job 已创建、UID 尚未记录”称为 S1，把“已记录 Job UID，平台停机期间任务结束”称为 S2。本文记录[工单 01](../../.scratch/k8s-reconcile/issues/01-restart-after-completion-during-downtime.md)的验收例 1、2、[工单 02](../../.scratch/k8s-reconcile/issues/02-client-restart-tests-and-manual-recovery.md)的客户端重启测试和[工单 03](../../.scratch/k8s-reconcile/issues/03-claim-after-state-injection.md)的验收例 9。08K 是此前的[连续运行实验](k8s-dispatch.md)，09K 是本次重启实验。001–006 是本地运行编号。下文时间均为 UTC。
+[REQ-021](../requirements.md#5-深入方向--optional) 的[重启规格](../../.scratch/k8s-reconcile/spec.md)把“Job 已创建、UID 尚未记录”称为 S1，把“已记录 Job UID，平台停机期间任务结束”称为 S2。本文记录[工单 01](../../.scratch/k8s-reconcile/issues/01-restart-after-completion-during-downtime.md)的验收例 1、2、[工单 02](../../.scratch/k8s-reconcile/issues/02-client-restart-tests-and-manual-recovery.md)的客户端重启测试和[工单 03](../../.scratch/k8s-reconcile/issues/03-claim-after-state-injection.md)的验收例 9。08K 是此前的[连续运行实验](k8s-dispatch.md)，09K 是本次重启实验。001–007 是本地运行编号。下文时间均为 UTC。
 
 ## 复跑
 
@@ -18,7 +18,7 @@ node scripts/kind/test-restart-replay.mjs "$report"
 ```
 
 - [入口](../../scripts/kind/test-restart.sh)要求未用过的至少三位数字。前后均核对节点，启动前在专用命名空间的所有可列举资源中查找平台托管者标签。002 在 001 的停机期间试跑预检，发现 A 的 Job 和 Pod，按预期退出 1，未启动平台或清理 001 的对象。两位编号和重复编号均被拒绝。
-- 001–006 使用 Linux amd64、kind v0.33.0、Kubernetes v1.37.0、kubectl v1.37.4、Node.js v24.14.1 和 Go 1.27.5。控制面节点不计入额度。两个 Ready 的合格工作节点分别登记 4 和 2 个模拟 GPU。镜像与导入方式见[可行性验证](k8s-gate.md#镜像导入)，不涉及真实设备。
+- 001–007 使用 Linux amd64、kind v0.33.0、Kubernetes v1.37.0、kubectl v1.37.4、Node.js v24.14.1 和 Go 1.27.5。控制面节点不计入额度。两个 Ready 的合格工作节点分别登记 4 和 2 个模拟 GPU。镜像与导入方式见[可行性验证](k8s-gate.md#镜像导入)，不涉及真实设备。
 - [驱动](../../scripts/kind/restart.mjs)在两段中均使用同一二进制、同一临时 SQLite 文件和同一组参数，包括 `--mode=k8s --kube-context=kind-mini-ai-gate --namespace=mini-ai-gate --run-seconds=60 --addr=127.0.0.1:0`。无需手动触发对账。首次成功读取 `GET /api/cluster` 记为 HTTP 就绪。worker 可以更早开始，因此用调用 `spawn` 之前的时刻计算 S2 重启后的 30 秒期限。分别核对首次从 HTTP 观察到已完成和收到 Job DELETED 的时间。若平台的 `endedAt` 与拉起进程或收到删除通知落在同一毫秒，驱动的时间精度不足以分辨先后，判为证据不足。
 - 原始证据在 `.local/reports/k8s-reconcile/<编号>/`。`run.log` 记录版本、文件摘要、观察条件、绝对截止时刻和退出结果。`initial.json`、`stopped.json`、`restart.json` 记录 S2 进程与时刻。HTTP 单次请求限 5 秒，分步响应和轮询分别见各 JSON 文件和 `poll.jsonl`。S2 平台日志为 `initial.log` 和 `restart.log`。S1 对应文件均带 `C.` 前缀。
 - 独立的 Job、Pod 监听分别从提交前空列表的资源版本开始，原始通知和接收时间在 `jobs.jsonl`、`pods.jsonl`。两段共用这两条连接，分别设 1200 秒超时，覆盖等待完成、TTL 和重启清理。提前断开或收到错误就让本轮失败。停机期间的判断只使用这两条流。A 的 Job 完成后最多等 400 秒。
@@ -112,15 +112,23 @@ C 申请 2 GPU，任务 ID 为 `377a2b96-2b37-402b-ab14-6351a572d3cb`。Job 名�
 
 A 的 Job UID 为 `ce5dabdd-39f5-4566-8111-fd1d457434dd`。02:09:47.827 确认停机，容器于 02:10:48 退出，Job 于 02:10:50 完成。02:15:54 出现删除标记，.643 收到 Pod 删除通知，.647 只剩 `result-sync`。平台于 .669 重启，.797792684 回写 A 已完成并放行 B 一次，.807 收到 A 的 Job DELETED，.877 HTTP 就绪。B 于 02:16:01.026634373 记为已取消。直接列举无残留，已放行额度归零。
 
-006 退出 0，前后节点校验均通过。实测时核对了 `run.log` 中的 11 个脚本摘要。006 通过 57 项重放，包含原始证据、25 个 S1 反例和 31 个 S2 回归场景。001、004、005 仍各通过 32 项重放。
+006 退出 0，前后节点校验均通过。实测时核对了 `run.log` 中的 11 个脚本摘要。006 当时通过 57 项重放，包含原始证据、25 个 S1 反例和 31 个 S2 回归场景。001、004、005 仍各通过 32 项重放。
+
+## 007 审查修复后复跑
+
+2026-12-21，沿用专用集群，使用新数据库。02:19:06.778 确认平台退出，三条注入语句各影响 1 行，.785 重启，.901482774 记录原 UID `928a4b50-73e9-4693-b55e-18573fcb26c1`。.944 读到 C 为 RUNNING，.945 发起直接查询，02:19:07.073 确认同一 Job 尚无终态条件。独立监听中同名 ADDED 只有一次。02:20:09.788814382 记录 C 完成，归还第 1 轮的 2 GPU，已放行额度归零。
+
+02:20:11.168 再次确认停机。A 的 Job 于 02:21:15 完成，02:26:20.494 只剩平台的保护项。平台于 .751 重启，.86935976 记录 A 完成和 B 放行，.877 收到 A 原 UID 的 DELETED，距重启 126 毫秒。B 于 02:26:23.116584172 记为已取消，已放行额度归零。独立列举确认没有残留，节点校验通过，007 退出 0，11 个脚本摘要与修复后的文件一致。
+
+006、007 各通过 62 项重放。新增的 5 个反例覆盖整组 C 快照丢失、详情请求路径错误、直接查询的命名空间错误、通知迟到但终态条件时间早于重启，以及平台提前记录完成。核对器结合共享轮询和监听识别 C，避免把缺失快照的报告当作只有 S2 的历史记录。A 仍按原有条件等待 Pod Running，只有 C 在注入前额外等待 POD_STARTED。
 
 ## 判定与证据边界
 
-验收例 2 通过，001、004、005 和 006 均退出 0。`cleanup.json` 中没有残留对象，前后节点校验均通过。第 1–3 项的耗时取自 001。
+验收例 2 通过，001、004、005、006 和 007 均退出 0。`cleanup.json` 中没有残留对象，前后节点校验均通过。第 1–3 项的耗时取自 001。
 
 1. **删除保护挡住 TTL 删除，通过。** 容器退出和 Job 完成均晚于停机时刻，任一与停机同秒都视为证据不足。Job 的 `ttlSecondsAfterFinished=300`，删除时间戳恰为 `completionTime` 加 300 秒。重启前所有关联 Pod 均已删除，`protected.json` 与监听中最后一条重启前通知一致，只有平台的保护项，且停机期间没有 Job DELETED。
 2. **回写和删除的观察顺序，通过。** 从拉起进程算起，约 123 毫秒记录结果，131 毫秒收到删除通知，160 毫秒从 HTTP 读到已完成，均在 30 秒内。`A.empty.json` 确认清空。没有单独的解除保护通知。通知时间只表明观察与预期顺序一致。严格的先提交、再 PATCH 由[验收例 1](#客户端重启测试)和 [08K 的故障注入测试](../../internal/k8s/result_test.go)验证，后者在写结束事件时制造失败并检查保护仍在。
 3. **额度只归还一次且可再用，通过。** A 的 `completed.json` 与清理 B 后的 `final.json` 都只有一条 JOB_CREATED 和一条 COMPLETED，`details.released` 为 `{"round":1,"gpus":4}`。B 的 `promoted.json` 和 `canceled.json` 均只有一次 ADMITTED，时间与 A 结束完全相同。初始、停机前、重启就绪、确认 B 放行、取消清理后，已放行额度依次为 0、4、4、4、0，与各时刻 RUNNING 和取消中任务的申请量之和一致。
-4. **同名认领，通过（验收例 9）。** [006 的数据库状态注入](#s1-数据库状态注入)后，平台在 Job 结束前记录原 UID。独立监听中该名称只有一次 ADDED，C 最终完成，只归还一次 2 GPU。
+4. **同名认领，通过（验收例 9）。** [006 和 007 的数据库状态注入](#s1-数据库状态注入)后，平台在 Job 结束前记录原 UID。独立监听中该名称只有一次 ADDED，C 最终完成，只归还一次 2 GPU。
 
 [REQ-021](../requirements.md#5-深入方向--optional) 已完成，[有已知限制](../../README.md#kubernetes-执行模式的限制)。A 的 Pod 在停机期间已被清理，重启后的详情仍显示停机前最后观察到的 Running，任务状态已是 COMPLETED。停机期间失败、其他崩溃点、外部删除和 S1′（未记录 UID 且已在删除中）的恢复顺序只有[客户端测试](#客户端重启测试)。[人工 PATCH 命令](../../README.md#人工恢复)未在集群实测。取消与完成竞争由[单进程 SQLite 并发测试](../../internal/service/quota_cancellation_test.go)验证。

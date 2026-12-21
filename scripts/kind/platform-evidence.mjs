@@ -1,6 +1,6 @@
 // Read-only checks shared by the platform kind experiments.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 
 const report = process.argv[2];
 const read = name => readFileSync(report + "/" + name, "utf8").trim();
@@ -32,6 +32,12 @@ function submission(name, gpus, remaining) {
 
 const prefix = "mini-ai-platform.io/";
 const lines = file => read(file + ".jsonl").split("\n").map(line => JSON.parse(line));
+// Losing all per-task files must not turn a new run into a legacy report.
+export function hasTask(name) {
+    return readdirSync(report).some(file => file.startsWith(name + ".")) ||
+        lines("poll").some(e => e.body.name === name) ||
+        lines("jobs").some(e => e.object.metadata.annotations?.[prefix + "task-name"] === name);
+}
 const time = value => {
     assert.ok(Number.isFinite(Date.parse(value)), "invalid timestamp " + value);
     return Date.parse(value);

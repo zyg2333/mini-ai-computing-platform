@@ -22,7 +22,12 @@ export function replay(checker, t, mutate, reason) {
         writeFileSync(dir + "/" + name + ".jsonl", entries.map(e => JSON.stringify(e)).join("\n"));
     };
     const save = (name, data) => writeFileSync(dir + "/" + name + ".json", JSON.stringify(data));
-    mutate?.({ json, lines, edit, save });
+    const omit = pattern => {
+        for (const file of readdirSync(dir)) {
+            if (pattern.test(file)) rmSync(dir + "/" + file);
+        }
+    };
+    mutate?.({ json, lines, edit, save, omit });
     const result = spawnSync(process.execPath, [checker, dir], { encoding: "utf8" });
     assert.equal(result.status, reason ? 1 : 0, result.stdout + result.stderr);
     if (reason) assert.match(result.stderr, reason);

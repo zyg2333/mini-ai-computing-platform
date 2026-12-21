@@ -1,6 +1,6 @@
 // Run with a completed test-restart.sh report. Never mutate original evidence.
-import { existsSync } from "node:fs";
 import test from "node:test";
+import { hasTask } from "./platform-evidence.mjs";
 import { replay } from "./replay.mjs";
 
 const check = replay.bind(null, "scripts/kind/check-restart.mjs");
@@ -11,7 +11,24 @@ function rejects(description, change, reason = /AssertionError/) {
 }
 
 // Reports recorded before the S1 experiment contain only A and B.
-if (existsSync(process.argv[2] + "/C.json")) {
+if (hasTask("C")) {
+    rejects("missing all S1 snapshots", ({ omit }) => omit(/^C\./), /C.injected.json/);
+    rejects("C ended while still running", ({ json, edit, save }) => {
+        const completed = json("C.completed");
+        const early = json("C.job").time;
+        const moveEnd = task => {
+            task.endedAt = early;
+            task.events.find(e => e.kind === "COMPLETED").occurredAt = early;
+        };
+        moveEnd(completed.body);
+        save("C.completed", completed);
+        edit("poll", entries => {
+            for (const { body } of entries) {
+                if (body.id === completed.body.id && body.status === "COMPLETED") moveEnd(body);
+            }
+        });
+    }, /C ended before/);
+
     function corrupt(file, change) {
         return ({ json, save }) => {
             const sample = json(file);
@@ -46,6 +63,18 @@ if (existsSync(process.argv[2] + "/C.json")) {
         save("C.job", query);
     }, /out of order/);
     rejects("direct GET of a replacement", corrupt("C.job", s => { s.job.metadata.uid = "replacement"; }));
+    rejects("direct GET in a different namespace", corrupt("C.job", s => { s.job.metadata.namespace = "other"; }));
+    rejects("claim snapshot from another path", corrupt("C.claimed", s => { s.path = "tasks/other"; }));
+    rejects("C Job terminal before restart despite later notification", ({ json, edit }) => {
+        const name = json("C.job").job.metadata.name;
+        const early = new Date(Date.parse(json("C.restart").launched) - 1000).toISOString();
+        edit("jobs", entries => {
+            for (const { object } of entries.filter(e => e.object.metadata.name === name)) {
+                const complete = object.status?.conditions?.find(c => c.type === "Complete");
+                if (complete) complete.lastTransitionTime = early;
+            }
+        });
+    }, /insufficient evidence: C Job terminal/);
     rejects("second ADDED under C's name with a different task label", ({ json, edit }) => {
         const name = json("C.job").job.metadata.name;
         edit("jobs", entries => {

@@ -67,7 +67,7 @@ async function waitRunning(api, id, name, jobs, pods) {
         const pod = pods.get(id)?.object;
         return execution.podPhase === "Running" && execution.jobUid && runningContainer(pod, "task") &&
             controlledBy(pod, execution.jobUid) && jobs.get(id)?.object.metadata.uid === execution.jobUid &&
-            events.some(e => e.kind === "POD_STARTED");
+            (name !== "C" || events.some(e => e.kind === "POD_STARTED"));
     });
 }
 
