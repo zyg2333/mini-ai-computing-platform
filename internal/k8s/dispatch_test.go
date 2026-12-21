@@ -35,6 +35,12 @@ const (
 func dispatchFixture(t *testing.T, opts ...service.Option) (*service.Service, *fake.Clientset, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "dispatch.db")
+	svc, client := dispatchAt(t, path, opts...)
+	return svc, client, path
+}
+
+func dispatchAt(t *testing.T, path string, opts ...service.Option) (*service.Service, *fake.Clientset) {
+	t.Helper()
 	db, err := store.Open(t.Context(), path, store.Migrations())
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +57,7 @@ func dispatchFixture(t *testing.T, opts ...service.Option) (*service.Service, *f
 			Allocatable: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("4")},
 		},
 	}
-	return svc, fake.NewSimpleClientset(node), path
+	return svc, fake.NewSimpleClientset(node)
 }
 
 func managedJob() *batchv1.Job {
