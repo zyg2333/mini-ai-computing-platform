@@ -37,7 +37,9 @@ export function isStale(element: Element) {
   const block = element.closest<HTMLElement>(
     'dl > div, main > section, [role="dialog"]',
   );
-  return !!block && within(block).queryAllByText("已过时").length > 0;
+  // 找不到区块时报错，避免“未过时”的断言因结构变化而空过。
+  if (!block) throw new Error("元素不在任何独立刷新的区块中");
+  return within(block).queryAllByText("已过时").length > 0;
 }
 
 /**

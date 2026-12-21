@@ -1,7 +1,7 @@
 import { Badge, Card, Skeleton, Table, type TableColumnsType } from "antd";
 import { useId } from "react";
 import type { components } from "../../api/schema";
-import { QueryNotice, StaleMark } from "../../components/QueryNotice";
+import { BlockTitle, QueryNotice } from "../../components/QueryNotice";
 import type { FreshQuery } from "../../lib/useFreshQuery";
 import { type Cluster, isQuotaCluster } from "./useCluster";
 
@@ -64,10 +64,9 @@ export function NodeQuota({ query }: { query: FreshQuery<Cluster> }) {
       <Card
         className={stale ? "stale" : undefined}
         title={
-          <div className="block-title">
+          <BlockTitle stale={stale}>
             <h2 id={id}>节点</h2>
-            {stale && <StaleMark />}
-          </div>
+          </BlockTitle>
         }
         extra={
           data && (

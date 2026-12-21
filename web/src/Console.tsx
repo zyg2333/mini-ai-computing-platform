@@ -3,7 +3,7 @@ import { type ReactNode, useId, useState } from "react";
 import { SubmitTaskForm } from "./features/tasks/SubmitTaskForm";
 import { TaskTable } from "./features/tasks/TaskTable";
 import type { ApiClient } from "./api/client";
-import { QueryTime, StaleMark } from "./components/QueryNotice";
+import { BlockTitle, QueryTime, StaleMark } from "./components/QueryNotice";
 import { NodeOccupancy } from "./features/cluster/NodeOccupancy";
 import { NodeQuota } from "./features/cluster/NodeQuota";
 import { isQuotaCluster, useCluster } from "./features/cluster/useCluster";
@@ -182,10 +182,9 @@ function Panel({
       <Card
         className={stale ? "stale" : undefined}
         title={
-          <div className="block-title">
+          <BlockTitle stale={stale}>
             <h2 id={id}>{title}</h2>
-            {stale && <StaleMark />}
-          </div>
+          </BlockTitle>
         }
         extra={extra}
       >

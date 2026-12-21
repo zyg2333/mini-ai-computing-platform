@@ -6,6 +6,7 @@
   --primary: #5046cc;
   /* 刷新失败的标记与色条，对白底 6.37 以上。 */
   --stale: #874d00;
+  --stale-bg: #fff7e6;
   --page-width: 1200px;
   --detail-width: 28rem;
   --detail-height: 50vh;
@@ -206,7 +207,7 @@ body {
   line-height: 1.5;
   white-space: nowrap;
   color: var(--stale);
-  background: #fff7e6;
+  background: var(--stale-bg);
   border-radius: 4px;
 }
 

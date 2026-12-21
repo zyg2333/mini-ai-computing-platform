@@ -2,9 +2,9 @@ import { Skeleton } from "antd";
 import { type CSSProperties, useEffect, useId, useState } from "react";
 import type { components } from "../../api/schema";
 import {
+  BlockTitle,
   QueryNotice,
   QueryTime,
-  StaleMark,
 } from "../../components/QueryNotice";
 import type { FreshQuery } from "../../lib/useFreshQuery";
 import { type Cluster, isQuotaCluster } from "./useCluster";
@@ -32,10 +32,9 @@ export function NodeOccupancy({
       aria-labelledby={id}
     >
       <div className="occupancy-heading">
-        <div className="block-title">
+        <BlockTitle stale={stale}>
           <h2 id={id}>节点占用</h2>
-          {stale && <StaleMark />}
-        </div>
+        </BlockTitle>
         <QueryTime query={query} />
       </div>
       <QueryNotice query={query} />

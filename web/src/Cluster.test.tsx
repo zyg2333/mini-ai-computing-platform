@@ -137,10 +137,10 @@ test("换主、占用和归还的槽位都描边 3 秒，首次加载不描边",
   expect(slotTexts(nodeCard("node-a"))).toEqual([
     "train-v1 · d4e5f6a7",
     "train-v1 · d4e5f6a7",
-    "",
-    "",
+    "空闲",
+    "空闲",
   ]);
-  expect(slotTexts(nodeCard("node-b"))).toEqual(["", ""]);
+  expect(slotTexts(nodeCard("node-b"))).toEqual(["空闲", "空闲"]);
   const changed = ["node-a/0", "node-a/1", "node-b/0"];
   expect(highlighted()).toEqual(changed);
   await act(() => vi.advanceTimersByTimeAsync(2900));
@@ -160,7 +160,7 @@ test("轮询发现槽位归属变化时，只给变化的槽位描边 3 秒", as
 
   cluster = occupy(cluster, "node-a", [0], { id: trainId, name: "train" });
   await advance(5000);
-  expect(slotTexts(nodeCard("node-a"))).toEqual(["train · d4e5f6a7", ""]);
+  expect(slotTexts(nodeCard("node-a"))).toEqual(["train · d4e5f6a7", "空闲"]);
   expect(outlines()).toEqual([true, false]);
   await advance(2900);
   expect(outlines()).toEqual([true, false]);

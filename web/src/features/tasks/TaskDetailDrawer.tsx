@@ -1,10 +1,11 @@
 import { TaskStatusTag } from "./TaskStatusTag";
 import { Drawer, Skeleton, Typography } from "antd";
 import type { TaskResponse, TaskExecution } from "../../api/client";
+import { useId } from "react";
 import {
+  BlockTitle,
   QueryNotice,
   QueryTime,
-  StaleMark,
 } from "../../components/QueryNotice";
 import type { FreshQuery } from "../../lib/useFreshQuery";
 import { useMediaQuery } from "../../lib/useMediaQuery";
@@ -106,6 +107,7 @@ export function TaskDetailDrawer({
 }) {
   const task = query.data;
   const stale = !!task && query.isRefetchError;
+  const nameId = useId();
   const wide = useMediaQuery("(min-width: 48rem)");
   return (
     <Drawer
@@ -116,9 +118,18 @@ export function TaskDetailDrawer({
       placement={wide ? "right" : "bottom"}
       size={wide ? "var(--detail-width)" : "var(--detail-height)"}
       rootClassName={stale ? "task-detail stale" : "task-detail"}
-      title={task && <span className="task-name">{task.name}</span>}
-      // 标题是对话框的无障碍名称，“已过时”放在同一行的标题旁。
-      extra={stale ? <StaleMark /> : <QueryTime query={query} />}
+      title={
+        task && (
+          <BlockTitle stale={stale}>
+            <span id={nameId} className="task-name">
+              {task.name}
+            </span>
+          </BlockTitle>
+        )
+      }
+      extra={<QueryTime query={query} />}
+      // 对话框的名称只取任务名，不含标题旁的“已过时”。
+      aria-labelledby={task ? nameId : undefined}
       aria-label={task ? undefined : "任务详情"}
     >
       <QueryNotice query={query} />
