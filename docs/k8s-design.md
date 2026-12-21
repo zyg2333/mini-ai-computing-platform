@@ -1,6 +1,6 @@
 # Kubernetes 设计说明
 
-本文回答 [REQ-008](requirements.md#2-题目要求--must) 的五个问题，并给出一份可以直接执行的独立 Job YAML（S1，见第 1 问）。Job 映射已在 `internal/jobmanifest` 实现。平台的 Kubernetes 执行模式（REQ-021）已支持在本机启动，派发、状态监听、结果回写和取消清理已有[平台实测](evidence/k8s-dispatch.md)，[重启实测](evidence/k8s-reconcile.md)覆盖了已记录 UID 的 Job 在停机期间成功结束的情形。约束性规则见[架构 §6](architecture.md#6-kubernetes-执行模式)，选择该模式的理由见 [ADR-0001](adr/0001-kubernetes-execution-mode.md)，实测记录见[Kubernetes 可行性验证证据](evidence/k8s-gate.md)和[Job 集群实验证据](evidence/k8s-design.md)。
+本文回答 [REQ-008](requirements.md#2-题目要求--must) 的五个问题，并给出一份可以直接执行的独立 Job YAML（S1，见第 1 问）。Job 映射已在 `internal/jobmanifest` 实现。平台的 Kubernetes 执行模式（REQ-021）已支持在本机启动，派发、状态监听、结果回写和取消清理已有[平台实测](evidence/k8s-dispatch.md)，[重启实测](evidence/k8s-reconcile.md)覆盖了数据库状态注入后的同名认领和已记录 UID 的 Job 在停机期间成功结束的情形。约束性规则见[架构 §6](architecture.md#6-kubernetes-执行模式)，选择该模式的理由见 [ADR-0001](adr/0001-kubernetes-execution-mode.md)，实测记录见[Kubernetes 可行性验证证据](evidence/k8s-gate.md)和[Job 集群实验证据](evidence/k8s-design.md)。
 
 ## 摘要
 
@@ -288,7 +288,7 @@ kubectl get job -n "$ns" -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name
 
 **资源释放与结果回写。** Pod 进入终态时集群立即释放 GPU，早于 Pod 对象删除，平台不能把“Pod 对象仍存在”当作“GPU 仍被占用”。平台在同一事务内写入终态和一条结束事件，归还额度并重新调度。提交后才移除删除保护 `result-sync`。移除失败时由工作队列重试，已归还的额度不会再归还。属于已记录 Job UID 的迟到 Pod 仍可补充执行信息和容器启动事件，任务结局保持不变。若 TTL 到期时仍有删除保护，Pod 可以先消失，Job 仍保留终态条件。平台可从带删除时间戳的 Job 读取结果。
 
-**证据**：门禁原型实测（037、042、045：informer 按托管者标签收到 Job 和 Pod 的创建、Pending、Running、Succeeded 和删除通知，Job 在 Pod 运行前已是 `active=1`，结束时 `Complete=True`，按平台 GPU 节点标签收到 Node 可分配量的变化；063、064：重启后重新列举并完成只读对账，空列表和列举失败均为 Unknown；065–068：Pod 进入终态即释放 GPU）。[08K 平台实测](evidence/k8s-dispatch.md)核对了托管任务监听、成功与失败回写、归还额度和取消清理。[09K 重启实测](evidence/k8s-reconcile.md)观察到停机期间完成的 Job 在 TTL 到期后仍受保护，平台重启后回写完成，排队任务随即放行一次。其他崩溃点尚无集群证据。平台同名认领和 410 Expired 断流后的重新列举、继续监听只有客户端测试。06 kind 实测（011、013、017）观察到 `DeadlineExceeded` 的两个失败条件。06 kind 实测（019、022、024）确认 TTL 到期、关联 Pod 消失后，S2 仍保留 `Complete=True`。脚本只移除 `result-sync`，从发起 patch 到观察到 Job 消失分别用时 115、437 和 126 毫秒。
+**证据**：门禁原型实测（037、042、045：informer 按托管者标签收到 Job 和 Pod 的创建、Pending、Running、Succeeded 和删除通知，Job 在 Pod 运行前已是 `active=1`，结束时 `Complete=True`，按平台 GPU 节点标签收到 Node 可分配量的变化；063、064：重启后重新列举并完成只读对账，空列表和列举失败均为 Unknown；065–068：Pod 进入终态即释放 GPU）。[08K 平台实测](evidence/k8s-dispatch.md)核对了托管任务监听、成功与失败回写、归还额度和取消清理。[09K 重启实测](evidence/k8s-reconcile.md)观察到停机期间完成的 Job 在 TTL 到期后仍受保护，平台重启后回写完成，排队任务随即放行一次。[数据库状态注入](evidence/k8s-reconcile.md#s1-数据库状态注入)模拟创建后尚未记录 UID，平台重启后在同名 Job 结束前认领原 UID，全程只观察到一次同名 ADDED。真实的创建与回写间中断和其他崩溃点尚无集群证据。410 Expired 断流后的重新列举、继续监听只有客户端测试。06 kind 实测（011、013、017）观察到 `DeadlineExceeded` 的两个失败条件。06 kind 实测（019、022、024）确认 TTL 到期、关联 Pod 消失后，S2 仍保留 `Complete=True`。脚本只移除 `result-sync`，从发起 patch 到观察到 Job 消失分别用时 115、437 和 126 毫秒。
 
 ## 5. 平台的模拟调度逻辑与 kube-scheduler 各自负责什么
 
@@ -317,7 +317,7 @@ kubectl get job -n "$ns" -l "$sel" -o jsonpath='{range .items[*]}{.metadata.name
 1. **模拟 GPU 没有设备分配。** 门禁只证明集群按 GPU 数量调度。真实设备的分配、隔离和健康检查都由 device plugin 负责，本项目没有证据。
 2. **集群一侧的资源碎片会导致已放行任务的 Pod Pending。** 平台不跟踪各节点空闲量，只靠截止时间以失败兜底，Pending 期间额度一直被占用。08K 选定维持现状，不另行复现这种阻塞。
 3. **截止时间计入 Pending。** 06 kind 实测（011、013、017）确认一直 Pending 的 Job 到期失败。由此可推知，Pending 时间过长的任务即使随后启动，也可能运行不满设定的秒数就被中断。实验没有复现先等待再运行的情形。
-4. **重启时改了运行秒数，平台会认领 spec 不同的旧 Job。** 身份只看名称和三个归属标签，不比较 spec，旧 Job 仍按原来的命令和截止时间运行。[重启实测](evidence/k8s-reconcile.md)保持运行秒数不变，Job 已记录 UID，没有验证修改参数后的认领。
+4. **重启时改了运行秒数，平台会认领 spec 不同的旧 Job。** 身份只看名称和三个归属标签，不比较 spec，旧 Job 仍按原来的命令和截止时间运行。[重启实测](evidence/k8s-reconcile.md)两段均保持运行秒数不变，未验证修改参数后的认领。
 5. **默认拉取策略 `Never` 只适用于预装镜像的 kind。** 其他集群须改为 `IfNotPresent` 并能访问镜像仓库。
 6. **执行轮次本期恒为 1。** 平台不重试，已记录 UID 的任务在 Job 被外部删除或失败后都不重新派发，09K 确认本期不递增。外部删除时若平台尚未提交该 Job 的终态，任务保持 RUNNING 并占住额度，由用户取消恢复。
 7. **`sleep N` 只是工作负载的替身。** 截止时间与运行秒数绑定只适用于演示，真实部署需要独立的最长运行时间策略（平台默认值或用户指定），本期不实现。同一次运行中所有任务的时长相同。

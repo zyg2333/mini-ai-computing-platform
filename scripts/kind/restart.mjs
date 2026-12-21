@@ -1,18 +1,20 @@
-// Invoked by test-restart.sh. The two API servers share only their startup
-// parameters and database. The driver's watches outlive both processes.
+// Invoked by test-restart.sh. All platform processes share startup parameters
+// and a database. The driver's watches span both restart scenarios.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { closeSync, openSync, readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { controlledBy, createPodTracker, runningContainer } from "./design-pod.mjs";
 import { resultSync } from "./job-patch.mjs";
 import {
-    checkWatches, log, namespace, now, objects, observe, platformAPI, receivedAt, report, save, stopWatches, taskKey, wait,
+    checkWatches, kubectl, log, namespace, now, objects, observe, platformAPI, receivedAt, report, save, stopWatches, taskKey, wait,
 } from "./platform-run.mjs";
 
 const tmp = process.argv[3];
+const database = tmp + "/platform.db";
 const args = ["--mode=k8s", "--kube-context=kind-" + namespace, "--namespace=" + namespace,
-    "--run-seconds=60", "--addr=127.0.0.1:0", "--db=" + tmp + "/platform.db"];
+    "--run-seconds=60", "--addr=127.0.0.1:0", "--db=" + database];
 let platform;
 
 async function start(stage, timeout) {
@@ -35,7 +37,7 @@ async function start(stage, timeout) {
     return { api, deadline };
 }
 
-async function stop(signal) {
+async function stop(signal, file) {
     const pid = platform.pid;
     const exit = once(platform, "exit");
     const sent = now();
@@ -45,7 +47,7 @@ async function stop(signal) {
     platform = undefined;
     log(pid, "exited", code, received);
     if (signal === "SIGKILL") {
-        save("stopped", { pid, sent, time, code, signal: received });
+        save(file, { pid, sent, time, code, signal: received });
         assert.equal(received, signal);
     } else {
         assert.equal(code, 0);
@@ -59,8 +61,79 @@ function confirmEmpty(id, file) {
     assert.deepEqual(list.items, []);
 }
 
+async function waitRunning(api, id, name, jobs, pods) {
+    await wait(name + " Pod Running", Date.now() + 60000, async () => {
+        const { execution, events } = await api.detail(id);
+        const pod = pods.get(id)?.object;
+        return execution.podPhase === "Running" && execution.jobUid && runningContainer(pod, "task") &&
+            controlledBy(pod, execution.jobUid) && jobs.get(id)?.object.metadata.uid === execution.jobUid &&
+            events.some(e => e.kind === "POD_STARTED");
+    });
+}
+
+// Reproduce the missing write-back only in the stopped experiment database.
+function inject(id, uid) {
+    const db = new DatabaseSync(database);
+    try {
+        const task = db.prepare("SELECT * FROM tasks WHERE id = ?");
+        const events = db.prepare("SELECT * FROM task_events WHERE task_id = ? ORDER BY event_seq");
+        const snapshot = () => ({ time: now(), task: task.get(id), events: events.all(id) });
+        db.exec("BEGIN IMMEDIATE");
+        save("C.original", snapshot());
+        const changes = {};
+        const update = db.prepare(`UPDATE tasks SET job_uid = NULL, pod_phase = NULL, pod_node = NULL, observed_at = NULL
+            WHERE id = ? AND status = 'RUNNING' AND execution_round = 1 AND job_uid = ? AND pod_phase = 'Running'`);
+        changes.task = update.run(id, uid).changes;
+        const remove = db.prepare("DELETE FROM task_events WHERE task_id = ? AND kind = ?");
+        for (const kind of ["JOB_CREATED", "POD_STARTED"]) changes[kind] = remove.run(id, kind).changes;
+        log("S1 database injection", changes);
+        assert.deepEqual(changes, { task: 1, JOB_CREATED: 1, POD_STARTED: 1 }, "invalid injection: row counts");
+        const after = snapshot();
+        assert.equal(after.task.status, "RUNNING", "invalid injection: status");
+        for (const key of ["job_uid", "pod_phase", "pod_node", "observed_at"]) {
+            assert.equal(after.task[key], null, "invalid injection: " + key);
+        }
+        assert.deepEqual(after.events.map(e => e.kind), ["SUBMITTED", "ADMITTED"], "invalid injection: events");
+        db.exec("COMMIT");
+        save("C.injected", { ...after, changes });
+    } finally {
+        db.close(); // Rolls back an uncommitted injection on any failed assertion.
+    }
+}
+
+async function claim(before, jobs, pods) {
+    const c = await before.submit("C", 2);
+    await waitRunning(before, c, "C", jobs, pods);
+    const running = await before.detail(c, "C.running");
+    const { name, uid } = jobs.get(c).object.metadata;
+    assert.equal(running.execution.jobUid, uid);
+    checkWatches();
+    await stop("SIGKILL", "C.stopped");
+    inject(c, uid);
+    const { api, deadline } = await start("C.restart", 60000);
+    await wait("C claimed before Job completion", deadline, async () => {
+        const task = await api.detail(c);
+        assert.equal(task.status, "RUNNING", "insufficient evidence: C ended before claim snapshot");
+        return task.execution.jobUid;
+    }, 100);
+    const claimed = await api.detail(c, "C.claimed");
+    const requested = now();
+    const job = JSON.parse(kubectl(["get", "job", name, "-o", "json"]));
+    save("C.job", { start: requested, time: now(), job });
+    assert.equal(job.metadata.uid, uid);
+    assert.ok(!job.status?.conditions?.some(c => ["Complete", "Failed"].includes(c.type) && c.status === "True"),
+        "insufficient evidence: C Job already terminal");
+    assert.equal(claimed.status, "RUNNING");
+    assert.equal(claimed.execution.jobUid, uid);
+    assert.deepEqual(claimed.events.filter(e => e.kind === "JOB_CREATED").map(e => e.details.jobUid), [uid]);
+    await api.waitForStatus(c, "COMPLETED", Date.now() + 150000);
+    await api.detail(c, "C.completed");
+    await api.quota("C.completed.quota");
+    await stop("SIGTERM");
+}
+
 async function run() {
-    const { api: before } = await start("initial", 60000);
+    const { api: first } = await start("C.initial", 60000);
     const timeout = 1200;
     const jobs = observe("jobs", "/apis/batch/v1", { timeout });
     const trackers = new Map();
@@ -69,20 +142,17 @@ async function run() {
         if (!trackers.has(id)) trackers.set(id, createPodTracker());
         trackers.get(id).observe(event);
     } });
+    await claim(first, jobs, pods);
+    const { api: before } = await start("initial", 60000);
     const a = await before.submit("A", 4);
     const b = await before.submit("B", 4);
-    await wait("A Pod Running", Date.now() + 60000, async () => {
-        const { execution } = await before.detail(a);
-        const pod = pods.get(a)?.object;
-        return execution.podPhase === "Running" && execution.jobUid && runningContainer(pod, "task") &&
-            controlledBy(pod, execution.jobUid) && jobs.get(a)?.object.metadata.uid === execution.jobUid;
-    });
+    await waitRunning(before, a, "A", jobs, pods);
     const running = await before.detail(a, "running");
     const queued = await before.detail(b, "queued");
     assert.equal(queued.queueReason.kind, "INSUFFICIENT_TOTAL");
     await before.quota("before");
     checkWatches();
-    await stop("SIGKILL");
+    await stop("SIGKILL", "stopped");
 
     const job = () => {
         const event = jobs.get(a);

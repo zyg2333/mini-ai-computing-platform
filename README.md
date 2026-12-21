@@ -1,6 +1,6 @@
 # Mini AI Computing Platform
 
-轻量级 GPU 任务管理与调度平台，采用 Go 模块化单体、SQLite 本地持久化与 React 控制台，可在普通开发机上无需真实 GPU 或 Kubernetes 集群复现任务提交、单节点 GPU 槽位分配、排队恢复、并发终态一致性与离线调度基准。另提供可选的 Kubernetes 执行模式，在本机 kind 集群上按额度放行任务、派发 Job，并回写结果和处理取消。对于停机期间成功结束的任务，已在 kind 上验证[重启后回写结果和归还额度](docs/evidence/k8s-reconcile.md)。
+轻量级 GPU 任务管理与调度平台，采用 Go 模块化单体、SQLite 本地持久化与 React 控制台，可在普通开发机上无需真实 GPU 或 Kubernetes 集群复现任务提交、单节点 GPU 槽位分配、排队恢复、并发终态一致性与离线调度基准。另提供可选的 Kubernetes 执行模式，在本机 kind 集群上按额度放行任务、派发 Job，并回写结果和处理取消。[kind 重启实测](docs/evidence/k8s-reconcile.md)验证了数据库状态注入后的同名认领，以及停机期间成功结束的任务在重启后的结果回写和额度归还。
 
 ![Mini AI Computing Platform 主界面：默认拓扑下 A、B 运行中，C 因总量不足排队](docs/images/console-overview.png)
 
@@ -129,7 +129,7 @@ flowchart LR
 | `node scripts/task-reliability.mjs` | 在临时工作树中复跑四种植入缺陷实验（约 9 分钟），见[任务可靠性验证证据](docs/evidence/task-reliability.md) | Git、Go、Node.js、CGO 及 C 编译器；无需前端依赖、浏览器或集群 |
 | `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-design.sh "$(date +%Y%m%d%H%M%S)"` | 在本地专用 kind 集群上复跑 Job 截止时间、终止宽限与删除保护实验（约 9 分钟），先按[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md#从零复跑)建群，见[Job 集群实验证据](docs/evidence/k8s-design.md#环境与复跑) | Docker、kind、kubectl（专用 `kind-mini-ai-gate` 上下文）、Node.js、Bash |
 | `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-dispatch.sh "$(date +%Y%m%d%H%M%S)"` | 在本地专用 kind 集群上以 Kubernetes 模式和临时数据库启动平台，通过 HTTP 复跑额度放行、派发、成功回写、等待超时失败和取消（约 6 分钟）。要求命名空间内没有平台托管对象，先按[本机 Kubernetes 模式](#本机-kubernetes-模式)建群并执行 `make build`，离线核对与重放命令见[平台 kind 实测](docs/evidence/k8s-dispatch.md#复跑) | Docker、kind、kubectl（专用 `kind-mini-ai-gate` 上下文）、Go、Node.js、Bash |
-| `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-restart.sh "$(date +%Y%m%d%H%M%S)"` | 按[本机 Kubernetes 模式](#本机-kubernetes-模式)准备专用集群，单独运行。脚本强制中断临时平台，待 Job 完成、TTL 到期后在同一数据库上重启，核对回写、额度和排队任务放行（约 6–7 分钟）。见[重启实测](docs/evidence/k8s-reconcile.md#复跑) | Docker、kind、kubectl（专用 `kind-mini-ai-gate` 上下文）、Go、Node.js、Bash |
+| `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-restart.sh "$(date +%Y%m%d%H%M%S)"` | 按[本机 Kubernetes 模式](#本机-kubernetes-模式)准备专用集群，单独运行。脚本先在停机后注入数据库状态，验证重启时认领未结束的原 Job。再强制中断平台，待另一 Job 完成、TTL 到期后重启，核对回写、额度和排队任务放行（共约 7–8 分钟）。见[重启实测](docs/evidence/k8s-reconcile.md#复跑) | Docker、kind、kubectl（专用 `kind-mini-ai-gate` 上下文）、Go、Node.js、Bash |
 
 [CI 工作流](.github/workflows/ci.yml) 在每次 PR 和推送到 `main` 时依次执行 `make deps`、`make check`、`make smoke`、`npm --prefix web run e2e:install`、`make e2e`、`make image` 和 `make smoke-image`，无需 Kubernetes 集群。更多命令见 `make help` 和[使用指南](docs/guide.md#数据库重置与日常维护)。
 
@@ -165,7 +165,7 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 
 ### Kubernetes 执行模式的限制
 
-本模式只支持本机启动，容器中不支持。kind 实测使用模拟 GPU，未验证真实设备。重启对账在集群上验证了[已记录 Job UID、停机期间成功结束](docs/evidence/k8s-reconcile.md#判定与证据边界)。同名认领、其他崩溃点和外部删除目前只有[客户端测试](docs/evidence/k8s-reconcile.md#客户端重启测试)。
+本模式只支持本机启动，容器中不支持。kind 实测使用模拟 GPU，未验证真实设备。[重启实测](docs/evidence/k8s-reconcile.md#判定与证据边界)覆盖了已记录 UID、停机期间成功结束的任务。对于未在删除中的同名 Job，[数据库状态注入](docs/evidence/k8s-reconcile.md#s1-数据库状态注入)验证了平台在 Job 结束前认领原 UID。实测未在创建与回写之间的真实窗口强杀平台。未记录 UID 且已在删除中的 Job（S1′）的恢复顺序、其他崩溃点和外部删除只有[客户端测试](docs/evidence/k8s-reconcile.md#客户端重启测试)。
 
 | 情形 | 对任务和资源的影响 |
 |---|---|

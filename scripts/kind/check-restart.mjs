@@ -1,5 +1,6 @@
-// Replay the S2 timeline without a cluster, server or database.
+// Replay restart evidence without a cluster, server or database.
 import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
 import { controlledBy, runningContainer, worker } from "./design-pod.mjs";
 import { resultSync } from "./job-patch.mjs";
 import {
@@ -36,11 +37,127 @@ function checkActive(task, status) {
     assert.ok(!task.events.some(e => ["COMPLETED", "CANCELED", "FAILED"].includes(e.kind)));
 }
 
-function checkRecordedJob(task) {
-    assert.equal(task.requestedGpus, 4);
+function checkRecordedJob(task, gpus = 4) {
+    assert.equal(task.requestedGpus, gpus);
     const uid = event(task, "JOB_CREATED").details.jobUid;
     assert.equal(task.execution.jobUid, uid);
     return uid;
+}
+
+function checkInjection() {
+    const after = json("C.injected");
+    assert.deepEqual(after.changes, { task: 1, JOB_CREATED: 1, POD_STARTED: 1 }, "invalid injection: row counts");
+    const before = json("C.original");
+    const { task, events } = before;
+    const running = response("C.running");
+    assert.equal(task.id, running.id);
+    assert.equal(task.status, "RUNNING");
+    assert.equal(task.execution_round, 1);
+    assert.equal(task.requested_gpus, 2);
+    assert.equal(task.job_uid, running.execution.jobUid);
+    assert.equal(task.pod_phase, "Running");
+    assert.ok(task.pod_node && task.pod_node === running.execution.podNode);
+    assert.ok(task.observed_at);
+    assert.deepEqual(events.map(e => e.kind), ["SUBMITTED", "ADMITTED", "JOB_CREATED", "POD_STARTED"]);
+    assert.ok(events.every(e => e.task_id === task.id));
+    assert.equal(JSON.parse(events[2].payload).jobUID, task.job_uid);
+    assert.deepEqual(after.task, {
+        ...task, job_uid: null, pod_phase: null, pod_node: null, observed_at: null,
+    }, "invalid injection: task");
+    assert.deepEqual(after.events, events.slice(0, 2), "invalid injection: events");
+    assert.ok(time(json("C.stopped").time) <= time(before.time) && time(before.time) <= time(after.time) &&
+        time(after.time) <= time(json("C.restart").launched));
+}
+
+function terminal(job) {
+    return job.status?.conditions?.find(c => ["Complete", "Failed"].includes(c.type) && c.status === "True");
+}
+
+function checkClaimWatch(c, stopped, direct) {
+    const name = "mini-ai-t" + c + "-r1";
+    const jobs = singleUIDHistory("jobs", c);
+    checkWatchTimes(jobs);
+    // Count by name across the full stream, even if a replacement has a different task label.
+    const added = single(lines("jobs").filter(e => e.type === "ADDED" && e.object.metadata.name === name));
+    assert.deepEqual(added, jobs[0]);
+    assert.ok(time(added.time) <= time(stopped.sent));
+    const uid = added.object.metadata.uid;
+    const pods = watchEventsForTask("pods", c);
+    assert.ok(pods.some(e => time(e.time) <= time(stopped.sent) &&
+        controlledBy(e.object, uid) && runningContainer(e.object, "task")));
+    for (const { time: received, object } of jobs) {
+        assert.equal(object.metadata.name, name);
+        if (time(received) <= time(direct.start)) {
+            assert.ok(!terminal(object), "insufficient evidence: C Job terminal before direct query");
+            assert.ok(!object.metadata.deletionTimestamp);
+        }
+    }
+    const { metadata } = direct.job;
+    assert.equal(metadata.name, name);
+    assert.equal(metadata.uid, uid);
+    assert.ok(!metadata.deletionTimestamp);
+    const results = jobs.map(e => terminal(e.object)).filter(Boolean);
+    assert.ok(results.length && results.every(condition => condition.type === "Complete"));
+    return uid;
+}
+
+function checkClaim() {
+    const first = json("C.initial");
+    const stopped = json("C.stopped");
+    const restart = json("C.restart");
+    const direct = json("C.job");
+    const c = submission("C", 2);
+    assert.equal(first.pid, stopped.pid);
+    assert.equal(stopped.signal, "SIGKILL");
+    assert.equal(stopped.code, null);
+    assert.deepEqual(first.args, restart.args);
+    assert.deepEqual(restart.args, initial.args);
+    assert.ok(time(first.launched) <= time(first.ready) && time(first.ready) <= time(json("C").start));
+    assert.ok(time(json("C.running").time) <= time(stopped.sent) && time(stopped.sent) <= time(stopped.time));
+    assert.ok(time(restart.launched) <= time(json("C.restart.quota").start) &&
+        time(json("C.restart.quota").time) <= time(restart.ready) && time(restart.ready) <= time(json("C.claimed").start));
+    assert.ok(time(json("C.completed.quota").time) <= time(initial.launched));
+    const uid = checkClaimWatch(c, stopped, direct);
+    const running = response("C.running");
+    const claimed = response("C.claimed");
+    assert.equal(running.execution.podPhase, "Running");
+    for (const task of [running, claimed]) {
+        assert.equal(task.id, c);
+        checkActive(task, "RUNNING");
+        assert.equal(checkRecordedJob(task, 2), uid);
+    }
+    const creation = event(claimed, "JOB_CREATED");
+    assert.ok(time(creation.occurredAt) >= time(restart.launched) &&
+        time(creation.occurredAt) <= time(json("C.claimed").time));
+    const samples = polls.filter(e => e.body.id === c);
+    const before = samples.filter(e => time(e.start) < time(stopped.time));
+    const after = samples.slice(before.length);
+    const completed = after.pop();
+    assert.equal(completed.body.status, "COMPLETED");
+    const snapshot = json("C.claimed");
+    const waiting = after.filter(e => time(e.time) <= time(snapshot.start));
+    const active = after.slice(waiting.length);
+    inOrder("C.initial.quota", "C", ...before, "C.running", "C.restart.quota", ...waiting,
+        snapshot, direct, ...active, completed, "C.completed", "C.completed.quota");
+    for (const { body } of [...before, ...after]) {
+        checkActive(body, "RUNNING");
+        assert.equal(body.requestedGpus, 2);
+        if (body.execution.jobUid !== null) assert.equal(checkRecordedJob(body, 2), uid);
+        else assert.ok(!body.events.some(e => e.kind === "JOB_CREATED"));
+    }
+    const result = response("C.completed");
+    for (const task of [...active.map(e => e.body), completed.body, result]) {
+        assert.equal(checkRecordedJob(task, 2), uid);
+        assert.deepEqual(event(task, "JOB_CREATED"), creation);
+    }
+    for (const task of [completed.body, result]) {
+        assert.equal(ended("COMPLETED", c, 2, task).endedAt, result.endedAt);
+    }
+    assert.ok(time(result.endedAt) >= time(direct.start) && time(result.endedAt) <= time(completed.time));
+    quota("C.initial.quota", 0);
+    checkQuota("C.restart.quota", claimed);
+    checkQuota("C.completed.quota", result);
+    console.log("PASS S1 database injection, claimed original Job", uid, creation.occurredAt, "completed", result.endedAt);
 }
 
 function checkProcesses() {
@@ -240,6 +357,12 @@ function checkPromotion(b, result) {
     console.log("PASS B canceled", canceled.endedAt, "no remaining objects or held quota");
 }
 
+// Historical S2-only reports have no C submission or injection.
+if (readdirSync(process.argv[2]).some(name => name.startsWith("C."))) {
+    checkInjection();
+    assert.ok(!terminal(json("C.job").job), "insufficient evidence: C Job already terminal");
+    checkClaim();
+}
 checkProcesses();
 const { a, b, uid } = checkQueue();
 checkRecovery(a, b, uid, checkTTL(a, uid));

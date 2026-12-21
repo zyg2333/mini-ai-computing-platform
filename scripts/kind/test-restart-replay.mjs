@@ -1,4 +1,5 @@
 // Run with a completed test-restart.sh report. Never mutate original evidence.
+import { existsSync } from "node:fs";
 import test from "node:test";
 import { replay } from "./replay.mjs";
 
@@ -7,6 +8,76 @@ test("original evidence passes", t => check(t));
 
 function rejects(description, change, reason = /AssertionError/) {
     test(description, t => check(t, change, reason));
+}
+
+// Reports recorded before the S1 experiment contain only A and B.
+if (existsSync(process.argv[2] + "/C.json")) {
+    function corrupt(file, change) {
+        return ({ json, save }) => {
+            const sample = json(file);
+            change(sample);
+            save(file, sample);
+        };
+    }
+
+    for (const key of ["task", "JOB_CREATED", "POD_STARTED"]) {
+        rejects("wrong row count for " + key, corrupt("C.injected", s => { s.changes[key] = 0; }), /invalid injection/);
+    }
+    for (const key of ["job_uid", "pod_phase", "pod_node", "observed_at"]) {
+        rejects("empty string instead of NULL for " + key,
+            corrupt("C.injected", s => { s.task[key] = ""; }), /invalid injection/);
+    }
+    rejects("injection changed C's status",
+        corrupt("C.injected", s => { s.task.status = "QUEUED"; }), /invalid injection/);
+    rejects("injection retained POD_STARTED", ({ json, save }) => {
+        const after = json("C.injected");
+        after.events.push(json("C.original").events.find(e => e.kind === "POD_STARTED"));
+        save("C.injected", after);
+    }, /invalid injection/);
+
+    for (const type of ["Failed", "Complete"]) {
+        rejects("direct GET already " + type, corrupt("C.job", s => {
+            s.job.status.conditions = [{ type, status: "True" }];
+        }), /insufficient evidence: C Job already terminal/);
+    }
+    rejects("direct GET before C's HTTP snapshot", ({ json, save }) => {
+        const query = json("C.job");
+        query.start = json("C.restart").launched;
+        save("C.job", query);
+    }, /out of order/);
+    rejects("direct GET of a replacement", corrupt("C.job", s => { s.job.metadata.uid = "replacement"; }));
+    rejects("second ADDED under C's name with a different task label", ({ json, edit }) => {
+        const name = json("C.job").job.metadata.name;
+        edit("jobs", entries => {
+            const extra = structuredClone(entries.find(e => e.object.metadata.name === name));
+            extra.object.metadata.labels["mini-ai-platform.io/task-id"] = "other";
+            extra.object.metadata.uid = "replacement";
+            entries.push(extra);
+        });
+    });
+    rejects("C reuses the old creation event", ({ json, save }) => {
+        const claimed = json("C.claimed");
+        claimed.body.events = json("C.running").body.events;
+        save("C.claimed", claimed);
+    });
+    for (const file of ["C.claimed", "C.completed"]) {
+        rejects(file + " has a different UID", corrupt(file, s => { s.body.execution.jobUid = "replacement"; }));
+        rejects(file + " creation event has a different UID", corrupt(file, s => {
+            s.body.events.find(e => e.kind === "JOB_CREATED").details.jobUid = "replacement";
+        }));
+        rejects(file + " duplicate JOB_CREATED", corrupt(file, s => {
+            s.body.events.push(s.body.events.find(e => e.kind === "JOB_CREATED"));
+        }));
+        rejects(file + " missing JOB_CREATED", corrupt(file, s => {
+            s.body.events = s.body.events.filter(e => e.kind !== "JOB_CREATED");
+        }));
+    }
+    rejects("C returned four GPUs", corrupt("C.completed", s => {
+        s.body.events.find(e => e.kind === "COMPLETED").details.released.gpus = 4;
+    }));
+    rejects("C returned quota twice", corrupt("C.completed", s => {
+        s.body.events.push(s.body.events.find(e => e.kind === "COMPLETED"));
+    }));
 }
 
 // Restrict mutations to A even when other tasks share the same watch.
