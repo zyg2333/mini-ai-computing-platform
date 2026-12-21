@@ -51,3 +51,7 @@
 - 实现者 A，发现者为独立审查（可选建议，采纳）。重启实测原已注明专用集群和耗时。`test-restart.sh` 调用的 `check_platform_preflight` 在发现平台托管对象时拒绝启动，运行 002 的原始记录也显示退出码为 1，已补充命名空间预检条件。
 
 修复前用一次性文档断言复现以上四项，修复后同一检查通过，逐项核对了新增链接的落点。按规格未新增仓库自动化测试。5 个 Go 包的定向竞态测试（含 Job YAML 文档一致性）、两项 kind 脚本和共享预检脚本的语法检查、派发 006 与重启 009 的离线核对均通过。本次未重跑完整 `make check` 或集群实测。
+
+### 07 复核
+
+- 实现者 A，发现者 A。原表区分了创建出错后的平台认领和可行性验证工具的认领，重启时认领已有 Job 和外部删除后保留额度的测试仍须经证据文档查找。已在 [REQ-021](../../../docs/verification.md) 直接列出 `TestObserverRestartClaimsExistingJob` 和 `TestObserverRestartAfterExternalDeletion`，保留 `TestCreateOrClaim` 只验证可行性工具的限制。两个新增入口的行号及测试内容已核对，均通过 Go 竞态测试。

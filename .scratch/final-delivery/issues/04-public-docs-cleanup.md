@@ -38,3 +38,13 @@
 - 票 07：A 参与了 04 的实现，请由未参与实现的工具独立终审。确认文档 PR 的 CI 通过 Job YAML 一致性测试，并核对 README 指向需求 §6「范围外与交付方式」的链接。标签推送前，验证对照表中的版本链接仅核对目标地址。
 - 票 08：干净复现后在证据提交 B 的 README「支持的环境」补充“复现只在单台 Linux/WSL2 机器的新克隆中完成”，保留 macOS 未验证。Docker 顶栏的 `v1.0.0` 来自构建参数。新证据首次引用运行编号时说明实验和原始输出目录。入口层检索时，Kubernetes 设计说明检查到「0. 读法与环境」之前。
 - 票 09：推送标签后打开验证对照表「如何查 CI 结果」中的 `v1.0.0` 提交历史，核对首条提交与证据提交 B 一致，再确认对应的是 `main` 的 `push` CI。Docker 顶栏只反映构建参数，标签版本另用干净检出后的 `make run` 核对。
+
+### 07 复核
+
+[文档 PR 首次 CI](https://github.com/zyg2333/mini-ai-computing-platform/actions/runs/50744258117) 的 `make check` 通过，包含 Job YAML 一致性测试。README 到需求 §6 的链接可定位，标签推送前只核对了版本链接的目标地址。
+
+以下为入口文档沿用的上游描述。按原文提交归因，项目作者同意由 A 代修 B 的文字。
+
+- 实现者 B，发现者 A。架构 §3 把事件历史笼统放在重调度之后。核对 `Tx.EndTask` 和 `Tx.Admit` 后分开说明结束事件与放行事件，取消排队任务无槽位可释放，仍复查队列。
+- 实现者 B，发现者 A。架构 §1、§6 把单 worker 写成用户操作也无法并发，且没有区分取消排队与取消已放行任务。已按 `TestCancellationBetweenDispatchAndJobCreation` 和 `TestQuotaCancellationContract` 写明锁外创建期间用户可以取消，只有已放行任务须经过取消中，补充直接列举为空后的按名查询。
+- 实现者 B（架构、使用指南）和 A（Kubernetes 设计说明第 6 条限制），发现者 A。原文按外部删除时是否已提交结果判断会否保留额度。对照 `TestObserverRecoversResultAfterDowntime` 和 `TestObserverRestartAfterExternalDeletion`，已区分同一 UID 仍有终态条件和未观测到终态条件两种情形。未记录 UID 且同名 Job 正在删除时，仍须先取消再移除保护。
