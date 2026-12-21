@@ -20,3 +20,5 @@
 - [ ] 审查发现按 `agent-prompts.md` 第 6 节追加到本票 Comments，逐条写明实现者和发现者（A、B、C）
 
 ## Comments
+
+- 来自 02：导读放在「领域模型与状态机」与「技术选型」之间，可以仿照 02 的做法，在「交付完成度」表 README 一行加上导读的链接。状态机一节用反引号写了 `internal/domain/task.go` 中的 `states`，请与导读的入口写法保持一致。
