@@ -113,6 +113,6 @@ go test ./internal/k8s ./internal/scheduler -run '^TestDependencyDirection$' -co
 
 ## 证据边界
 
-- [09K 重启对账实测](k8s-reconcile.md)覆盖已记录 UID、停机期间成功结束的情形，以及下述状态注入场景。其他崩溃点、创建超时且 Job 在直接列举后才出现、RUNNING 期间 Job 被外部删除、取消与完成竞争均未在集群上复现。
+- [09K 重启对账实测](k8s-reconcile.md)覆盖已记录 UID、停机期间成功结束的情形，以及下述状态注入场景。另见 [RUNNING 期间 Job 被外部删除后取消恢复](k8s-reconcile.md#008-外部删除)。其他崩溃点、创建超时且 Job 在直接列举后才出现、取消与完成竞争均未在集群上复现。
 - 071 验证了门禁的认领机制。本轮平台实测走的是新建。平台对未在删除中的同名 Job 的认领见后续[数据库状态注入实测](k8s-reconcile.md#s1-数据库状态注入)和[客户端测试](../../internal/k8s/dispatch_test.go)。
 - 未验证真实 GPU 分配、调度器是否按 GPU 打分、SQLite 单连接在并发观测写入下的读延迟或容器内启动 K 模式。
