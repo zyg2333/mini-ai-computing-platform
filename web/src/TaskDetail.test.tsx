@@ -4,7 +4,7 @@ import type { components } from "./api/schema";
 import {
   deferResponse,
   freeCluster,
-  isDimmed,
+  isStale,
   nodeCard,
   occupy,
   overviewValue,
@@ -356,7 +356,7 @@ test("打开排队任务 C 的详情后在表格中完成 A，抽屉仍显示 C�
   ]);
 });
 
-test("完成 A 后节点占用刷新失败，只调暗旧占用与容量，重新加载只查询节点占用", async () => {
+test("完成 A 后节点占用刷新失败，只把旧占用与容量标为已过时，重新加载只查询节点占用", async () => {
   const advance = startPollingClock();
   const scenario = completingA();
   let available = true;
@@ -375,15 +375,15 @@ test("完成 A 后节点占用刷新失败，只调暗旧占用与容量，重�
   const table = within(screen.getByRole("region", { name: "任务" }));
   expect(table.getByText("更新于 09:05:04")).toBeTruthy();
   expect(row("C · c0123456").getByText("RUNNING")).toBeTruthy();
-  expect(isDimmed(row("C · c0123456").getByText("node-a 槽位 0"))).toBe(false);
+  expect(isStale(row("C · c0123456").getByText("node-a 槽位 0"))).toBe(false);
   expect(overviewValue("排队").textContent).toBe("0");
-  expect(isDimmed(overviewValue("排队"))).toBe(false);
+  expect(isStale(overviewValue("排队"))).toBe(false);
   expect(cluster.getByText("未能更新，以下为 09:05:03 的数据")).toBeTruthy();
   expect(slots("node-a")[0].textContent).toBe("A · a0123456");
-  expect(isDimmed(nodeCard("node-a"))).toBe(true);
+  expect(isStale(nodeCard("node-a"))).toBe(true);
   expect(overviewValue("全局空闲").textContent).toBe("0");
   for (const label of ["总容量", "全局空闲", "单节点最多空闲"]) {
-    expect(isDimmed(overviewValue(label))).toBe(true);
+    expect(isStale(overviewValue(label))).toBe(true);
   }
 
   available = true;
@@ -393,9 +393,9 @@ test("完成 A 后节点占用刷新失败，只调暗旧占用与容量，重�
   expect(requests.slice(before)).toEqual(["GET /api/cluster"]);
   expect(cluster.queryByRole("alert")).toBeNull();
   expect(slots("node-a")[0].textContent).toBe("C · c0123456");
-  expect(isDimmed(nodeCard("node-a"))).toBe(false);
+  expect(isStale(nodeCard("node-a"))).toBe(false);
   expect(overviewValue("全局空闲").textContent).toBe("3");
-  expect(isDimmed(overviewValue("全局空闲"))).toBe(false);
+  expect(isStale(overviewValue("全局空闲"))).toBe(false);
 });
 
 test("完成 A 后才返回的旧轮询不能覆盖列表、槽位归属和 C 的详情", async () => {
@@ -507,7 +507,7 @@ test("重新打开首次加载失败的详情时，等待新响应期间不显�
   ).toBeTruthy();
 });
 
-test("详情首次失败可单独重载，轮询遇到 INTERNAL 保留并调暗旧详情，成功后恢复", async () => {
+test("详情首次失败可单独重载，轮询遇到 INTERNAL 保留旧详情并标为已过时，成功后恢复", async () => {
   const advance = startPollingClock();
   let available = false;
   const { requests } = renderApp({
@@ -538,14 +538,14 @@ test("详情首次失败可单独重载，轮询遇到 INTERNAL 保留并调暗�
   available = false;
   await advance(5000);
   expect(drawer.getByText("未能更新，以下为 09:05:04 的数据")).toBeTruthy();
-  expect(isDimmed(drawer.getByText("RUNNING"))).toBe(true);
-  expect(isDimmed(row("A · a0123456").getByText("RUNNING"))).toBe(false);
+  expect(isStale(drawer.getByText("RUNNING"))).toBe(true);
+  expect(isStale(row("A · a0123456").getByText("RUNNING"))).toBe(false);
   available = true;
   await advance(5000);
   expect(screen.getByRole("dialog", { name: "A" })).toBeTruthy();
   expect(drawer.queryByRole("alert")).toBeNull();
   expect(drawer.getByText("更新于 09:05:14")).toBeTruthy();
-  expect(isDimmed(drawer.getByText("RUNNING"))).toBe(false);
+  expect(isStale(drawer.getByText("RUNNING"))).toBe(false);
 });
 
 // 页面仍显示 A 在运行，但别处已经取消了它。

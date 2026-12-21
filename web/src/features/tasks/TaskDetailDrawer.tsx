@@ -1,7 +1,11 @@
 import { TaskStatusTag } from "./TaskStatusTag";
 import { Drawer, Skeleton, Typography } from "antd";
 import type { TaskResponse, TaskExecution } from "../../api/client";
-import { QueryNotice, QueryTime } from "../../components/QueryNotice";
+import {
+  QueryNotice,
+  QueryTime,
+  StaleMark,
+} from "../../components/QueryNotice";
 import type { FreshQuery } from "../../lib/useFreshQuery";
 import { useMediaQuery } from "../../lib/useMediaQuery";
 import {
@@ -101,6 +105,7 @@ export function TaskDetailDrawer({
   onClose: () => void;
 }) {
   const task = query.data;
+  const stale = !!task && query.isRefetchError;
   const wide = useMediaQuery("(min-width: 48rem)");
   return (
     <Drawer
@@ -110,15 +115,16 @@ export function TaskDetailDrawer({
       aria-modal={false}
       placement={wide ? "right" : "bottom"}
       size={wide ? "var(--detail-width)" : "var(--detail-height)"}
-      rootClassName="task-detail"
+      rootClassName={stale ? "task-detail stale" : "task-detail"}
       title={task && <span className="task-name">{task.name}</span>}
-      extra={<QueryTime query={query} />}
+      // 标题是对话框的无障碍名称，“已过时”放在同一行的标题旁。
+      extra={stale ? <StaleMark /> : <QueryTime query={query} />}
       aria-label={task ? undefined : "任务详情"}
     >
       <QueryNotice query={query} />
       {query.isPending && open && <Skeleton active />}
       {task && (
-        <div className={query.isRefetchError ? "stale-data" : undefined}>
+        <>
           <Typography.Text className="task-id" copyable>
             {task.id}
           </Typography.Text>
@@ -146,7 +152,7 @@ export function TaskDetailDrawer({
               </li>
             ))}
           </ol>
-        </div>
+        </>
       )}
     </Drawer>
   );

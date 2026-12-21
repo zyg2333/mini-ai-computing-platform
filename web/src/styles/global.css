@@ -4,6 +4,8 @@
   --line: #e3e5ef;
   --page: #f8f9fd;
   --primary: #5046cc;
+  /* 刷新失败的标记与色条，对白底 6.37 以上。 */
+  --stale: #874d00;
   --page-width: 1200px;
   --detail-width: 28rem;
   --detail-height: 50vh;
@@ -188,8 +190,41 @@ body {
   white-space: nowrap;
 }
 
-.stale-data {
-  opacity: 0.65;
+/* 刷新失败时保留旧数据和原有对比度，只在标题旁写明“已过时”，并在左侧加色条。 */
+.block-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+}
+
+.stale-mark {
+  display: inline-block;
+  padding: 0 0.375rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  color: var(--stale);
+  background: #fff7e6;
+  border-radius: 4px;
+}
+
+.overview dt .stale-mark {
+  margin-left: 0.375rem;
+}
+
+.overview dl > div.stale {
+  box-shadow:
+    inset 3px 0 0 var(--stale),
+    1px 0 0 var(--line),
+    0 1px 0 var(--line);
+}
+
+.ant-card.stale,
+.node-occupancy.stale .node,
+.task-detail.stale .ant-drawer-body {
+  box-shadow: inset 3px 0 0 var(--stale);
 }
 
 /* 与 .console 相同，长节点名不能撑宽这一列。 */
@@ -261,18 +296,24 @@ body {
   display: flex;
   align-items: center;
   font-size: 0.8125rem;
-  border: 1px dashed #c9ccdb;
   border-radius: 6px;
   outline: 2px solid transparent;
   outline-offset: 2px;
   transition: outline-color 0.3s;
 }
 
+/* 空闲槽位写明“空闲”，不可交互；虚线边框对白底 3.19。 */
+.slot-free {
+  color: var(--muted);
+  border: 1px dashed #8a8fa8;
+}
+
+/* 边框和左侧色条用同色相的深一档颜色，六种色相对白底都不低于 3:1。 */
 .slot-taken {
   color: hsl(var(--task-hue) 45% 28%);
   background: hsl(var(--task-hue) 80% 96%);
-  border: 1px solid hsl(var(--task-hue) 55% 85%);
-  border-left: 3px solid hsl(var(--task-hue) 55% 55%);
+  border: 1px solid hsl(var(--task-hue) 45% 40%);
+  border-left-width: 3px;
 }
 
 .slot-taken > button {
@@ -304,11 +345,10 @@ body {
   background: hsl(var(--task-hue) 80% 92%);
 }
 
-/* 与变化描边区分：关联的槽位只加深底色和边框。 */
+/* 关联的槽位加深底色并加内描边，不只靠底色区分；变化描边画在槽位外侧。 */
 .slot-taken.slot-linked {
   background: hsl(var(--task-hue) 70% 85%);
-  border-color: hsl(var(--task-hue) 50% 62%);
-  border-left-color: hsl(var(--task-hue) 55% 42%);
+  box-shadow: inset 0 0 0 2px var(--ink);
 }
 
 .slot-task {
@@ -319,11 +359,12 @@ body {
   white-space: pre;
 }
 
+/* 与任务名同色，字号略小；任务名放不下时截断名称，短 ID 始终完整显示。 */
 .slot-id {
   flex: none;
   white-space: pre;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
-  opacity: 0.75;
 }
 
 /* 用正文色描边，与任意任务底色都能区分。 */

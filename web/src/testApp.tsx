@@ -29,12 +29,15 @@ export function overviewValue(label: string) {
   return overview.getByText(label).nextElementSibling!;
 }
 
-/** 区块的透明度作用于整个子树，子元素的计算样式不会继承它。 */
-export function isDimmed(element: Element) {
-  for (let node: Element | null = element; node; node = node.parentElement) {
-    if (Number(getComputedStyle(node).opacity || "1") < 1) return true;
-  }
-  return false;
+/**
+ * 元素所在的区块是否在标题旁标为“已过时”。区块是概览中的一项、页面主体的
+ * 一个区块或任务详情抽屉，各自独立刷新，只有刷新失败的那一块标为过时。
+ */
+export function isStale(element: Element) {
+  const block = element.closest<HTMLElement>(
+    'dl > div, main > section, [role="dialog"]',
+  );
+  return !!block && within(block).queryAllByText("已过时").length > 0;
 }
 
 /**

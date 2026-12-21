@@ -8,8 +8,16 @@ export function TaskStatusTag({
   status: Task["status"];
   kubernetes: boolean;
 }) {
+  const { color, background } = statusColors[status];
   return (
-    <Tag color={statusColors[status]}>
+    <Tag
+      style={{
+        color,
+        background,
+        // 边框只起装饰作用，状态由文字表达。
+        borderColor: `color-mix(in srgb, ${color} 25%, ${background})`,
+      }}
+    >
       {kubernetes ? quotaStatusLabels[status] : status}
     </Tag>
   );

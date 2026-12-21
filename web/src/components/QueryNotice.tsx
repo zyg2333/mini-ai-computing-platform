@@ -45,3 +45,11 @@ export function QueryNotice({ query }: { query: NoticeQuery }) {
     </div>
   );
 }
+
+/**
+ * 刷新失败、仍在显示旧数据的区块在标题旁写明“已过时”。
+ * 区块不再降低透明度，文字保持原有对比度。
+ */
+export function StaleMark() {
+  return <span className="stale-mark">已过时</span>;
+}

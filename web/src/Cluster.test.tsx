@@ -11,7 +11,7 @@ import {
   deferResponse,
   emptyList,
   freeCluster,
-  isDimmed,
+  isStale,
   nodeCard,
   occupy,
   overviewValue,
@@ -47,11 +47,11 @@ test("按接口给出的拓扑显示节点、容量、空闲和槽位归属", as
   ]);
   expect(slotTexts(nodeCard("gpu-1"))).toEqual([
     "train-v1 · d4e5f6a7",
-    "",
+    "空闲",
     "train-v1 · d4e5f6a7",
   ]);
-  expect(slotTexts(nodeCard("gpu-2"))).toEqual([""]);
-  expect(slotTexts(nodeCard("gpu-3"))).toEqual(["", ""]);
+  expect(slotTexts(nodeCard("gpu-2"))).toEqual(["空闲"]);
+  expect(slotTexts(nodeCard("gpu-3"))).toEqual(["空闲", "空闲"]);
   expect(overviewValue("总容量").textContent).toBe("6");
   expect(overviewValue("全局空闲").textContent).toBe("4");
   expect(overviewValue("单节点最多空闲").textContent).toBe("2");
@@ -169,7 +169,7 @@ test("轮询发现槽位归属变化时，只给变化的槽位描边 3 秒", as
 });
 
 test.each(["连接失败", "INTERNAL"])(
-  "节点占用轮询遇到%s时保留并调暗旧数据，下一轮成功后恢复",
+  "节点占用轮询遇到%s时保留旧数据并标为已过时，下一轮成功后恢复",
   async (failure) => {
     const advance = startPollingClock();
     let available = true;
@@ -189,16 +189,16 @@ test.each(["连接失败", "INTERNAL"])(
     await advance(5000);
     expect(panel.getByText("未能更新，以下为 09:05:03 的数据")).toBeTruthy();
     expect(panel.getByRole("button", { name: "重新加载" })).toBeTruthy();
-    expect(isDimmed(nodeCard("node-a"))).toBe(true);
+    expect(isStale(nodeCard("node-a"))).toBe(true);
     expect(overviewValue("全局空闲").textContent).toBe("4");
-    expect(isDimmed(overviewValue("全局空闲"))).toBe(true);
+    expect(isStale(overviewValue("全局空闲"))).toBe(true);
 
     available = true;
     await advance(5000);
     expect(panel.queryByRole("alert")).toBeNull();
     expect(panel.getByText("更新于 09:05:13")).toBeTruthy();
-    expect(isDimmed(nodeCard("node-a"))).toBe(false);
-    expect(isDimmed(overviewValue("全局空闲"))).toBe(false);
+    expect(isStale(nodeCard("node-a"))).toBe(false);
+    expect(isStale(overviewValue("全局空闲"))).toBe(false);
   },
 );
 
