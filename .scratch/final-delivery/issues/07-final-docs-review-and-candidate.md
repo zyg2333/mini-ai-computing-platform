@@ -4,7 +4,7 @@
 
 **Blocked by:** 02、03、04、05、06
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 规格：`.scratch/final-delivery/spec.md`（Implementation Decisions「审查」；用户故事 43–45）
 
@@ -14,7 +14,7 @@
   3. 核心流程：调度、完成与取消的写入顺序、K 模式的派发与对账 ↔ 代码、导读和架构文档
 - [x] 复核 README 中 REQ-021 保持“已完成，有已知限制”，已知限制与证据一致
 - [x] 成立的问题按原实现者修复的流程处理，并写入对应工单的 Comments，逐条写明实现者和发现者（A、B、C）
-- [ ] 02–06 的文档改动作为一个 PR 合入 `main`，CI 为绿；记录合入提交的完整 SHA，作为候选提交 A
+- [x] 02–06 的文档改动作为一个 PR 合入 `main`，CI 为绿；记录合入提交的完整 SHA，作为候选提交 A
 - [x] 本票自身的审查发现按 `agent-prompts.md` 第 6 节追加到本票 Comments
 
 ## Comments
@@ -58,4 +58,10 @@
 
 ### 留给后续工单
 
-- 票 08：候选提交 A 取 PR #14 合入后通过 `main` 推送 CI 的合入提交。07 对派发 006 和重启 008、009 只做了离线复核，08 仍需在候选提交上重新建群实测。
+- 票 08：在全新克隆中检出下方的候选提交 A。07 对派发 006 和重启 008、009 只做了离线复核，08 仍需在候选提交上重新建群实测。
+
+### 合入与关闭
+
+[PR #14](https://github.com/zyg2333/mini-ai-computing-platform/pull/14) 汇集了 02–06 的文档、截图和 07 的终审修复。[最终 PR 检查](https://github.com/zyg2333/mini-ai-computing-platform/actions/runs/50748676517)通过，日志确认 `internal/jobmanifest` 的 Job YAML 一致性测试通过。该 PR 于 2026-12-21 07:13 UTC 合入 `main`，合入后的文件与通过检查的 PR 版本完全一致。
+
+候选提交 A 为 [`bdfc5032608097e9fc487c0493289bfd58644e0d`](https://github.com/zyg2333/mini-ai-computing-platform/commit/bdfc5032608097e9fc487c0493289bfd58644e0d)。该提交的 [`main` 推送 CI](https://github.com/zyg2333/mini-ai-computing-platform/actions/runs/50749361244) 全部通过，覆盖 `make check`、冒烟、浏览器测试、镜像构建和容器重建后的持久化验证。已将候选提交同步至 [08](08-clean-reproduction-and-evidence.md#comments)。
