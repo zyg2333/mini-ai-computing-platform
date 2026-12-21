@@ -41,6 +41,19 @@ rejects("early deletion timestamp", report => {
     });
 });
 
+rejects("deletion marker received before TTL expiry", report => {
+    changeWatch(report, "jobs", events => {
+        const deleting = events.find(e => e.object.metadata.deletionTimestamp);
+        deleting.time = new Date(Date.parse(deleting.object.status.completionTime) + 240007).toISOString();
+    });
+}, /insufficient evidence: deletion marker before TTL/);
+
+rejects("restart before TTL expiry", ({ json, save }) => {
+    const restart = json("restart");
+    restart.launched = new Date(Date.parse(json("protected").object.status.completionTime) + 299999).toISOString();
+    save("restart", restart);
+}, /insufficient evidence: restart before TTL/);
+
 rejects("Pod still exists at restart", report => {
     changeDeletion(report, "pods", e => { e.type = "MODIFIED"; });
 }, /not all Pods were deleted/);

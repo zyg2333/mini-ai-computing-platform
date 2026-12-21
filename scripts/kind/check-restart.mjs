@@ -139,10 +139,12 @@ function checkTTL(a, uid) {
     const first = jobs.find(e => complete(e.object));
     const transition = complete(first.object).lastTransitionTime;
     const completion = time(first.object.status.completionTime);
+    const ttlExpiry = completion + 300000;
     afterShutdown(transition, "Job Complete");
     afterShutdown(first.object.status.completionTime, "Job completionTime");
     assert.ok(completion <= time(first.time) && time(transition) <= time(first.time));
     assert.ok(time(first.time) > down && time(first.time) <= up);
+    assert.ok(up >= ttlExpiry, "insufficient evidence: restart before TTL expiry");
     assert.ok(up <= completion + 400000, "restart exceeded TTL wait");
     const finished = checkPods(a, uid);
     assert.ok(time(finished) <= time(transition));
@@ -164,7 +166,10 @@ function checkTTL(a, uid) {
         assert.equal(meta.uid, uid);
         assert.equal(meta.name, "mini-ai-t" + a + "-r1");
         assert.equal(object.spec.ttlSecondsAfterFinished, 300);
-        if (meta.deletionTimestamp) assert.ok(time(meta.deletionTimestamp) >= completion + 300000, "early TTL deletion");
+        if (meta.deletionTimestamp) {
+            assert.ok(time(meta.deletionTimestamp) >= ttlExpiry, "early TTL deletion");
+            assert.ok(time(received) >= ttlExpiry, "insufficient evidence: deletion marker before TTL expiry");
+        }
         if (time(received) < up) assert.ok(meta.finalizers?.includes(resultSync), "lost protection during downtime");
     }
     console.log("PASS TTL", uid, finished, transition, last.object.metadata.deletionTimestamp, "protected", last.time);
