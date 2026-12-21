@@ -1,8 +1,8 @@
 # Kubernetes 模式的派发、回写和取消
 
-本文记录开发与实验过程。08K、09K 是开发阶段编号，07 是本阶段的工单编号，002、071 等是各实验的运行编号。除截图标注的本地时间外，时间均为 UTC。
+08K 指平台派发、回写与取消阶段，09K 指后续的[重启对账阶段](k8s-reconcile.md)。三位数字是本地运行编号。001–008 对应平台实验（`.local/reports/k8s-dispatch/`），071–073 对应 Kubernetes 可行性验证（下称门禁，`.local/reports/k8s-gate/`）。除截图标注的本地时间外，时间均为 UTC。
 
-[REQ-021](../requirements.md#5-深入方向--optional) 的本机集成实验。2026-12-20 用 [07 工单](../../.scratch/k8s-dispatch/issues/07-kind-evidence-and-k8s-mode-release.md) 的平台进程在专用 kind 集群采集。模拟 GPU 只验证按数量调度。本轮平台连续运行。停机期间完成的任务见后续[重启对账实测](k8s-reconcile.md)。
+[REQ-021](../requirements.md#5-深入方向--optional) 的本机集成实验。2026-12-20 用 [07 工单](../../.scratch/k8s-dispatch/issues/07-kind-evidence-and-k8s-mode-release.md) 的平台进程在专用 kind 集群采集。模拟 GPU 只验证按数量调度。本轮平台连续运行。
 
 ## 复跑
 

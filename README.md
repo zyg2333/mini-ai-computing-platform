@@ -4,6 +4,8 @@
 
 ![Mini AI Computing Platform 主界面：默认拓扑下 A、B 运行中，C 因总量不足排队](docs/images/console-overview.png)
 
+截图来自未注入版本号的本地构建，顶栏显示 `dev`。
+
 ## 交付完成度
 
 下表按原题交付要求逐项列出当前状态与核对入口。尚未交付的材料如实标出当前状态，不使用占位链接。
@@ -12,8 +14,8 @@
 |---|---|---|---|
 | Git 仓库与开发记录 | 已完成 | [仓库主页](https://github.com/zyg2333/mini-ai-computing-platform) · [主干提交历史](https://github.com/zyg2333/mini-ai-computing-platform/commits/main) | REQ-009 |
 | 功能分支与提交 | 已完成 | [已合并 PR 与功能分支](https://github.com/zyg2333/mini-ai-computing-platform/pulls?q=is%3Apr+is%3Amerged) | REQ-009 |
-| PR 展示核心改动与验证 | 已完成 | [PR #3（核心调度、任务生命周期与控制台）](https://github.com/zyg2333/mini-ai-computing-platform/pull/3) · [PR #5（并发一致性与拓扑恢复）](https://github.com/zyg2333/mini-ai-computing-platform/pull/5) · [PR #6（离线调度基准）](https://github.com/zyg2333/mini-ai-computing-platform/pull/6) · [PR #7（Kubernetes 设计与 Job 映射）](https://github.com/zyg2333/mini-ai-computing-platform/pull/7) · [PR #11（Kubernetes 执行模式的派发、回写与取消）](https://github.com/zyg2333/mini-ai-computing-platform/pull/11) | REQ-009 |
-| README | 已完成 | 本文档（[快速开始](#快速开始) · [架构](#架构) · [技术选型](#技术选型) · [测试方法](#测试方法) · [已知限制](#已知限制与未完成项)） | REQ-010 |
+| PR 展示核心改动与验证 | 已完成 | [PR #3（核心调度、任务生命周期与控制台）](https://github.com/zyg2333/mini-ai-computing-platform/pull/3) · [PR #5（并发一致性与拓扑恢复）](https://github.com/zyg2333/mini-ai-computing-platform/pull/5) · [PR #6（离线调度基准）](https://github.com/zyg2333/mini-ai-computing-platform/pull/6) · [PR #7（Kubernetes 设计与 Job 映射）](https://github.com/zyg2333/mini-ai-computing-platform/pull/7) · [PR #11（Kubernetes 执行模式的派发、回写与取消）](https://github.com/zyg2333/mini-ai-computing-platform/pull/11) · [PR #12（Kubernetes 执行模式的重启对账）](https://github.com/zyg2333/mini-ai-computing-platform/pull/12) | REQ-009 |
+| README | 已完成 | 本文档（[快速开始](#快速开始) · [架构](#架构) · [领域模型与状态机](#领域模型与状态机) · [核心逻辑导读](#核心逻辑导读) · [技术选型](#技术选型) · [测试方法](#测试方法) · [已知限制](#已知限制与未完成项)） | REQ-010 |
 | 普通开发环境复现 | 已完成 | [Docker 路径](#docker-路径) · [本地工具链](#本地工具链) · [演示脚本](#演示脚本) · [使用指南](docs/guide.md) | REQ-010、REQ-017 |
 | 可运行的系统 | 已完成 | [本地工具链](#本地工具链) · [操作走查](docs/guide.md#操作走查) | REQ-001–REQ-006、REQ-010、REQ-012–REQ-016 |
 | 自动化测试 | 已完成 | [验证对照表](docs/verification.md) · [测试方法](#测试方法) · [CI 工作流](.github/workflows/ci.yml) · [任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) | REQ-007、REQ-018、REQ-019 |
@@ -25,17 +27,18 @@
 
 ### Docker 路径
 
-只需能运行 Linux 容器的 Docker。在仓库根目录执行以下两条命令。示例使用 `v0.1.0`，构建其他版本时请把 `VERSION` 换成对应的版本号。
+Docker 路径仅支持模拟模式。准备好能运行 Linux 容器的 Docker，在仓库根目录执行以下两条命令。构建使用当前目录的源码，`VERSION` 只设置平台报告的版本号（本例为 `v1.0.0`）。
 
 ```sh
-docker build --build-arg VERSION=v0.1.0 -t mini-ai-computing-platform .
+docker build --build-arg VERSION=v1.0.0 -t mini-ai-computing-platform .
 docker run -d --name mini-ai -p 127.0.0.1:8080:8080 -v mini-ai-data:/data mini-ai-computing-platform
 ```
 
-打开 [http://localhost:8080/](http://localhost:8080/)，顶栏应显示“已连接”和“版本 v0.1.0”。默认使用模拟模式、可运行优先和 Best Fit，两个节点共 6 个 GPU 槽位。要自定义拓扑，可在镜像名后追加 `--nodes node-a:8,node-b:4`。
+打开 [http://localhost:8080/](http://localhost:8080/)，顶栏应显示“已连接”和“版本 v1.0.0”。默认使用模拟模式、可运行优先和 Best Fit，两个节点共 6 个 GPU 槽位。要自定义拓扑，可在镜像名后追加 `--nodes node-a:8,node-b:4`。
 
 - 要**保留任务并重建容器**，依次执行 `docker stop mini-ai` 和 `docker rm mini-ai`，再执行上面同一条 `docker run`。数据库保存在命名卷 `mini-ai-data` 中，重新打开首页仍可看到原来的任务。
 - 要**重置数据**，停止并删除容器后执行 `docker volume rm mini-ai-data`。这会永久删除该卷中的所有数据。再次运行容器会自动创建空卷。
+- 运行自动化测试、静态检查和基准仍需[本地工具链](#本地工具链)。
 - 省略 `--build-arg VERSION=...` 时版本为 `dev`。开发者可在 Git 工作区执行 `make image` 构建同名镜像，版本自动取自 `git describe --tags --always --dirty`。
 
 ### 本地工具链
@@ -82,8 +85,7 @@ scripts/kind/verify.sh
 
 - **Linux / WSL2**：已验证，支持全部构建、运行与自动化测试。
 - **macOS**：未验证。
-- **Windows**：请使用 WSL2 或 [Docker 路径](#docker-路径)。
-- **Docker 路径边界**：Docker 路径仅支持模拟模式；运行自动化测试、静态检查和基准仍需本地工具链。
+- **Windows**：原生环境未验证，请使用 WSL2 或 [Docker 路径](#docker-路径)。
 
 ## 架构
 
@@ -102,6 +104,114 @@ flowchart LR
 - **接口与扩展边界**：`httpapi` 将请求映射为服务操作、转换 HTTP 响应并单独处理静态资源，真实路由响应在契约测试中按 [OpenAPI 契约](api/openapi.yaml) 校验；`jobmanifest` 提供纯函数的离线 Job 映射，供设计示例与集群派发共用；集群访问模块 `k8s` 通过入口注入的同步接口与 `service` 协作，不直接读写平台数据库。
 
 完整决策状态、模块依赖与一致性规则见[系统架构](docs/architecture.md)（[§1 决策状态](docs/architecture.md#1-决策状态) · [§2 后端模块与依赖](docs/architecture.md#2-后端模块与依赖)）与[目录规划](docs/project-structure.md)。
+
+## 领域模型与状态机
+
+两种执行模式共用同一套任务生命周期，资源记账的口径不同：模拟模式按**槽位**记账，Kubernetes 模式（下称 K 模式）只记**额度**。一份平台数据只属于一种执行模式。术语见[领域词表](GLOSSARY.md)。
+
+### 两种模式的对照
+
+| 维度 | 模拟模式 | Kubernetes 模式 |
+|---|---|---|
+| 节点 | 启动参数 `--nodes` 给出的名称和 GPU 容量，运行中不变 | 集群中带 `mini-ai-platform.io/gpu-node=true` 标签的 Node。合格条件为 Ready 且可分配 GPU 大于 0 |
+| 资源记账 | 按槽位编号记录归属，每个槽位同一时刻最多属于一项任务 | 只记额度总账：RUNNING 与取消中任务的申请 GPU 数之和，不掌握各节点的空闲量 |
+| 任务字段 | 名称、申请 GPU 数、提交序号 | 同左。运行秒数是全局启动参数 `--run-seconds`，不是任务的属性 |
+| 放行依据 | 某个节点有足够的空闲槽位，按放置策略（默认 Best Fit）选择节点 | 剩余额度和最大单节点可分配量都满足申请，由 kube-scheduler 选择节点 |
+| 排队原因 | 总量不足、资源碎片、被队头阻塞 | 总量不足、被队头阻塞，没有资源碎片 |
+| 结束方式 | 用户手动完成或取消 | 集群报告完成或失败。用户取消排队任务立即结束，取消已放行的任务先进入取消中 |
+
+两种模式下，队列都按提交序号排序，队列规则（可运行优先或严格先来）决定能否越过放不下的队头。
+
+### 状态机
+
+下面两张图只画事务提交后对外可观察的转换，每条边都对应领域状态表（[`domain:states`](internal/domain/task.go#L42)）允许的转换。提交时，服务先写入 QUEUED，再在同一事务内调度，所以调用方可能直接看到 RUNNING。是否在本轮放行由资源和队列规则共同决定：严格先来下，放得下的任务也可能因被队头阻塞而排队。之后每当任务进入终态、平台启动，或 K 模式观测到合格节点的可分配总量或最大单节点可分配量发生变化，平台都在同一事务内重新调度排队任务，即图中的“平台调度”。边上标注触发者和资源变化，加粗的是终态。
+
+**模拟模式**
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> QUEUED: 用户提交，本轮未获放行
+    [*] --> RUNNING: 用户提交，本轮即获放行（占用槽位）
+    QUEUED --> RUNNING: 平台调度（占用槽位）
+    QUEUED --> CANCELED: 用户取消
+    RUNNING --> COMPLETED: 用户完成（归还槽位）
+    RUNNING --> CANCELED: 用户取消（归还槽位）
+    classDef terminal font-weight:bold,stroke-width:3px
+    class COMPLETED, CANCELED terminal
+```
+
+**Kubernetes 模式**
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    [*] --> QUEUED: 用户提交，本轮未获放行
+    [*] --> RUNNING: 用户提交，本轮即获放行（占用额度）
+    QUEUED --> RUNNING: 平台调度（占用额度）
+    QUEUED --> CANCELED: 用户取消
+    RUNNING --> COMPLETED: 集群观测到 Job Complete=True（归还额度）
+    RUNNING --> FAILED: 集群观测到 Job Failed=True（归还额度）
+    RUNNING --> CANCELING: 用户取消（仍占额度）
+    CANCELING --> CANCELED: 集群观测，直接列举确认 Job 与 Pod 均已消失（归还额度）
+    note right of CANCELING
+        进入取消中后，观测到的执行结果不改变结局。
+    end note
+    note left of RUNNING
+        已记录 UID 的 Job 被外部删除（已消失或正在删除）且没有终态条件时，
+        任务停在 RUNNING 并保留额度，靠取消恢复。
+        同 UID 的 Job 已带终态条件时仍按结果正常回写。
+    end note
+    classDef terminal font-weight:bold,stroke-width:3px
+    class COMPLETED, FAILED, CANCELED terminal
+```
+
+K 模式没有 `RUNNING → CANCELED` 的直接转换：取消已放行的任务要等平台清理托管 Job，并直接列举确认 Job 与 Pod 都已消失后才归还额度，见[人工恢复](#人工恢复)和[Kubernetes 执行模式的限制](#kubernetes-执行模式的限制)中的“取消与完成竞争”。K 模式的控制台把 RUNNING 显示为“已放行”，因为平台只确认额度已放行，Pod 是否真正在运行要看任务详情中最近一次观测到的 Pod 阶段。
+
+重复操作和 K 模式取消的 HTTP 结果如下，以 [OpenAPI 契约](api/openapi.yaml)为准。成功的响应都带 `changed` 字段，表示本次操作是否改变了任务状态。
+
+| 操作 | HTTP | `changed` |
+|---|---|---|
+| 两种模式取消排队任务、模拟模式取消运行中任务 | 200 | true |
+| 模拟模式完成运行中任务 | 200 | true |
+| 模拟模式重复完成或取消，任务已处于相同终态 | 200 | false |
+| K 模式首次取消 RUNNING 任务 | 202，状态为 CANCELING，清理完成前仍占额度 | true |
+| K 模式重复取消 CANCELING 任务 | 202 | false |
+| K 模式重复取消 CANCELED 任务 | 200 | false |
+| K 模式对任何已存在的任务请求完成 | 409 `COMPLETE_NOT_SUPPORTED` | — |
+| 取消已完成或失败的任务；模拟模式完成排队或已取消的任务 | 409 `STATE_CONFLICT` | — |
+
+### 简化与不足
+
+下表列出本期有意做的简化。已在[已知限制](#已知限制与未完成项)中展开的条目只给出引用。
+
+| 简化 | 影响 | 本期为何可接受 | 扩展方向 |
+|---|---|---|---|
+| 节点只有名称和 GPU 数 | 没有 CPU、内存或 GPU 型号。模拟模式的节点没有健康状态，K 模式只看 Ready 条件。模拟模式运行中不能增删节点，只能重启时修改拓扑，删除节点要求该节点全部空闲（见[使用指南](docs/guide.md#配置模拟节点)） | 原题只按 GPU 数分配资源，需求基线把运行中增删节点列为范围外 | GPU 型号与节点约束；模拟模式下摘除节点：先停止向该节点放行，已占槽位全部归还后再移除 |
+| K 模式假设节点专供平台使用 | 不考虑 cordon 和其他工作负载的占用，平台的剩余额度可能高于集群实际可调度的空闲 GPU 数，见[Kubernetes 执行模式的限制](#kubernetes-执行模式的限制)中的“容量与排队”和“节点被 cordon” | 本机 kind 专用集群上没有其他 GPU 工作负载。kube-scheduler 按真实可分配量调度，不会物理超分 | 观测节点的不可调度标记和已有 Pod 的 GPU 请求，从可分配量中扣除 |
+| GPU 同质 | 不区分 GPU 型号，申请只写数量 | 原题只给出 GPU 数量 | GPU 型号：节点记录型号，任务按型号申请，调度时按型号过滤，K 模式映射为节点选择条件 |
+| K 模式只记额度总账 | 没有资源碎片这一排队原因。集群因碎片放不下时 Pod 会 Pending，Pending 期间任务仍占用额度。若持续 Pending 到截止时间，平台确认 Job 失败并回写终态后归还额度，见[Kubernetes 执行模式的限制](#kubernetes-执行模式的限制)中的“节点被 cordon” | 节点选择交给 kube-scheduler，平台不重复实现放置。截止时间为持续 Pending 提供兜底 | 观测各节点已用 GPU，放行时按单节点空闲量判断 |
+| 任务字段极简 | 没有提交者、优先级、镜像、命令或运行时长。K 模式用 `sleep` 代替工作负载，运行秒数全局统一。执行轮次恒为 1，不重试，见[Kubernetes 执行模式的限制](#kubernetes-执行模式的限制)中的“执行轮次与重派”。模拟模式的任务需要手动完成 | 原题只要求名称和 GPU 数，这些字段不影响调度与一致性的验证 | 按提交者限额：任务记录提交者，放行时再检查该提交者的已放行总量；优先级见下一行 |
+| 没有优先级与抢占，可能饥饿 | 默认的可运行优先可能让大任务饥饿。离线基准在 4+2 拓扑、负载强度 ρ=0.8 时，大任务最长等待：严格先来 241.412 秒，可运行优先 201.075 秒，节点保护 133.608 秒。节点保护只在离线基准中比较，在线不启用的原因见[其他限制](#其他限制)中的“饥饿” | 原题不要求优先级。离线基准固定 Best Fit 的随机负载中（两种拓扑、5 个种子），可运行优先的三项指标都优于严格先来 | 防饥饿：按等待时长老化，或在线启用节点保护；优先级与抢占 |
+| 单实例 | 当前只支持单实例，平台不检测也不阻止第二个实例。多副本共享数据库时，进程内写锁无法协调不同实例，集群观测、派发、取消和重启对账缺少跨实例的所有权协调。各副本使用独立数据库时，更无法共享资源归属。多副本下的正确性未经验证。SQLite 的立即写事务和占用槽位时的条件更新仍提供一层保护 | 原题不要求高可用，[需求基线 §6](docs/requirements.md#6-范围外与交付方式) 已把多副本协调列为范围外 | 多副本（只写设计，不实现）：用租约选出唯一的调度者；写入时带隔离令牌，拒绝过期调度者的提交；存储改为支持条件写入的共享数据库 |
+| 控制台只有浅色主题 | 配色只在浅色主题下按 WCAG 2.2 AA 的文字对比度、非文字对比度和不只靠颜色三条准则核对 | 原题不要求主题切换 | 暗色模式：按同样的三条准则另做一套配色并核对对比度 |
+| 以单镜像交付，不分发单个可执行文件 | 二进制不嵌入前端页面，本地运行需要先构建前端 | [Docker 路径](#docker-路径)两条命令即可构建运行，本地工具链的 `make run` 先构建前后端再启动 | 单文件分发：用 `go:embed` 嵌入静态资源，分发单个可执行文件 |
+| 只在 Linux/WSL2 上验证 | macOS 与原生 Windows 未实测，见[其他限制](#其他限制)中的“运行平台覆盖范围” | 开发与 CI 环境都是 Linux，Windows 可用 WSL2 或 Docker 路径 | macOS 验证：在 macOS 上运行复现清单 |
+
+## 核心逻辑导读
+
+入口按 `模块:函数` 标注。点击入口或测试可直达源码，复跑命令和覆盖范围见[验证对照表](docs/verification.md)。
+
+| 问题 | 入口 | 关键规则 | 证明它的测试 |
+|---|---|---|---|
+| 模拟调度 | [`scheduler:Schedule`](internal/scheduler/scheduler.go#L25) | 按提交序号在快照上做纯计算。默认采用可运行优先，跳过放不下的任务。默认的 Best Fit 选放置后剩余槽位最少的节点，平局按节点名字节序选最小者，再取编号最小的空闲槽位 | [可运行优先](internal/service/admission_test.go#L263) · [Best Fit 与平局](internal/service/admission_test.go#L227) |
+| K 模式放行 | [`scheduler:ScheduleQuota`](internal/scheduler/quota.go#L12) | 沿用队列规则，申请量须同时满足剩余额度和最大单节点可分配量。平台只记额度，由 kube-scheduler 选节点 | [额度与单节点上限](internal/scheduler/quota_test.go#L11) · [放行响应无槽位](internal/httpapi/quota_test.go#L13) |
+| 排队原因 | [`service:loadPlacementsAndQueueReasons`](internal/service/query.go#L197) | 查询时在同一读事务中读取任务和资源占用，按当前队列规则推导排队原因，不另行保存。K 模式还使用内存中与已提交调度结果一致的容量快照 | [列表与详情一致](internal/httpapi/detail_test.go#L87) · [K 模式容量变化](internal/httpapi/quota_test.go#L71) |
+| 完成与取消 | [`service:endTask`](internal/service/completion.go#L23) | 模拟模式先取写锁。首次结束时，在同一事务内依次写入终态、释放已占槽位、重新调度，再提交。取消排队任务也重新调度 | [完成与取消竞争](internal/service/concurrent_completion_test.go#L19) · [写入失败回滚与重试](internal/service/fault_injection_test.go#L126) |
+| K 模式派发与观测 | [`k8s:syncTask`](internal/k8s/dispatch.go#L30)<br>[`service:SyncTask`](internal/service/execution.go#L14) | 服务在写锁内重读任务，结合观测决定下一步。单个 worker 在锁外访问集群，创建 Job 后再交给服务核对并回写 | [派发与容器启动](internal/k8s/dispatch_test.go#L103) · [创建期间取消](internal/k8s/cancellation_test.go#L25) · [按 UID 记录观测](internal/service/execution_test.go#L50) |
+| K 模式取消与重启 | [`service:syncCancellation`](internal/service/execution.go#L107)<br>[`k8s:directList`](internal/k8s/cancellation.go#L37)<br>[`k8s:enqueueActive`](internal/k8s/observer.go#L153) | 取消中仍占额度。绕过缓存直接列举，确认 Job 和 Pod 均已消失且本进程没有未返回的创建请求后才归还。重启同步后，RUNNING 和 CANCELING 任务重新入队 | [直接列举与额度归还](internal/k8s/cancellation_test.go#L247) · [取消中重启](internal/k8s/restart_test.go#L416) · [启动与周期扫描](internal/k8s/observer_test.go#L482) |
+
+**平台的对账循环**走表中最后两行的入口，不调用 [`k8s:Reconcile`](internal/k8s/reconcile.go#L63)。在测试之外，只有可行性验证命令 [`k8s-gate reconcile`](cmd/k8s-gate/main.go#L83) 调用它，列举托管 Job，与期望清单比较，生成一次性只读对账报告。
 
 ## 技术选型
 
@@ -165,7 +275,7 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 
 ### Kubernetes 执行模式的限制
 
-本模式只支持本机启动，容器中不支持。kind 实测使用模拟 GPU，未验证真实设备。[重启实测](docs/evidence/k8s-reconcile.md#判定与证据边界)覆盖了已记录 UID、停机期间成功结束的任务。对于未在删除中的同名 Job，[数据库状态注入](docs/evidence/k8s-reconcile.md#s1-数据库状态注入)验证了平台在 Job 结束前认领原 UID。实测未在创建与回写之间的真实窗口强杀平台。[外部删除实测](docs/evidence/k8s-reconcile.md#008-外部删除)中，Pod 继续运行，Job 未出现终态条件。任务保持 RUNNING 和原额度，用户取消后变为 CANCELED，只归还一次，未重新派发。未记录 UID 且已在删除中的 Job（S1′）的恢复顺序和其他崩溃点只有[客户端测试](docs/evidence/k8s-reconcile.md#客户端重启测试)。
+本模式只支持本机启动，容器中不支持。kind 实测使用模拟 GPU，未验证真实设备。[重启实测](docs/evidence/k8s-reconcile.md#判定与证据边界)覆盖了已记录 UID、停机期间成功结束的任务。对于未在删除中的同名 Job，[数据库状态注入](docs/evidence/k8s-reconcile.md#s1-数据库状态注入)验证了平台在 Job 结束前认领原 UID。实测未在创建与回写之间的真实窗口强杀平台。[外部删除实测](docs/evidence/k8s-reconcile.md#008-外部删除)中，Pod 继续运行，Job 未出现终态条件。任务保持 RUNNING 和原额度，用户取消后变为 CANCELED，只归还一次，未重新派发。未记录 UID 且已在删除中的同名 Job 的恢复顺序和其他崩溃点只有[客户端测试](docs/evidence/k8s-reconcile.md#客户端重启测试)。
 
 | 情形 | 对任务和资源的影响 |
 |---|---|
@@ -240,6 +350,10 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
   - **原因**　基准目标是为默认策略提供确定、可复现的对比依据，而非模拟全部生产流量特征。
   - **风险**　在高频取消、不同申请量分布或不同节点命名顺序下，策略相对表现可能发生变化。
   - **下一步**　继续通过启动参数支持切换队列与放置策略，后续按需扩展含取消与多样负载分布的基准场景。
+- **饥饿**：默认的可运行优先会越过放不下的队头，先放行后到的小任务。小任务持续到达时，申请 GPU 多的大任务可能长期等待。
+  - **原因**　在线平台没有优先级、按等待时长老化或预留节点，队列规则只决定能否越过队头，不限制队头的等待时长。
+  - **风险**　离线基准在 4+2 拓扑、负载强度 ρ=0.8 时，取 5 个种子中大任务（申请 4 个 GPU）最长的一次等待：严格先来为 241.412 秒，可运行优先为 201.075 秒，节点保护为 133.608 秒（见[离线调度基准证据](docs/evidence/scheduling-benchmark.md#大任务等待)）。节点保护也没有等待上限，等待阈值只决定何时可以设立预留。
+  - **下一步**　节点保护相对可运行优先，在两种拓扑的平均等待、最大等待和全部完成用时上都没有一致优势，随机负载也只测了 20 秒一种阈值，因此在线没有启用。后续可按等待时长老化提升排队任务的次序，或在含取消的负载下重新比较阈值后在线启用节点保护。
 - **运行平台覆盖范围**：本地工具链与测试目前仅在 Linux 和 WSL2 上验证，macOS 与原生 Windows 尚未实测。
   - **原因**　开发与 CI 环境均为 Linux/WSL2，缺少 macOS 与原生 Windows 的实测环境。
   - **风险**　在 macOS 或原生 Windows 上执行 shell 脚本、路径操作或安装 Playwright 浏览器依赖时可能遇到兼容性差异。

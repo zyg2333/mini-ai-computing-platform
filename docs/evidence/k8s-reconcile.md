@@ -1,6 +1,10 @@
 # Kubernetes 模式的重启对账
 
-[REQ-021](../requirements.md#5-深入方向--optional) 的[重启规格](../../.scratch/k8s-reconcile/spec.md)把“Job 已创建、UID 尚未记录”称为 S1，把“已记录 Job UID，平台停机期间任务结束”称为 S2。本文记录[工单 01](../../.scratch/k8s-reconcile/issues/01-restart-after-completion-during-downtime.md)的验收例 1、2、[工单 02](../../.scratch/k8s-reconcile/issues/02-client-restart-tests-and-manual-recovery.md)的客户端重启测试、[工单 03](../../.scratch/k8s-reconcile/issues/03-claim-after-state-injection.md)的验收例 9 和[工单 04](../../.scratch/k8s-reconcile/issues/04-external-deletion-on-kind.md)的验收例 10。08K 是此前的[连续运行实验](k8s-dispatch.md)，09K 是本次重启实验。001–009 是本地运行编号。下文时间均为 UTC。
+[REQ-021](../requirements.md#5-深入方向--optional) 的[重启规格](../../.scratch/k8s-reconcile/spec.md)把“Job 已创建、UID 尚未记录”称为 S1，把“已记录 Job UID，平台停机期间任务结束”称为 S2。这里的 S1、S2 是重启场景编号，与 [Job 金标准](../../internal/jobmanifest/testdata/)的文件名 `S1.yaml`、`S2.yaml` 无关。
+
+本文记录[工单 01](../../.scratch/k8s-reconcile/issues/01-restart-after-completion-during-downtime.md)的验收例 1、2、[工单 02](../../.scratch/k8s-reconcile/issues/02-client-restart-tests-and-manual-recovery.md)的客户端重启测试、[工单 03](../../.scratch/k8s-reconcile/issues/03-claim-after-state-injection.md)的验收例 9 和[工单 04](../../.scratch/k8s-reconcile/issues/04-external-deletion-on-kind.md)的验收例 10。
+
+08K 指此前的[派发、回写与取消阶段](k8s-dispatch.md)，09K 指本次重启对账阶段。001–009 是本阶段的运行编号，对应本地 `.local/reports/k8s-reconcile/<运行编号>/`。下文时间均为 UTC。
 
 ## 复跑
 
@@ -21,7 +25,7 @@ node scripts/kind/test-restart-replay.mjs "$report"
 - [入口](../../scripts/kind/test-restart.sh)要求未用过的至少三位数字。前后均核对节点，启动前在专用命名空间的所有可列举资源中查找平台托管者标签。002 在 001 的停机期间试跑预检，发现 A 的 Job 和 Pod，按预期退出 1，未启动平台或清理 001 的对象。两位编号和重复编号均被拒绝。
 - 001–009 使用 Linux amd64、kind v0.33.0、Kubernetes v1.37.0、kubectl v1.37.4、Node.js v24.14.1 和 Go 1.27.5。控制面节点不计入额度。两个 Ready 的合格工作节点分别登记 4 和 2 个模拟 GPU。镜像与导入方式见[可行性验证](k8s-gate.md#镜像导入)，不涉及真实设备。
 - [驱动](../../scripts/kind/restart.mjs)在三段中均使用同一二进制、同一临时 SQLite 文件和同一组参数，包括 `--mode=k8s --kube-context=kind-mini-ai-gate --namespace=mini-ai-gate --run-seconds=60 --addr=127.0.0.1:0`。无需手动触发对账。首次成功读取 `GET /api/cluster` 记为 HTTP 就绪。worker 可以更早开始，因此用调用 `spawn` 之前的时刻计算 S2 重启后的 30 秒期限。分别核对首次从 HTTP 观察到已完成和收到 Job DELETED 的时间。若平台的 `endedAt` 与拉起进程或收到删除通知落在同一毫秒，驱动的时间精度不足以分辨先后，判为证据不足。
-- 原始证据在 `.local/reports/k8s-reconcile/<编号>/`。`run.log` 记录版本、文件摘要、观察条件、绝对截止时刻和退出结果。`initial.json`、`stopped.json`、`restart.json` 记录 S2 进程与时刻。HTTP 单次请求限 5 秒，分步响应和轮询分别见各 JSON 文件和 `poll.jsonl`。S2 平台日志为 `initial.log` 和 `restart.log`。S1 对应文件均带 `C.` 前缀。外部删除段的独立快照带 `D.` 前缀。
+- `run.log` 记录版本、文件摘要、观察条件、绝对截止时刻和退出结果。`initial.json`、`stopped.json`、`restart.json` 记录 S2 进程与时刻。HTTP 单次请求限 5 秒，分步响应和轮询分别见各 JSON 文件和 `poll.jsonl`。S2 平台日志为 `initial.log` 和 `restart.log`。S1 对应文件均带 `C.` 前缀。外部删除段的独立快照带 `D.` 前缀。
 - 独立的 Job、Pod 监听分别从提交前空列表的资源版本开始，原始通知和接收时间在 `jobs.jsonl`、`pods.jsonl`。三段共用这两条连接，分别设 1200 秒超时，覆盖等待完成、TTL、重启清理和外部删除。提前断开或收到错误就让本轮失败。停机期间的判断只使用这两条流。A 的 Job 完成后最多等 400 秒。
 - 平台退出后按 [08K 的清理流程](k8s-dispatch.md#独立审查后的复跑)比对数据库及监听已知的 UID，删除临时凭据、二进制和数据库。入口成功前自动执行[离线核对](../../scripts/kind/check-restart.mjs)。[反例重放](../../scripts/kind/test-restart-replay.mjs)只修改临时副本。复跑结束后可用 `kubectl --context kind-mini-ai-gate -n mini-ai-gate get jobs,pods` 复查。专用集群不再需要时，可在同一配置下执行 `scripts/kind/clean.sh` 删除整个实验集群。
 
@@ -174,4 +178,4 @@ D 申请 2 GPU。驱动等待平台记录 UID、独立监听看到 Pod Running�
 4. **同名认领，通过（验收例 9）。** [006 和 007 的数据库状态注入](#s1-数据库状态注入)后，平台在 Job 结束前记录原 UID。独立监听中该名称只有一次 ADDED，C 最终完成，只归还一次 2 GPU。
 5. **外部删除后取消恢复，通过（验收例 10）。** [008](#008-外部删除) 和 [009](#009-外部删除审查后复跑) 在观察窗口内未见 Job 终态条件，Pod 仍在运行。取消前保留额度，取消后没有重派，只归还一次。结果先提交并返回 409、Job 已有终态条件但平台先提交取消的情形只做了离线重放，未在本轮集群复现。
 
-[REQ-021](../requirements.md#5-深入方向--optional) 已完成，[有已知限制](../../README.md#kubernetes-执行模式的限制)。A 的 Pod 在停机期间已被清理，重启后的详情仍显示停机前最后观察到的 Running，任务状态已是 COMPLETED。停机期间失败、其他崩溃点和 S1′（未记录 UID 且已在删除中）的恢复顺序只有[客户端测试](#客户端重启测试)。[人工 PATCH 命令](../../README.md#人工恢复)未在集群实测。取消与完成竞争由[单进程 SQLite 并发测试](../../internal/service/quota_cancellation_test.go)验证。
+[REQ-021](../requirements.md#5-深入方向--optional) 已完成，[有已知限制](../../README.md#kubernetes-执行模式的限制)。A 的 Pod 在停机期间已被清理，重启后的详情仍显示停机前最后观察到的 Running，任务状态已是 COMPLETED。停机期间失败、其他崩溃点和 S1′（未记录 UID 且已在删除中的同名 Job）的恢复顺序只有[客户端测试](#客户端重启测试)。[人工 PATCH 命令](../../README.md#人工恢复)未在集群实测。取消与完成竞争由[单进程 SQLite 并发测试](../../internal/service/quota_cancellation_test.go)验证。

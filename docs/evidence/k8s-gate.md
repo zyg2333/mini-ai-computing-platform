@@ -1,10 +1,10 @@
 # Kubernetes 可行性实验
 
-> 说明：本文为开发与实验记录，文中的阶段编号和运行编号是开发阶段与实验运行的编号。
+> 本文把 Kubernetes 可行性验证称为“门禁”。条件编号标识要验证的问题，运行编号标识一次执行。三位数字或时间戳形式的运行编号对应本地 `.local/reports/k8s-gate/<运行编号>/`。
 
 ## 条件 1–5 实测汇总
 
-[工单 08](../../.scratch/k8s-feasibility/issues/08-evidence-summary-and-handoff.md) 记录条件 2–5 的开发者判定与复核，2026-12-17 已全部收到。本记录不作 K/S 路线判定，判定结果见 [ADR-0001](../adr/0001-kubernetes-execution-mode.md)。
+[工单 08](../../.scratch/k8s-feasibility/issues/08-evidence-summary-and-handoff.md) 记录条件 2–5 的开发者判定与复核，2026-12-17 已全部收到。路线 K 指增加 Kubernetes 执行模式，路线 S 指保留模拟执行并做节点保护参数扫描与只读集群观察。选择依据见 [ADR-0001](../adr/0001-kubernetes-execution-mode.md)。
 
 | 条件 | 实测结果 | 一句话依据 | 缺失的实验条件 | 开发者判定或复核意见 | 运行编号 |
 |---|---|---|---|---|---|
@@ -19,7 +19,7 @@
 - **未通过**的只有[工单 06 的补充实验](#补充证据--终止期调度失败)。实验条件齐全，但 065–068 的 `watch.log` 和 `binding.json` 均显示新 Pod 绑定时旧 Pod 已 Failed、尚未删除。开发者判定保持“未通过”：不成立的是规格对事件顺序的假设，调度器在旧 Pod 进入终态时即释放 GPU，不等对象删除。对路线 K 的影响见[补充证据](#补充证据--终止期调度失败)。
 - **未确认**的实测项为零。条件 2–5 的开发者判定与复核已记录在表中。
 
-按表中编号查阅本地 `.local/reports/k8s-gate/<运行编号>/` 下的 `run.log` 和同目录的原始输出。点击条件名称可查看对应的命令、快照文件名和反例检查。
+按表中运行编号查阅对应目录中的 `run.log` 和原始输出。点击条件名称可查看对应的命令、快照文件名和反例检查。
 
 [规格与判定口径](../../.scratch/k8s-feasibility/spec.md) · [工单 01](../../.scratch/k8s-feasibility/issues/01-gate-cluster-and-simulated-gpu.md) · [工单 02](../../.scratch/k8s-feasibility/issues/02-extended-resource-scheduling.md) · [工单 03](../../.scratch/k8s-feasibility/issues/03-gate-program-and-watch.md) · [工单 04](../../.scratch/k8s-feasibility/issues/04-deterministic-name-create-and-claim.md) · [工单 05](../../.scratch/k8s-feasibility/issues/05-relist-and-minimal-reconcile.md) · [工单 06](../../.scratch/k8s-feasibility/issues/06-optional-terminating-pod-scheduling.md) · [工单 07](../../.scratch/k8s-feasibility/issues/07-developer-rerun-cluster-setup.md)
 
