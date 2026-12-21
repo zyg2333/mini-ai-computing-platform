@@ -23,3 +23,5 @@
 ## Comments
 
 - 来自 01：加入 S1 时为新的进程及快照分别命名，避免覆盖 S2 的 `initial`、`stopped`、`restart` 证据。Job、Pod 全程共用从空列表开始的独立监听，当前超时为 1200 秒，断流即失败。按任务 ID 分开核对 C 与 A、B，保留 S2 的 30 秒期限及反例重放。更新同名认领证据时同步核对 `docs/verification.md` 的 REQ-021 限制。
+
+- 来自 02：同名认领的客户端对照是 `TestObserverRestartClaimsExistingJob`。加入 S1 状态注入实测后，同步更新 README 的“Kubernetes 执行模式的限制”、重启证据的“判定与证据边界”和 `docs/verification.md` 的 REQ-021 行。区分未在删除中的同名认领与 S1′，后者的恢复顺序仍只有客户端测试，人工 PATCH 未实测。

@@ -20,3 +20,7 @@
 - [ ] 前几段的判据和结果不受新增段落影响
 - [ ] `make check`、`make smoke`、`make e2e` 通过，模拟模式不变，默认 CI 不依赖集群
 - [ ] 审查发现按 `agent-prompts.md` 第 6 节追加到本票 Comments，逐条写明实现者和发现者（A、B、C）
+
+## Comments
+
+- 来自 02：用 `TestObserverRestartAfterExternalDeletion` 对照已记录 UID、没有终态条件的恢复分支。按 kind 实际命中的分支更新 README、重启证据与 `docs/verification.md` 的 REQ-021 限制。若结果先提交，注明未覆盖取消恢复。外部删除实测不覆盖 S1′ 的人工 PATCH。
