@@ -81,9 +81,13 @@ scripts/kind/verify.sh
 
 打开 [控制台](http://127.0.0.1:8080/)，提交 2 GPU 任务。“已放行”表示取得额度，“Pod Running”表示容器已启动。等待自动完成，或在运行时点“取消”，观察额度变化。集群负责报告结果，不能手动完成。更多[操作、失败复现与清理步骤](docs/guide.md#本机-kubernetes-模式)。
 
+![kind 实测中，success 已放行 2 个 GPU，执行进展为 Pod Running，剩余额度 4](docs/images/kubernetes-running.png)
+
+截图来自提交 [`bdfc503`](https://github.com/zyg2333/mini-ai-computing-platform/commit/bdfc5032608097e9fc487c0493289bfd58644e0d) 的[派发实测](docs/evidence/final-delivery.md#派发回写与取消)。脚本编译平台时未注入版本号，所以顶栏显示 `dev`。两个工作节点登记的都是模拟 GPU。
+
 ### 支持的环境
 
-- **Linux / WSL2**：已验证，支持全部构建、运行与自动化测试。
+- **Linux / WSL2**：已验证，支持全部构建、运行与自动化测试。本次复现只在单台 Linux/WSL2 机器的新克隆中完成，见[交付前的复现记录](docs/evidence/final-delivery.md)。
 - **macOS**：未验证。
 - **Windows**：原生环境未验证，请使用 WSL2 或 [Docker 路径](#docker-路径)。
 
