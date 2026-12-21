@@ -124,6 +124,42 @@ rejects("completion poll during downtime", ({ json, edit }) => {
     });
 });
 
+// The worker can commit before HTTP is ready. Move readiness ahead of
+// the commit to exercise a legitimate RUNNING response after restart.
+function runningAfterRestart({ json, save, edit }, change) {
+    const restart = json("restart");
+    const quota = json("restart.quota");
+    const running = json("running");
+    restart.ready = quota.start = quota.time = restart.launched;
+    save("restart", restart);
+    save("restart.quota", quota);
+    running.start = running.time = restart.ready;
+    change?.(running.body);
+    edit("poll", entries => {
+        const index = entries.findIndex(e => e.start >= restart.ready);
+        entries.splice(index, 0, running);
+    });
+}
+
+test("A can still be RUNNING after restart", t => check(t, runningAfterRestart));
+
+for (const [problem, change] of [
+    ["wrong task in A's response", task => { task.id = "other"; }],
+    ["duplicate JOB_CREATED", task => task.events.push(task.events.find(e => e.kind === "JOB_CREATED"))],
+    ["replaced UID", task => { task.execution.jobUid = "replacement"; }],
+    ["replacement matching its creation event", task => {
+        task.execution.jobUid = "replacement";
+        task.events.find(e => e.kind === "JOB_CREATED").details.jobUid = "replacement";
+    }],
+    ["missing UID and creation event", task => {
+        task.execution.jobUid = null;
+        task.events = task.events.filter(e => e.kind !== "JOB_CREATED");
+    }],
+    ["changed GPU request", task => { task.requestedGpus = 2; }],
+]) {
+    rejects(problem + " while A is RUNNING after restart", report => runningAfterRestart(report, change));
+}
+
 rejects("unexpected failure before completion", ({ json, edit }) => {
     const id = json("running").body.id;
     edit("poll", entries => {

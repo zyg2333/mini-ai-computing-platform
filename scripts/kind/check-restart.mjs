@@ -13,6 +13,7 @@ const down = time(stopped.time);
 const up = time(restart.launched);
 const deadline = up + 30000;
 const polls = lines("poll");
+for (const { path, body } of polls) assert.equal(path, "tasks/" + body.id);
 
 function inOrder(...samples) {
     let previous = 0;
@@ -33,6 +34,13 @@ function checkActive(task, status) {
     assert.equal(task.status, status);
     assert.equal(task.endedAt, null);
     assert.ok(!task.events.some(e => ["COMPLETED", "CANCELED", "FAILED"].includes(e.kind)));
+}
+
+function checkRecordedJob(task) {
+    assert.equal(task.requestedGpus, 4);
+    const uid = event(task, "JOB_CREATED").details.jobUid;
+    assert.equal(task.execution.jobUid, uid);
+    return uid;
 }
 
 function checkProcesses() {
@@ -67,17 +75,16 @@ function checkQueue() {
     assert.ok(!queued.events.some(e => e.kind === "ADMITTED"));
     const running = response("running");
     assert.equal(running.id, a);
-    assert.equal(running.requestedGpus, 4);
     checkActive(running, "RUNNING");
     assert.equal(running.execution.podPhase, "Running");
     assert.equal(running.execution.podNode, worker);
-    assert.equal(event(running, "JOB_CREATED").details.jobUid, running.execution.jobUid);
+    const uid = checkRecordedJob(running);
     assert.ok(time(json("running").time) <= time(stopped.sent) && time(json("queued").time) <= time(stopped.sent));
     const before = polls.filter(e => e.body.id === a && time(e.start) < down);
     for (const { body } of before) checkActive(body, "RUNNING");
     inOrder("initial.quota", "A", "B", ...before, "running", "queued", "before");
     checkQuota("before", running, queued);
-    return { a, b, uid: running.execution.jobUid };
+    return { a, b, uid };
 }
 
 function afterShutdown(value, description) {
@@ -184,14 +191,13 @@ function checkRecovery(a, b, uid, gone) {
     inOrder("restart.quota", ...samples, "completed", "A.empty");
     for (const sample of samples.slice(0, first)) {
         checkActive(sample.body, "RUNNING");
+        assert.equal(checkRecordedJob(sample.body), uid);
         assert.ok(time(sample.start) <= at, "A still running after endedAt");
     }
     assert.ok(time(samples[first].time) >= at);
     for (const task of [result, ...samples.slice(first).map(e => e.body), response("final")]) {
-        assert.equal(task.requestedGpus, 4);
+        assert.equal(checkRecordedJob(task), uid);
         assert.equal(ended("COMPLETED", a, 4, task).endedAt, result.endedAt);
-        assert.equal(task.execution.jobUid, uid);
-        assert.equal(event(task, "JOB_CREATED").details.jobUid, uid);
     }
     checkEmpty(a, "A.empty", gone);
     console.log("PASS A completed", result.endedAt, "DELETED", gone - up, "ms after restart");
