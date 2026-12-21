@@ -120,7 +120,7 @@ flowchart LR
 
 | 命令 | 覆盖范围 | 所需环境 |
 |---|---|---|
-| `make test` | Go 竞态测试（`go test -race ./...`，含调度、存储、服务并发与重启、HTTP 契约测试、Job 映射金标准与文档一致性测试、Kubernetes 模式的模拟客户端与启动测试、依赖方向测试）、前端 Vitest 组件测试、植入缺陷判定测试、Job 集群实验离线判据测试、平台 kind 实测的清理回归测试、E2E 启动脚本中断测试 | Go、Node.js（已执行 `make deps`）、Bash、CGO 及 C 编译器（如 GCC）；无需浏览器、Docker 或集群 |
+| `make test` | Go 竞态测试（`go test -race ./...`，含调度、存储、服务并发与重启、HTTP 契约测试、Job 映射金标准与文档一致性测试、Kubernetes 模式的模拟客户端与启动测试、依赖方向测试）、前端 Vitest 组件测试、植入缺陷判定测试、Job 集群实验离线判据测试、平台 kind 实测的 HTTP 轮询期限和清理回归测试、E2E 启动脚本中断测试 | Go、Node.js（已执行 `make deps`）、Bash、CGO 及 C 编译器（如 GCC）；无需浏览器、Docker 或集群 |
 | `make check` | `gofmt`、`go vet`、`staticcheck`、前端 ESLint / Prettier / `tsc`、`make test`，以及重新生成 `web/src/api/schema.d.ts` 并检查无未提交差异 | 同 `make test`，另需 Git |
 | `make smoke` | 构建前后端，以临时数据库和本机临时端口验证 `/`、`/healthz`、`/api/system` 及 SIGTERM 正常退出 | Go、Node.js、Bash、`curl`；无需 C 编译器、浏览器、Docker 或集群 |
 | `make e2e` | Playwright 驱动无头 Chromium 在真实平台上验证 AC-01 至 AC-04 和申请 0 个 GPU 的字段错误（缺少产物时自动构建） | Go、Node.js、Bash，并先执行 `npm --prefix web run e2e:install` 安装无头 Chromium（Linux/WSL2 装系统库可能需 `sudo`） |
