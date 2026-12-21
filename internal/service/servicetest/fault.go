@@ -26,6 +26,12 @@ func InjectWriteFailure(t *testing.T, path, trigger string, attempt func() error
 // The caller checks the marker while the trigger is active.
 func WithWriteFailure(t *testing.T, path, trigger string, attempt func(marker string)) {
 	t.Helper()
+	WithWriteFailures(t, path, []string{trigger}, attempt)
+}
+
+// WithWriteFailures guards several write operations during the same attempt.
+func WithWriteFailures(t *testing.T, path string, triggers []string, attempt func(marker string)) {
+	t.Helper()
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
@@ -33,14 +39,17 @@ func WithWriteFailure(t *testing.T, path, trigger string, attempt func(marker st
 	defer db.Close()
 	// ABORT fails only this statement. The service must roll back earlier writes.
 	marker := "injected failure: " + t.Name()
-	stmt := fmt.Sprintf("CREATE TRIGGER fail_write BEFORE %s BEGIN SELECT RAISE(ABORT, '%s'); END", trigger, marker)
-	if _, err := db.ExecContext(t.Context(), stmt); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if _, err := db.ExecContext(t.Context(), "DROP TRIGGER fail_write"); err != nil {
-			t.Error(err)
+	for i, trigger := range triggers {
+		name := fmt.Sprintf("fail_write_%d", i)
+		stmt := fmt.Sprintf("CREATE TRIGGER %s BEFORE %s BEGIN SELECT RAISE(ABORT, '%s'); END", name, trigger, strings.ReplaceAll(marker, "'", "''"))
+		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
+			t.Fatal(err)
 		}
-	}()
+		defer func() {
+			if _, err := db.ExecContext(t.Context(), "DROP TRIGGER "+name); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
 	attempt(marker)
 }
