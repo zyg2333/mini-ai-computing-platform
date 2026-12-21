@@ -79,7 +79,7 @@ make run
 
 ## 本机 Kubernetes 模式
 
-按 [README](../README.md#本机-kubernetes-模式) 构建平台和建立专用 kind 集群。先核对工作节点均 Ready 且可分配量为 4 和 2。在没有其他平台进程和托管对象时，可以运行以下命令，按终端打印的地址打开浏览器。详见[实测命令和离线核对](evidence/k8s-dispatch.md)。
+按 [README](../README.md#本机-kubernetes-模式) 构建平台和建立专用 kind 集群。先核对工作节点均 Ready 且可分配量为 4 和 2。在没有其他平台进程和托管对象时，可以运行以下命令，按终端打印的地址打开浏览器。详见[实测命令和离线核对](evidence/k8s-dispatch.md)。待脚本退出后，可单独运行 `scripts/kind/test-restart.sh` 复跑[重启对账和外部删除实测](evidence/k8s-reconcile.md#复跑)。
 
 ```bash
 export KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig"
@@ -99,6 +99,7 @@ scripts/kind/test-dispatch.sh "$(date +%Y%m%d%H%M%S)"
 - 失败路径可在上述复跑中观察。外部 Job 占满 4 GPU 节点后，`deadline-A` 显示“已放行”和“Pod Pending”，此时 `deadline-B` 排队。约 120 秒后 A 因 `DeadlineExceeded` 失败，B 得到额度。脚本会取消 B 并继续测试取消。
 - 再提交一项任务，等 Pod Running 后取消。取消接口先返回 202，页面显示“取消中”，额度仍占用。平台确认 Job、Pod 消失且创建请求已返回后，任务变成“已取消”，额度恢复。再次取消返回 200 和 `changed=false`。排队任务可直接取消。
 - 走查后先等所有任务结束，再按 **Ctrl+C** 停止平台。成功或失败的 Job 由集群在结束 300 秒后清理，重跑脚本前请等到对象消失。若不再需要本轮专用集群，在相同配置下用 `scripts/kind/clean.sh` 删除它。重建集群后请另选新的数据库路径。
+- 两种情形平台不自动恢复，任务停在 RUNNING 并保留额度：已记录 UID 的 Job 在平台回写结果前被外部删除；平台在创建 Job 后、记录 UID 前中断，且停机超过运行秒数加 TTL，同名 Job 已在删除中。恢复步骤和操作顺序见 README 的[人工恢复](../README.md#人工恢复)。
 
 ## 配置模拟节点
 

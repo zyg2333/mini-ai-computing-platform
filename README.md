@@ -1,6 +1,6 @@
 # Mini AI Computing Platform
 
-轻量级 GPU 任务管理与调度平台，采用 Go 模块化单体、SQLite 本地持久化与 React 控制台，可在普通开发机上无需真实 GPU 或 Kubernetes 集群复现任务提交、单节点 GPU 槽位分配、排队恢复、并发终态一致性与离线调度基准。另提供可选的 Kubernetes 执行模式，在本机 kind 集群上按额度放行任务、派发 Job，并回写结果和处理取消。[kind 重启实测](docs/evidence/k8s-reconcile.md)验证了数据库状态注入后的同名认领，以及停机期间成功结束的任务在重启后的结果回写和额度归还。
+轻量级 GPU 任务管理与调度平台，采用 Go 模块化单体、SQLite 本地持久化与 React 控制台，可在普通开发机上无需真实 GPU 或 Kubernetes 集群复现任务提交、单节点 GPU 槽位分配、排队恢复、并发终态一致性与离线调度基准。另提供可选的 Kubernetes 执行模式，在本机 kind 集群上按额度放行任务、派发 Job，并回写结果和处理取消。[kind 重启实测](docs/evidence/k8s-reconcile.md)验证了数据库状态注入后的同名认领、停机期间成功结束的任务在重启后的结果回写和额度归还，以及 Job 被外部删除后保留额度、用户取消后只归还一次。
 
 ![Mini AI Computing Platform 主界面：默认拓扑下 A、B 运行中，C 因总量不足排队](docs/images/console-overview.png)
 
@@ -12,7 +12,7 @@
 |---|---|---|---|
 | Git 仓库与开发记录 | 已完成 | [仓库主页](https://github.com/zyg2333/mini-ai-computing-platform) · [主干提交历史](https://github.com/zyg2333/mini-ai-computing-platform/commits/main) | REQ-009 |
 | 功能分支与提交 | 已完成 | [已合并 PR 与功能分支](https://github.com/zyg2333/mini-ai-computing-platform/pulls?q=is%3Apr+is%3Amerged) | REQ-009 |
-| PR 展示核心改动与验证 | 已完成 | [PR #3（核心调度、任务生命周期与控制台）](https://github.com/zyg2333/mini-ai-computing-platform/pull/3) · [PR #5（并发一致性与拓扑恢复）](https://github.com/zyg2333/mini-ai-computing-platform/pull/5) · [PR #6（离线调度基准）](https://github.com/zyg2333/mini-ai-computing-platform/pull/6) · [PR #7（Kubernetes 设计与 Job 映射）](https://github.com/zyg2333/mini-ai-computing-platform/pull/7) | REQ-009 |
+| PR 展示核心改动与验证 | 已完成 | [PR #3（核心调度、任务生命周期与控制台）](https://github.com/zyg2333/mini-ai-computing-platform/pull/3) · [PR #5（并发一致性与拓扑恢复）](https://github.com/zyg2333/mini-ai-computing-platform/pull/5) · [PR #6（离线调度基准）](https://github.com/zyg2333/mini-ai-computing-platform/pull/6) · [PR #7（Kubernetes 设计与 Job 映射）](https://github.com/zyg2333/mini-ai-computing-platform/pull/7) · [PR #11（Kubernetes 执行模式的派发、回写与取消）](https://github.com/zyg2333/mini-ai-computing-platform/pull/11) | REQ-009 |
 | README | 已完成 | 本文档（[快速开始](#快速开始) · [架构](#架构) · [技术选型](#技术选型) · [测试方法](#测试方法) · [已知限制](#已知限制与未完成项)） | REQ-010 |
 | 普通开发环境复现 | 已完成 | [Docker 路径](#docker-路径) · [本地工具链](#本地工具链) · [演示脚本](#演示脚本) · [使用指南](docs/guide.md) | REQ-010、REQ-017 |
 | 可运行的系统 | 已完成 | [本地工具链](#本地工具链) · [操作走查](docs/guide.md#操作走查) | REQ-001–REQ-006、REQ-010、REQ-012–REQ-016 |
@@ -253,4 +253,4 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 - [目录规划](docs/project-structure.md) — 目录职责与文件归属判断
 - [领域词表](GLOSSARY.md) — 项目统一术语定义
 - [ADR-0001：增加可选的 Kubernetes 执行模式](docs/adr/0001-kubernetes-execution-mode.md)
-- 实验证据：[任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md) · [平台派发与回写证据](docs/evidence/k8s-dispatch.md)
+- 实验证据：[任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md) · [平台 kind 实测](docs/evidence/k8s-dispatch.md) · [重启对账实测](docs/evidence/k8s-reconcile.md)
