@@ -7,7 +7,7 @@ import { closeSync, openSync, readFileSync } from "node:fs";
 import { controlledBy, createPodTracker, runningContainer } from "./design-pod.mjs";
 import { resultSync } from "./job-patch.mjs";
 import {
-    checkWatches, log, namespace, now, objects, observe, platformAPI, report, save, stopWatches, taskKey, wait,
+    checkWatches, log, namespace, now, objects, observe, platformAPI, receivedAt, report, save, stopWatches, taskKey, wait,
 } from "./platform-run.mjs";
 
 const tmp = process.argv[3];
@@ -101,19 +101,19 @@ async function run() {
     checkWatches();
     save("protected", jobs.get(a));
     const { api, deadline } = await start("restart", 30000);
-    await wait("A COMPLETED", deadline, async () => (await api.detail(a)).status === "COMPLETED");
+    await api.waitForStatus(a, "COMPLETED", deadline);
     await wait("A Job DELETED", deadline, () => {
         const event = jobs.get(a);
         assert.equal(event.object.metadata.uid, running.execution.jobUid);
         return event.type === "DELETED" && event;
-    }, 100, event => Date.parse(event.time));
+    }, 100, receivedAt);
     await api.detail(a, "completed");
     confirmEmpty(a, "A.empty");
     await api.detail(b, "promoted");
     await api.quota("promoted.quota");
 
     await api.cancel(b, "cancel");
-    await wait("B canceled", Date.now() + 30000, async () => (await api.detail(b)).status === "CANCELED");
+    await api.waitForStatus(b, "CANCELED", Date.now() + 30000);
     confirmEmpty(b, "B.empty");
     await api.detail(b, "canceled");
     await api.detail(a, "final");

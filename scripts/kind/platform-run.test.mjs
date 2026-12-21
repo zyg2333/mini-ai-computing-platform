@@ -1,0 +1,25 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import { platformAPI } from "./platform-run.mjs";
+
+for (const received of [29996, 30000, 30001]) {
+    test(`completion received at ${received} ms with a 5 ms poll write`, async t => {
+        t.mock.timers.enable({ apis: ["Date"], now: 29990 });
+        t.mock.method(globalThis, "fetch", async () => {
+            t.mock.timers.tick(received - Date.now());
+            return Response.json({ status: "COMPLETED" });
+        });
+        let recorded;
+        t.mock.method(fs, "appendFileSync", (_, line) => {
+            recorded = JSON.parse(line);
+            t.mock.timers.tick(5);
+        });
+
+        const completion = platformAPI("http://localhost").waitForStatus("A", "COMPLETED", 30000);
+        if (received <= 30000) await completion;
+        else await assert.rejects(completion, /timed out waiting for A COMPLETED/);
+        assert.equal(Date.parse(recorded.time), received);
+        assert.equal(Date.now(), received + 5);
+    });
+}

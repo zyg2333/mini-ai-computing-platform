@@ -1,7 +1,7 @@
 // Shared by the manual platform experiments, each in its own CLI process.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, writeFileSync } from "node:fs";
+import fs from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { watchEvents } from "./watch-events.mjs";
 
@@ -11,8 +11,9 @@ export const prefix = "mini-ai-platform.io/";
 export const manager = prefix + "managed-by=mini-ai-platform";
 export const taskKey = prefix + "task-id";
 export const now = () => new Date().toISOString();
+export const receivedAt = sample => Date.parse(sample.time);
 export const log = (...args) => console.log(now(), ...args);
-export const save = (file, data) => writeFileSync(report + "/" + file + ".json", JSON.stringify(data, null, 2) + "\n");
+export const save = (file, data) => fs.writeFileSync(report + "/" + file + ".json", JSON.stringify(data, null, 2) + "\n");
 const watches = [];
 const abort = new AbortController();
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => abort.abort(new Error(sig)));
@@ -30,7 +31,7 @@ export async function wait(description, deadline, probe, interval = 300, observe
         abort.signal.throwIfAborted();
         checkWatches();
         const result = await probe();
-        // A buffered notification can arrive before the last polling interval ends.
+        // A buffered watch event or a recorded HTTP response may predate this check.
         const at = result ? observedAt(result) : Date.now();
         if (!(at <= deadline)) throw new Error(now() + " timed out waiting for " + description);
         if (result) return result;
@@ -39,7 +40,7 @@ export async function wait(description, deadline, probe, interval = 300, observe
 }
 
 export function platformAPI(url) {
-    async function api(path, file, method = "GET", payload) {
+    async function request(path, file, method = "GET", payload) {
         const start = now();
         const reply = await fetch(url + "/api/" + path, {
             method, signal: AbortSignal.timeout(5000),
@@ -48,10 +49,12 @@ export function platformAPI(url) {
         const body = await reply.json();
         const entry = { start, time: now(), path, method, code: reply.status, body };
         if (file) save(file, entry);
-        else appendFileSync(report + "/poll.jsonl", JSON.stringify(entry) + "\n");
+        else fs.appendFileSync(report + "/poll.jsonl", JSON.stringify(entry) + "\n");
         assert.ok(reply.ok, JSON.stringify(entry));
-        return body;
+        return entry;
     }
+
+    const api = async (...args) => (await request(...args)).body;
 
     async function submit(name, requestedGpus) {
         abort.signal.throwIfAborted();
@@ -64,7 +67,14 @@ export function platformAPI(url) {
     const quota = file => api("cluster", file);
     const cancel = (id, file) => api("tasks/" + id + "/cancel", file, "POST");
 
-    return { submit, detail, quota, cancel };
+    function waitForStatus(id, status, deadline) {
+        return wait(id + " " + status, deadline, async () => {
+            const sample = await request("tasks/" + id);
+            return sample.body.status === status && sample;
+        }, 300, receivedAt);
+    }
+
+    return { submit, detail, quota, cancel, waitForStatus };
 }
 
 // Start both watches at empty lists, before any measured submission. Retain
