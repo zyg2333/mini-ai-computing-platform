@@ -19,7 +19,7 @@
 | 自动化测试 | 已完成 | [验证对照表](docs/verification.md) · [测试方法](#测试方法) · [CI 工作流](.github/workflows/ci.yml) · [任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) | REQ-007、REQ-018、REQ-019 |
 | Kubernetes 设计说明 | 已完成 | [Kubernetes 设计说明摘要与分工图](docs/k8s-design.md#摘要) · [独立 Job YAML](docs/k8s-design.md#独立示例) | REQ-008 |
 | AI 使用说明 | 已完成 | [AI 使用说明](docs/ai-usage.md) | REQ-011 |
-| 选定的深入方向（Kubernetes 执行模式） | 部分完成 | [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md) · [平台 kind 实测](docs/evidence/k8s-dispatch.md) · [停机期间结束的重启实测](docs/evidence/k8s-reconcile.md) | REQ-021 |
+| 选定的深入方向（Kubernetes 执行模式） | 已完成，有已知限制 | [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md) · [平台 kind 实测](docs/evidence/k8s-dispatch.md) · [重启实测与客户端测试](docs/evidence/k8s-reconcile.md) · [限制与人工恢复](#kubernetes-执行模式的限制) | REQ-021 |
 
 ## 快速开始
 
@@ -163,11 +163,75 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 
 ## 已知限制与未完成项
 
-- **Kubernetes 执行模式**　已开放本机启动，容器中不支持。实测使用模拟 GPU，未验证真实设备。平台按节点可分配量放行，具体节点由集群选择。节点容量下降时保留已放行任务，剩余额度最低为 0。
-  - **排队**　Pod Pending 仍占额度。Job 的截止时间为运行秒数加 60 秒，等待和运行共用，等待过久可能运行不满便以 `DeadlineExceeded` 失败。没有合格节点时仍接受申请，节点恢复后若申请超过最大单节点容量，排队原因仍为“总量不足”，除非扩容或取消，否则会一直排队。严格先来时还会阻塞后续任务。
-  - **清理**　RUNNING 期间已记录 UID 的 Job 若被外部删除，任务可能一直停在 RUNNING 并占住额度。未记录 UID 的同名 Job 若已在删除中且受保护，平台会持续重试，任务也可能长期占用额度。创建请求超时后集群才写入 Job 时，平台会清理迟到的 Job，但额度可能已提前归还。
-  - **重启对账**　集群上只验证了[已记录 Job UID、任务在停机期间成功结束](docs/evidence/k8s-reconcile.md)这一个崩溃点。其他时点尚无集群证据，包括创建后尚未记录 UID、终态已提交但保护尚未移除、取消清理中。不能据此推断这些场景的状态与额度都能正确恢复。
-  - **下一步**　补充其他崩溃点的客户端重启测试。平台同名认领目前只有客户端测试，创建请求超时后迟到的 Job 和外部删除也缺少集群实测。
+### Kubernetes 执行模式的限制
+
+本模式只支持本机启动，容器中不支持。kind 实测使用模拟 GPU，未验证真实设备。重启对账在集群上验证了[已记录 Job UID、停机期间成功结束](docs/evidence/k8s-reconcile.md#判定与证据边界)。同名认领、其他崩溃点和外部删除目前只有[客户端测试](docs/evidence/k8s-reconcile.md#客户端重启测试)。
+
+| 情形 | 对任务和资源的影响 |
+|---|---|
+| 容量与排队 | 平台按节点可分配量放行，集群选择节点。容量下降时保留已放行任务，剩余额度最低为 0。没有合格节点时仍接受申请。节点恢复后，超过最大单节点容量的任务会因总量不足排队，直至扩容或取消。严格先来时还会阻塞后续任务。 |
+| 节点被 cordon | `spec.unschedulable` 不影响平台的合格节点判定，容量仍计入额度和提交上限。若只有这些节点能容纳请求，Pod 会 Pending 并占用平台额度。等待与运行共用「运行秒数 + 60 秒」的截止时间，等待过久会以 `DeadlineExceeded` 失败，回写后归还额度。 |
+| 创建请求超时后 Job 才出现 | 若创建晚于取消时的直接列举，额度可能已归还，账面剩余量暂时高于集群实际空闲量。kube-scheduler 按真实可分配量调度，不会物理超分，但新放行的 Pod 可能 Pending 直至超时失败。平台首次观测到迟到的 Job 后尝试删除，失败时退避重试。此情形未经集群实测。 |
+| 取消与完成竞争 | 以本地 SQLite 先提交的决定为准。取消先提交，即使 Job 已成功，任务也按已取消结束，清理后归还一次额度。结果先提交则保留结果，取消返回 409。只有[单进程 SQLite 并发测试](internal/service/quota_cancellation_test.go)，未在集群复现。 |
+| 执行轮次与重派 | 本期轮次恒为 1。已记录 UID 后，Job 失败或被外部删除都不重派。失败回写后归还额度，外部删除且没有结果时保留额度。尚未记录 UID 时，同名 Job 消失会让仍为 RUNNING 的任务重新执行，见[人工恢复](#人工恢复)。 |
+| 重启时修改运行秒数 | 平台按名称与三个归属标签认领未在删除中的旧 Job，不比较 spec。旧 Job 沿用原来的运行秒数和截止时间，继续占用原任务的额度。 |
+| 停机期间 Pod 被清理 | 详情保留停机前最后观测的 Pod 阶段和节点。任务已完成时仍可能显示 Pod Running，不影响任务状态、结束事件和额度。 |
+| 列举或监听失败 | `410 Expired` 后重新列举并恢复监听。`503` 等错误可能延迟同步，首次同步超时则启动失败。取消时直接列举失败会保留额度并重试。这些错误只在[模拟客户端](internal/k8s/observer_test.go)中验证过。 |
+| 周期对账与退避 | 启动时将 RUNNING 和取消中任务入队，首次列举也会为托管对象入队。之后每 60 秒扫描一次活动任务，worker 出错按 client-go 默认指数退避重试。观测延迟可能延后归还，重复对账不会重复归还。 |
+
+### 人工恢复
+
+下列两种情形都会保留额度，可能阻塞排队任务，不会因此超发。平台不会清理非托管对象。[客户端重启测试](docs/evidence/k8s-reconcile.md#客户端重启测试)验证了恢复顺序和反向操作的后果。**以下人工 PATCH 命令未在集群实测**，操作前须核对平台、集群上下文和命名空间。
+
+**已记录 UID，Job 被外部删除。** 如果任务仍是 `RUNNING`，且 Job 已消失或正在删除又没有终态条件，在控制台取消任务即可。平台清理残留的托管 Job 和删除保护，直接列举确认 Job、Pod 均已消失后变为 `CANCELED`，归还一次额度。若曾用 `--cascade=orphan` 删除 Job，需核对归属后手动删除残留的 Pod，即使它们已结束也会阻塞取消。
+
+**未记录 UID，同名 Job 已在删除中。** 创建后、记录 UID 前中断，停机超过运行秒数加 TTL（默认约 6 分钟）时可能遇到。此时 `execution.jobUid` 为 `null`，平台拒绝认领该 Job，持续退避重试。**必须先取消，再移除删除保护。顺序反了，Job 消失后平台会为仍处于 RUNNING 的任务重新创建 Job，再执行一次。**
+
+以下各步在同一个 Bash 中逐步执行，示例使用[本机 Kubernetes 模式](#本机-kubernetes-模式)的地址和配置。
+
+1. 将 `id` 换成任务 UUID，向平台发起取消。必须明确收到 HTTP **202**。请求失败或响应丢失时停止操作，可以幂等重发取消。仍在取消中时，重复请求返回 202 和 `changed=false`。
+
+   ```bash
+   id='<任务 UUID>'
+   url="http://127.0.0.1:8080/api/tasks/$id"
+   curl -sS -i -X POST "$url/cancel"
+   ```
+
+2. 收到 202 后，重新查询任务。只有 `id` 一致、`status` 为 `CANCELING`、`execution.jobUid` 仍为 `null` 时才能继续。查询失败、响应丢失或状态不符均须停止。重发取消后也要重新查询。
+
+   ```bash
+   curl -fsS "$url"
+   ```
+
+3. 核对 `execution.jobName` 与 Job 的 `metadata.name` 均为下方的 `job`，`deletionTimestamp` 非空。检查 `mini-ai-platform.io/` 下的三个标签，`managed-by` 为 `mini-ai-platform`，`task-id` 为该任务 UUID，`round` 为字符串 `1`。记录该对象的 `metadata.uid` 和 `mini-ai-platform.io/result-sync` 在 `metadata.finalizers` 中从 0 开始的下标。任一项不符或缺失就停止。
+
+   ```bash
+   job="mini-ai-t${id}-r1"
+   k=(kubectl --context kind-mini-ai-gate -n mini-ai-gate)
+   "${k[@]}" get job "$job" -o json
+   ```
+
+4. 填入上一步核对的 UID 和下标。JSON Patch 会先逐项校验，再只移除平台的保护项。若校验失败，停止并重新核对，保留其他控制器的 finalizer。
+
+   ```bash
+   job_uid='<刚核对的 Job UID>'
+   index='<保护项下标>'
+   "${k[@]}" patch job "$job" --type=json --patch-file=/dev/stdin <<PATCH
+   [
+     {"op":"test","path":"/metadata/uid","value":"$job_uid"},
+     {"op":"test","path":"/metadata/labels/mini-ai-platform.io~1managed-by","value":"mini-ai-platform"},
+     {"op":"test","path":"/metadata/labels/mini-ai-platform.io~1task-id","value":"$id"},
+     {"op":"test","path":"/metadata/labels/mini-ai-platform.io~1round","value":"1"},
+     {"op":"test","path":"/metadata/finalizers/$index","value":"mini-ai-platform.io/result-sync"},
+     {"op":"remove","path":"/metadata/finalizers/$index"}
+   ]
+   PATCH
+   ```
+
+5. 等待 Job 和关联 Pod 消失，再用 `curl -fsS "$url"` 确认任务已是 `CANCELED`。平台直接列举确认清空后才归还额度。即使原 Job 带 `Complete=True`，最终也按已取消记录。
+
+### 其他限制
+
 - **SQLite 轮询与写入并发读延迟（未测量）**：模拟模式的任务可靠性验证覆盖了单机并发完成/取消、事务回滚、重启恢复和四种植入缺陷，但未测量多客户端轮询与写入并发时的 SQLite 读延迟，也未覆盖进程强杀、断电、并发提交及 HTTP/页面层并发（见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)）。
   - **原因**　当前存储使用单连接 SQLite 简化写串行化。Kubernetes 模式的观测写入只在 Job、Pod 状态变化时发生，并由单个 worker 串行执行，写入频率有上限，因此不再安排这项实验。
   - **风险**　在大量历史任务和高频轮询叠加持续写入时，单连接可能抬高查询读延迟。

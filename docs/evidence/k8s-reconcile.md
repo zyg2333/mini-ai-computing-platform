@@ -1,13 +1,13 @@
 # Kubernetes 模式的重启对账
 
-[REQ-021](../requirements.md#5-深入方向--optional) 的[重启规格](../../.scratch/k8s-reconcile/spec.md)把“已记录 Job UID，平台停机期间任务结束”称为 S2。本文记录[工单 01](../../.scratch/k8s-reconcile/issues/01-restart-after-completion-during-downtime.md)的验收例 1、2。08K 是此前的[连续运行实验](k8s-dispatch.md)，09K 是本次重启实验。001–005 是本地运行编号。下文时间均为 UTC。
+[REQ-021](../requirements.md#5-深入方向--optional) 的[重启规格](../../.scratch/k8s-reconcile/spec.md)把“已记录 Job UID，平台停机期间任务结束”称为 S2。本文记录[工单 01](../../.scratch/k8s-reconcile/issues/01-restart-after-completion-during-downtime.md)的验收例 1、2 和[工单 02](../../.scratch/k8s-reconcile/issues/02-client-restart-tests-and-manual-recovery.md)的客户端重启测试。08K 是此前的[连续运行实验](k8s-dispatch.md)，09K 是本次重启实验。001–005 是本地运行编号。下文时间均为 UTC。
 
 ## 复跑
 
 在仓库根目录用 Bash 执行。按 [README 的本机 Kubernetes 模式](../../README.md#本机-kubernetes-模式)准备本地镜像、专用 kind 集群和独立的 `KUBECONFIG`，执行到 `scripts/kind/verify.sh`。不要同时运行其他平台或派发实验。重启实验只用 API，约需 6–7 分钟。客户端测试可单独执行，无需集群。
 
 ```bash
-go test -race ./internal/k8s -count=1 -run '^TestObserver(RecoversResultAfterDowntime|PatchesOnlyAfterCompletionCommits)$'
+go test -race ./internal/k8s -count=1 -run '^TestObserver(Restart.*|RecoversResultAfterDowntime|PatchesOnlyAfterCompletionCommits)$'
 node --test scripts/kind/platform-run.test.mjs
 
 run=$(date +%Y%m%d%H%M%S)
@@ -26,7 +26,22 @@ node scripts/kind/test-restart-replay.mjs "$report"
 
 ## 客户端重启测试
 
-验收例 1 通过。[Observer 测试](../../internal/k8s/restart_test.go)先让 2 GPU 的 A 记录 Job UID，4 GPU 的 B 因总量不足排队。在相同数据库文件上重建服务与 Observer，新 fake clientset 只有节点和同 UID 的 Job。Job 带删除时间戳和删除保护，没有 Pod。分别给定 `Complete=True` 和 `Failed=True`，后者保留 `DeadlineExceeded`。
+[Observer 测试](../../internal/k8s/restart_test.go)停止旧观测者，在同一 SQLite 文件上重建服务和 Observer，使用新的 fake clientset 表示停机后的集群。每组都通过[额度检查](../../internal/service/servicetest/invariants.go)，按 RUNNING 和取消中任务的申请量独立核对已放行额度，核对终态任务唯一的结束事件、轮次和归还量。以下用例均通过。
+
+| 验收例 | 测试 | 中断位置和重启后的观察 |
+|---|---|---|
+| 12 | `TestObserverRestartBeforeCreate` | 放行后尚未创建，集群为空。启动扫描触发一次创建，记录 UID 和一条 JOB_CREATED，额度不变。 |
+| 用户故事 9 | `TestObserverRestartClaimsExistingJob` | 创建后尚未记录 UID。同名 Job 归属吻合且未在删除中，平台记录原 UID 和一条 JOB_CREATED，没有创建请求。 |
+| 1 | `TestObserverRecoversResultAfterDowntime` | 已记录 UID，停机期间成功或因截止时间失败。先提交结果和排队任务的放行，再移除保护，详见下文。 |
+| 3 | `TestObserverRestartAfterResultCommit` | 已完成，尚未移除保护。无论是否已有删除时间戳，首次列举都触发一次校验 UID、归属标签和保护项位置的 PATCH。任务、事件和额度不变。 |
+| 4 | `TestObserverRestartRepeatedCompletion` | 首次处理完成结果后只归还一次，排队任务只放行一次。随后分别入队并等待三轮，SQLite 触发器拒绝目标任务行及事件表的增删改，未触发写入错误。各轮快照不变，全程一次 PATCH。 |
+| 5 | `TestObserverRestartDuringCancellation` | 取消中重启。即使 Job 已成功，仍以原 UID 为前置条件删除，再移除保护。只剩 Pod 时仍保留额度。若重启时两者已消失，启动扫描直接完成取消。 |
+| 6 | `TestObserverRestartAfterExternalDeletion` | 已记录 UID，Job 消失或正在删除且没有终态条件。经过一次周期扫描仍为 RUNNING。HTTP 取消返回 202，残留 Job 先删除再解除保护。最终已取消，全程没有创建请求。 |
+| 7、8 | `TestObserverRestartUnclaimedDeletingJob` | 未记录 UID，同名 Job 已在删除中且带成功条件。平台拒绝认领并退避重试。先取消再移除对象，任务最终已取消。先移除对象则创建新 UID 的 Job，额度不变，没有结束事件。 |
+
+测试用虚拟时间区分启动入队、退避和 60 秒周期扫描。例 5–7 在直接列举 Job、Pod 时检查任务仍为取消中，列举为空后才观察到已取消。例 7 在首次拒绝后推进 250 毫秒，期间没有新通知或手动入队，再次看到拒绝日志。收到取消后又观察到一次拒绝，此时仍无 UID 或 JOB_CREATED，也没有创建、删除或 PATCH 请求。fake clientset 不模拟垃圾回收和 finalizer，测试直接从对象跟踪器中移除对象，只验证[人工恢复顺序](../../README.md#人工恢复)，未实测人工 PATCH 命令。
+
+**验收例 1 的事务边界。** 先让 2 GPU 的 A 记录 Job UID，4 GPU 的 B 因总量不足排队。新 fake clientset 只有节点和同 UID 的 Job。Job 带删除时间戳和删除保护，没有 Pod。分别给定 `Complete=True` 和 `Failed=True`，后者保留 `DeadlineExceeded`。
 
 在写 B 的放行事件时注入 SQLite 故障，两组中 A 的结果和 B 的放行都回滚，集群只收到列举和监听请求。自动重试后，A 只有一条结束事件，归还第 1 轮的 2 GPU，B 在相同时间放行一次。fake 收到 PATCH 时，从服务已经可以读到 A 的终态和 B 的 RUNNING。两组都只收到一次移除删除保护的 PATCH，核对了 UID、归属标签和保护项。故障前后及重试后均以任务状态和事件独立核对额度。
 
@@ -81,4 +96,4 @@ node scripts/kind/test-restart-replay.mjs "$report"
 2. **回写和删除的观察顺序，通过。** 从拉起进程算起，约 123 毫秒记录结果，131 毫秒收到删除通知，160 毫秒从 HTTP 读到已完成，均在 30 秒内。`A.empty.json` 确认清空。没有单独的解除保护通知。通知时间只表明观察与预期顺序一致。严格的先提交、再 PATCH 由[验收例 1](#客户端重启测试)和 [08K 的故障注入测试](../../internal/k8s/result_test.go)验证，后者在写结束事件时制造失败并检查保护仍在。
 3. **额度只归还一次且可再用，通过。** A 的 `completed.json` 与清理 B 后的 `final.json` 都只有一条 JOB_CREATED 和一条 COMPLETED，`details.released` 为 `{"round":1,"gpus":4}`。B 的 `promoted.json` 和 `canceled.json` 均只有一次 ADMITTED，时间与 A 结束完全相同。初始、停机前、重启就绪、确认 B 放行、取消清理后，已放行额度依次为 0、4、4、4、0，与各时刻 RUNNING 和取消中任务的申请量之和一致。
 
-[REQ-021](../requirements.md#5-深入方向--optional) 部分完成。集群只验证了这一处中断。A 的 Pod 在停机期间已被清理，重启后的详情仍显示停机前最后观察到的 Running，任务状态已是 COMPLETED。停机期间失败只做了客户端测试。创建前、创建后尚未记录 UID、终态提交后尚未移除保护、取消清理中等其他崩溃点尚无集群证据，也未在 kind 上验证平台同名认领、外部删除和取消与完成竞争。
+[REQ-021](../requirements.md#5-深入方向--optional) 已完成，[有已知限制](../../README.md#kubernetes-执行模式的限制)。集群只验证了这一处中断。A 的 Pod 在停机期间已被清理，重启后的详情仍显示停机前最后观察到的 Running，任务状态已是 COMPLETED。停机期间失败、其他崩溃点、平台同名认领和外部删除只有客户端测试。取消与完成竞争由[单进程 SQLite 并发测试](../../internal/service/quota_cancellation_test.go)验证。
