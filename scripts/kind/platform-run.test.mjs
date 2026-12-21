@@ -25,13 +25,17 @@ for (const received of [29996, 30000, 30001]) {
 }
 
 test("external deletion records a conflict without weakening ordinary cancellation", async t => {
-    const body = { code: "STATE_CONFLICT", details: { taskId: "D", operation: "cancel", status: "FAILED" } };
+    const taskId = "00000000-0000-4000-8000-000000000004";
+    const body = {
+        code: "STATE_CONFLICT", message: "状态冲突，任务当前为 FAILED，无法取消",
+        details: { taskId, operation: "cancel", status: "FAILED" },
+    };
     t.mock.method(globalThis, "fetch", async () => Response.json(body, { status: 409 }));
     let recorded;
     t.mock.method(fs, "writeFileSync", (_, data) => { recorded = JSON.parse(data); });
     const api = platformAPI("http://localhost");
-    await assert.rejects(api.cancel("D", "cancel"), /STATE_CONFLICT/);
-    const attempt = await api.tryCancel("D", "D.cancel");
+    await assert.rejects(api.cancel(taskId, "cancel"), /STATE_CONFLICT/);
+    const attempt = await api.tryCancel(taskId, "D.cancel");
     assert.deepEqual(attempt, recorded);
     assert.equal(attempt.code, 409);
     assert.deepEqual(attempt.body, body);

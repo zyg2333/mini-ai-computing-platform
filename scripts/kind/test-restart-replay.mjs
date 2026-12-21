@@ -1,6 +1,7 @@
 // Run with a completed test-restart.sh report. Never mutate original evidence.
+import assert from "node:assert/strict";
 import test from "node:test";
-import { hasTask, json } from "./platform-evidence.mjs";
+import { hasTask, json, lines } from "./platform-evidence.mjs";
 import { replay } from "./replay.mjs";
 
 const check = replay.bind(null, "scripts/kind/check-restart.mjs");
@@ -8,6 +9,14 @@ test("original evidence passes", t => check(t));
 
 function rejects(description, change, reason = /AssertionError/) {
     test(description, t => check(t, change, reason));
+}
+
+function corrupt(file, change) {
+    return ({ json, save }) => {
+        const sample = json(file);
+        change(sample);
+        save(file, sample);
+    };
 }
 
 // Reports recorded before the S1 experiment contain only A and B.
@@ -56,14 +65,6 @@ if (hasTask("C")) {
         });
         changeEnd(report, running.start);
     }, /insufficient evidence: C endedAt/);
-
-    function corrupt(file, change) {
-        return ({ json, save }) => {
-            const sample = json(file);
-            change(sample);
-            save(file, sample);
-        };
-    }
 
     for (const key of ["task", "JOB_CREATED", "POD_STARTED"]) {
         rejects("wrong row count for " + key, corrupt("C.injected", s => { s.changes[key] = 0; }), /invalid injection/);
@@ -375,17 +376,13 @@ rejects("Pod DELETED before termination", report => {
     changeDeletion(report, "pods", e => { e.time = report.json("stopped").time; });
 });
 
-function changeD(file, mutate) {
-    return ({ json, save }) => {
-        const sample = json("D." + file);
-        mutate(sample);
-        save("D." + file, sample);
-    };
-}
+const external = hasTask("D");
+const accepted = external && json("D.cancel").code === 202;
 
-if (hasTask("D")) {
+if (external) {
+    rejects("D observed quota from an unrelated endpoint", corrupt("D.observed.quota", s => { s.path = "other"; }));
     rejects("missing all external deletion snapshots", ({ omit }) => omit(/^D\./), /D.json/);
-    rejects("D deleted without protection", changeD("before", s => {
+    rejects("D deleted without protection", corrupt("D.before", s => {
         s.items.find(o => o.kind === "Job").metadata.finalizers = [];
     }));
     rejects("D replacement hidden by a changed task label", ({ json, edit }) => {
@@ -397,73 +394,87 @@ if (hasTask("D")) {
             entries.push(extra);
         });
     });
-    rejects("D deletion in foreground", changeD("delete", s => { s.args[3] = "--cascade=foreground"; }));
-    rejects("D wrong task in post-delete snapshot", changeD("observed.task", s => { s.body.id = "other"; }));
-    rejects("D inconsistent post-delete Job observation", changeD("observed", s => {
+    rejects("D deletion in foreground", corrupt("D.delete", s => { s.args[3] = "--cascade=foreground"; }));
+    rejects("D wrong task in post-delete snapshot", corrupt("D.observed.task", s => { s.body.id = "other"; }));
+    rejects("D inconsistent post-delete Job observation", corrupt("D.observed", s => {
         s.items.push({ kind: "Job", metadata: { resourceVersion: "unknown" } });
     }));
-    rejects("D mismatched GPU return", changeD("final", s => {
+    rejects("D mismatched GPU return", corrupt("D.final", s => {
         s.body.events.find(e => e.kind === s.body.status).details.released.gpus = 4;
     }));
-    rejects("D quota not released", changeD("final.quota", s => {
+    rejects("D quota not released", corrupt("D.final.quota", s => {
         Object.assign(s.body, { admitted: 2, remaining: 4 });
     }));
-    rejects("D returned quota twice", changeD("final", s => {
+    rejects("D returned quota twice", corrupt("D.final", s => {
         s.body.events.push(s.body.events.find(e => e.kind === s.body.status));
     }));
 }
 
-if (hasTask("D") && json("D.observed.task").body.status === "RUNNING") {
-    rejects("D released quota before cancellation or result", changeD("observed.quota", s => {
+if (external && json("D.observed.task").body.status === "RUNNING") {
+    rejects("D released quota before cancellation or result", corrupt("D.observed.quota", s => {
         Object.assign(s.body, { admitted: 0, remaining: 6 });
     }));
 }
 
-if (hasTask("D") && json("D.cancel").code === 202) {
+function delayNotice(kind, milliseconds) {
+    return ({ json, lines, edit }) => {
+        const id = json("D").body.id;
+        const first = lines("poll").find(e => e.body.id === id && e.body.status === "CANCELED");
+        edit(kind, entries => {
+            const gone = entries.findLast(e => e.object.metadata.labels["mini-ai-platform.io/task-id"] === id);
+            gone.time = new Date(Date.parse(first.time) + milliseconds).toISOString();
+        });
+    };
+}
+
+if (accepted) {
+    rejects("D cancellation identifies another Job", corrupt("D.cancel", s => { s.body.task.execution.jobName = "other"; }));
     for (const kind of ["jobs", "pods"]) {
-        rejects("D CANCELED observed before " + kind + " deletion", ({ json, lines, edit }) => {
-            const id = json("D").body.id;
-            const first = lines("poll").find(e => e.body.id === id && e.body.status === "CANCELED");
-            edit(kind, entries => {
-                const gone = entries.findLast(e => e.object.metadata.labels["mini-ai-platform.io/task-id"] === id);
-                gone.time = new Date(Date.parse(first.time) + 1).toISOString();
-            });
-        }, /insufficient evidence: D CANCELED/);
+        rejects("D CANCELED observed before " + kind + " deletion", delayNotice(kind, 1),
+            /insufficient evidence: D CANCELED/);
     }
     for (const kind of ["Job", "Pod"]) {
-        rejects("D " + kind + " still present after cancellation", changeD("empty", s => { s.items.push({ kind }); }));
+        rejects("D " + kind + " still present after cancellation", corrupt("D.empty", s => { s.items.push({ kind }); }));
     }
-    rejects("D cancel accepted with a different task", changeD("cancel", s => { s.body.task.id = "other"; }));
-    rejects("D no cancellation decision", changeD("final", s => {
+    rejects("D cancel accepted with a different task", corrupt("D.cancel", s => { s.body.task.id = "other"; }));
+    rejects("D no cancellation decision", corrupt("D.final", s => {
         s.body.events = s.body.events.filter(e => e.kind !== "CANCEL_REQUESTED");
     }));
+    rejects("D ended after first CANCELED response", ({ json, edit, save }) => {
+        const final = json("D.final");
+        edit("poll", entries => {
+            const first = entries.find(e => e.body.id === final.body.id && e.body.status === "CANCELED");
+            const late = new Date(Date.parse(first.time) + 1).toISOString();
+            for (const task of [first.body, final.body]) {
+                task.endedAt = task.events.find(e => e.kind === "CANCELED").occurredAt = late;
+            }
+        });
+        save("D.final", final);
+    });
     rejects("D never reached CANCELED", ({ json, edit }) => {
         const id = json("D").body.id;
         edit("poll", entries => {
             entries.splice(entries.findIndex(e => e.body.id === id && e.body.status === "CANCELED"), 1);
         });
     });
-    test("D notification after endedAt but by first CANCELED is sufficient", t => check(t, ({ json, edit, lines }) => {
-        const id = json("D").body.id;
-        const first = lines("poll").find(e => e.body.id === id && e.body.status === "CANCELED");
-        edit("jobs", entries => {
-            entries.findLast(e => e.object.metadata.labels["mini-ai-platform.io/task-id"] === id).time = first.time;
-        });
-    }));
-    test("D cancellation wins despite a Job result", t => check(t, report => {
-        addCondition(report, { type: "Complete", status: "True", lastTransitionTime: report.json("D.cancel").time });
-    }));
+    test("D notification after endedAt but by first CANCELED is sufficient", t => check(t, delayNotice("jobs", 0)));
+    test("D cancellation wins despite a Job result", t => check(t, report => setJobResult(report, "Complete")));
 }
 
-function addCondition({ json, edit }, condition) {
+// A valid 202 report may already contain an uncommitted terminal condition.
+// Keep the direct read and every watched version consistent when changing it.
+function setJobResult({ json, edit, save }, type, reason) {
     const uid = json("D.final").body.execution.jobUid;
-    edit("jobs", entries => {
-        for (const e of entries) {
-            if (e.object.metadata.uid === uid && e.time >= condition.lastTransitionTime) {
-                e.object.status.conditions = [condition];
-            }
-        }
-    });
+    const condition = { type, status: "True", reason, lastTransitionTime: json("D.delete").start };
+    function update(job) {
+        if (job.metadata.uid !== uid) return;
+        const existing = job.status?.conditions?.some(c => ["Complete", "Failed"].includes(c.type) && c.status === "True");
+        if (job.metadata.deletionTimestamp || existing) job.status.conditions = [condition];
+    }
+    edit("jobs", entries => entries.forEach(e => update(e.object)));
+    const observed = json("D.observed");
+    observed.items.forEach(update);
+    save("D.observed", observed);
 }
 
 // Simulate a result committing between the last RUNNING read and the
@@ -473,35 +484,42 @@ function resultFirst(report, status) {
     const cancel = json("D.cancel");
     const final = json("D.final");
     const task = final.body;
-    const condition = { type: status === "FAILED" ? "Failed" : "Complete", status: "True", lastTransitionTime: cancel.start };
     task.events = task.events.filter(e => e.kind !== "CANCEL_REQUESTED");
     const end = task.events.find(e => e.kind === "CANCELED");
     task.status = end.kind = status;
     task.endedAt = end.occurredAt = cancel.start;
-    if (status === "FAILED") condition.reason = task.execution.failureReason = end.details.reason = "DeadlineExceeded";
+    if (status === "FAILED") task.execution.failureReason = end.details.reason = "BackoffLimitExceeded";
     save("D.final", final);
     cancel.code = 409;
-    cancel.body = { code: "STATE_CONFLICT", details: { taskId: task.id, operation: "cancel", status } };
+    cancel.body = {
+        code: "STATE_CONFLICT", message: "状态冲突，任务当前为 " + status + "，无法取消",
+        details: { taskId: task.id, operation: "cancel", status },
+    };
     save("D.cancel", cancel);
     omit(/^D\.(empty|cancel\.quota)\.json$/);
     edit("poll", entries => {
         const index = entries.findIndex(e => e.body.id === task.id && e.body.status !== "RUNNING");
         entries.splice(index);
     });
-    addCondition(report, condition);
+    setJobResult(report, status === "FAILED" ? "Failed" : "Complete", end.details.reason);
 }
 
-if (hasTask("D") && json("D.cancel").code === 202) {
+if (accepted) {
     for (const status of ["COMPLETED", "FAILED"]) {
         test("D result first " + status, t => check(t, report => resultFirst(report, status)));
         rejects("D result first " + status + " without 409", report => {
             resultFirst(report, status);
-            changeD("cancel", s => { s.code = 202; })(report);
+            corrupt("D.cancel", s => { s.code = 200; })(report);
         });
     }
+    rejects("D result first contradicts a canceled poll", report => {
+        const sample = report.lines("poll").find(e => e.body.name === "D" && e.body.status === "CANCELED");
+        resultFirst(report, "COMPLETED");
+        report.edit("poll", entries => entries.push(sample));
+    });
     rejects("D outcome disagrees with Job", report => {
         resultFirst(report, "FAILED");
-        addCondition(report, { type: "Complete", status: "True", lastTransitionTime: report.json("D.cancel").start });
+        setJobResult(report, "Complete");
     });
     test("D result already observed when canceling", t => check(t, report => {
         resultFirst(report, "COMPLETED");
@@ -509,8 +527,45 @@ if (hasTask("D") && json("D.cancel").code === 202) {
         const final = report.json("D.final");
         final.body.endedAt = final.body.events.find(e => e.kind === "COMPLETED").occurredAt = at;
         report.save("D.final", final);
-        changeD("observed.task", s => { s.body = final.body; })(report);
-        changeD("observed.quota", s => { s.body = report.json("D.final.quota").body; })(report);
-        addCondition(report, { type: "Complete", status: "True", lastTransitionTime: at });
+        corrupt("D.observed.task", s => { s.body = final.body; })(report);
+        corrupt("D.observed.quota", s => { s.body = report.json("D.final.quota").body; })(report);
     }));
+}
+
+if (external) {
+    const list = json("D.observed");
+    for (const object of list.items) {
+        const stream = lines(object.kind === "Job" ? "jobs" : "pods").filter(e => e.object.metadata.uid === object.metadata.uid);
+        if (stream.some(e => e.object.metadata.managedFields?.some(f => Date.parse(f.time) > Date.parse(list.time)))) {
+            rejects("D missing still present " + object.kind, corrupt("D.observed", s => {
+                s.items = s.items.filter(o => o.metadata.uid !== object.metadata.uid);
+            }));
+        }
+        if (object.kind !== "Pod") continue;
+        const version = object.metadata.resourceVersion;
+        const original = json("D.before").items.some(o => o.metadata.resourceVersion === version);
+        if (!original && object.status.containerStatuses?.some(c => c.name === "task" && c.state.running)) {
+            test("D deleting Pod can still have a running container", t => {
+                const output = check(t, ({ json, edit, save }) => {
+                    const observed = json("D.observed");
+                    const mark = pod => { pod.metadata.deletionTimestamp = observed.start; };
+                    mark(observed.items.find(o => o.metadata.resourceVersion === version));
+                    save("D.observed", observed);
+                    edit("pods", events => mark(events.find(e => e.object.metadata.resourceVersion === version).object));
+                });
+                assert.match(output, /Pod running true deleting true/);
+            });
+        }
+        const pending = stream.find(e => e.object.status.phase === "Pending");
+        const future = stream.find(e => e.object.status.containerStatuses?.some(c =>
+            Date.parse(c.state.terminated?.finishedAt) > Date.parse(list.time)));
+        for (const [label, version] of [["stale", pending], ["future", future]]) {
+            if (!version || version.object.metadata.resourceVersion === object.metadata.resourceVersion) continue;
+            rejects("D " + label + " Pod in post-delete snapshot", corrupt("D.observed", s => {
+                const replacement = structuredClone(version.object);
+                delete replacement.metadata.managedFields;
+                s.items[s.items.findIndex(o => o.metadata.uid === object.metadata.uid)] = replacement;
+            }));
+        }
+    }
 }

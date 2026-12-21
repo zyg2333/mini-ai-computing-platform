@@ -19,9 +19,14 @@ export function controlledBy(pod, jobUID) {
     return pod.metadata.ownerReferences?.some(ref => ref.controller && ref.uid === jobUID);
 }
 
+// A deletion timestamp can precede container shutdown by the grace period.
+export function containerRunningState(pod, name) {
+    return pod.status.containerStatuses?.find(c => c.name === name)?.state?.running;
+}
+
 export function runningContainer(pod, name) {
     if (pod?.status?.phase !== "Running" || pod.metadata.deletionTimestamp) return;
-    return pod.status.containerStatuses?.find(c => c.name === name)?.state?.running;
+    return containerRunningState(pod, name);
 }
 
 export function blockerStartedAt(pod) {

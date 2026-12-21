@@ -31,4 +31,5 @@ export function replay(checker, t, mutate, reason) {
     const result = spawnSync(process.execPath, [checker, dir], { encoding: "utf8" });
     assert.equal(result.status, reason ? 1 : 0, result.stdout + result.stderr);
     if (reason) assert.match(result.stderr, reason);
+    return result.stdout;
 }

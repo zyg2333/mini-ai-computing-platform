@@ -1,6 +1,6 @@
 // Replay restart evidence without a cluster, server or database.
 import assert from "node:assert/strict";
-import { controlledBy, runningContainer, worker } from "./design-pod.mjs";
+import { containerRunningState, controlledBy, runningContainer, worker } from "./design-pod.mjs";
 import { resultSync } from "./job-patch.mjs";
 import {
     ended, event, hasTask, json, lines, quota, read, response, single, singleUIDHistory, submission, time, watchEventsForTask,
@@ -410,12 +410,35 @@ function checkExternalDeletion() {
     const final = response("D.final");
     assert.ok(["CANCELED", "COMPLETED", "FAILED"].includes(final.status));
     ended(final.status, id, 2, final);
-
     assert.ok(time(final.endedAt) <= time(json("D.final").time));
     checkTransitionQuota("D.observed.quota", final, observed.status === "RUNNING");
     checkQuota("D.final.quota", final);
     if (final.status === "CANCELED") checkExternalCancellation(id, final, watch);
     else checkExternalResult(id, final, observed, watch.jobs);
+}
+
+function writtenAfter(object, timestamp) {
+    const limit = time(timestamp);
+    const finished = object.status?.containerStatuses?.some(c => Date.parse(c.state.terminated?.finishedAt) > limit);
+    return finished || Date.parse(terminal(object)?.lastTransitionTime) > limit ||
+        object.metadata.managedFields?.some(field => Date.parse(field.time) > limit);
+}
+
+function checkDirectSnapshot(list, id, history) {
+    assert.equal(list.id, id);
+    for (const item of list.items) {
+        const stream = history.filter(e => e.object.metadata.uid === item.metadata.uid);
+        const index = stream.findIndex(e => e.type !== "DELETED" &&
+            e.object.metadata.resourceVersion === item.metadata.resourceVersion);
+        assert.ok(index >= 0, "missing watched version of " + item.kind);
+        // A newer version already received before the request makes this
+        // snapshot stale. The converse need not hold when delivery lags.
+        assert.ok(!stream.slice(index + 1).some(e => time(e.time) < time(list.start)), "stale D " + item.kind);
+        const copy = structuredClone(stream[index].object);
+        assert.ok(!writtenAfter(copy, list.time), "future D " + item.kind);
+        delete copy.metadata.managedFields; // omitted by kubectl get
+        assert.deepEqual(item, copy);
+    }
 }
 
 function checkExternalWatch(id, uid) {
@@ -440,22 +463,31 @@ function checkExternalWatch(id, uid) {
         assert.ok(active.has(key));
         if (type === "DELETED") active.delete(key);
     }
+    assert.equal(active.size, 0, "D Pod deletion missing");
+    assert.equal(single(jobs.filter(e => e.type === "DELETED")), jobs.at(-1));
+    const until = time(json("watched").until);
+    assert.ok(until >= time(json("D.final.quota").time));
+    for (const stream of [jobs, pods]) assert.ok(time(stream.at(-1).time) <= until);
+    checkDeletionSnapshots(id, name, jobs, pods);
+    return { jobs, pods };
+}
+
+function checkDeletionSnapshots(id, name, jobs, pods) {
     const before = json("D.before");
     const deletion = json("D.delete");
     const observed = json("D.observed");
     inOrder("D.running", "D.running.quota", before, deletion, observed, "D.observed.quota", "D.observed.task", "D.cancel");
     assert.deepEqual(deletion.args, ["delete", "job", name, "--cascade=background", "--wait=false"]);
-    for (const list of [before, observed]) {
-        assert.equal(list.id, id);
-        for (const item of list.items) {
-            const stream = item.kind === "Job" ? jobs : pods;
-            const seen = stream.find(e => e.type !== "DELETED" && e.object.metadata.resourceVersion === item.metadata.resourceVersion);
-            assert.ok(seen, "missing watched version of " + item.kind);
-            // kubectl get omits managedFields from the raw API object.
-            const copy = structuredClone(seen.object);
-            delete copy.metadata.managedFields;
-            assert.deepEqual(item, copy);
-        }
+    const history = [...jobs, ...pods];
+    checkDirectSnapshot(before, id, history);
+    checkDirectSnapshot(observed, id, history);
+    for (const item of before.items) {
+        const key = item.metadata.uid;
+        if (observed.items.some(o => o.metadata.uid === key)) continue;
+        // A later server write to this UID rules out disappearance, even
+        // when the independent watch delivered its notifications late.
+        assert.ok(!history.some(e => e.object.metadata.uid === key && writtenAfter(e.object, observed.time)),
+            "D missing live " + item.kind);
     }
     const original = single(before.items.filter(o => o.kind === "Job"));
     assert.ok(!terminal(original) && !original.metadata.deletionTimestamp && original.metadata.finalizers?.includes(resultSync));
@@ -465,14 +497,10 @@ function checkExternalWatch(id, uid) {
     assert.ok(marker.object.metadata.finalizers?.includes(resultSync));
     const current = observed.items.find(o => o.kind === "Job");
     if (current) assert.ok(current.metadata.deletionTimestamp);
-    const running = observed.items.some(o => o.kind === "Pod" && runningContainer(o, "task"));
-    console.log("D before cancel", uid, "Pod running", running, "Job", current ? terminal(current)?.type ?? "nonterminal" : "absent");
-    assert.equal(active.size, 0, "D Pod deletion missing");
-    assert.equal(single(jobs.filter(e => e.type === "DELETED")), jobs.at(-1));
-    const until = time(json("watched").until);
-    assert.ok(until >= time(json("D.final.quota").time));
-    for (const stream of [jobs, pods]) assert.ok(time(stream.at(-1).time) <= until);
-    return { jobs, pods };
+    const running = observed.items.some(o => o.kind === "Pod" && containerRunningState(o, "task"));
+    const deleting = observed.items.some(o => o.kind === "Pod" && o.metadata.deletionTimestamp);
+    console.log("D before cancel", original.metadata.uid, "Pod running", running, "deleting", deleting,
+        "Job", current ? terminal(current)?.type ?? "nonterminal" : "absent");
 }
 
 function checkExternalCancellation(id, final, { jobs, pods }) {
@@ -483,6 +511,8 @@ function checkExternalCancellation(id, final, { jobs, pods }) {
     assert.equal(task.status, "CANCELING");
     assert.equal(task.requestedGpus, 2);
     assert.equal(task.execution.jobUid, final.execution.jobUid);
+    assert.equal(task.execution.jobName, final.execution.jobName);
+    assert.equal(task.execution.round, 1);
     assert.equal(task.endedAt, null);
     const requested = event(final, "CANCEL_REQUESTED");
     assert.ok(time(cancel.start) <= time(requested.occurredAt) && time(requested.occurredAt) <= time(cancel.time));
@@ -490,9 +520,11 @@ function checkExternalCancellation(id, final, { jobs, pods }) {
     checkActive(response("D.observed.task"), "RUNNING");
     const samples = polls.filter(e => e.body.id === id && time(e.start) >= time(cancel.time));
     inOrder(cancel, "D.cancel.quota", ...samples, "D.empty", "D.final", "D.final.quota");
-    const first = samples.at(-1);
+    const first = samples.find(e => e.body.status === "CANCELED");
     assert.ok(first && time(first.time) <= time(cancel.time) + 30000, "D cancellation did not converge");
+    assert.equal(first, samples.at(-1), "polling must stop at first CANCELED");
     assert.equal(ended("CANCELED", id, 2, first.body).endedAt, final.endedAt);
+    assert.ok(time(final.endedAt) <= time(first.time), "D ended after the first CANCELED response");
     for (const sample of samples.slice(0, -1)) {
         checkActive(sample.body, "CANCELING");
         assert.ok(time(sample.start) <= time(final.endedAt));
@@ -521,6 +553,7 @@ function checkTransitionQuota(file, final, stillActive) {
 function checkExternalResult(id, final, observed, jobs) {
     const conflict = response("D.cancel", 409);
     assert.equal(conflict.code, "STATE_CONFLICT");
+    assert.ok(conflict.message);
     assert.deepEqual(conflict.details, { taskId: id, operation: "cancel", status: final.status });
     assert.ok(!final.events.some(e => e.kind === "CANCEL_REQUESTED"));
     const end = time(final.endedAt);
@@ -548,10 +581,18 @@ function checkExternalResult(id, final, observed, jobs) {
 function checkExternalSamples(id, running) {
     const cancel = json("D.cancel");
     const path = "tasks/" + id;
+    const quotas = ["D.running.quota", "D.observed.quota", "D.final.quota"];
+    if (cancel.code === 202) quotas.push("D.cancel.quota");
+    for (const file of quotas) {
+        const sample = json(file);
+        assert.equal(sample.method, "GET");
+        assert.equal(sample.path, "cluster");
+    }
     assert.equal(cancel.method, "POST");
     assert.equal(cancel.path, path + "/cancel");
     const samples = polls.filter(e => e.body.id === id || e.body.name === "D");
     const before = samples.filter(e => time(e.start) < time(cancel.time));
+    if (cancel.code === 409) assert.equal(samples.length, before.length, "unexpected D poll after conflict");
     inOrder("final.quota", "D", ...before, "D.running");
     inOrder(cancel, "D.final", "D.final.quota");
     for (const { body } of before) checkActive(body, "RUNNING");

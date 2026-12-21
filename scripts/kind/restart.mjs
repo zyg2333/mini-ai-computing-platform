@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { closeSync, openSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { controlledBy, createPodTracker, runningContainer } from "./design-pod.mjs";
+import { containerRunningState, controlledBy, createPodTracker, runningContainer } from "./design-pod.mjs";
 import { resultSync } from "./job-patch.mjs";
 import {
     checkWatches, kubectl, log, namespace, now, objects, observe, platformAPI, prefix, receivedAt, report, save, stopWatches, taskKey, wait,
@@ -166,12 +166,16 @@ async function externalDeletion(api, jobs, pods, trackers) {
     const observeUntil = Date.now() + 5000;
     await wait("D deletion visible and Pod stopped, Job terminal or observation window elapsed", Date.now() + 15000, () => {
         const { type, object } = jobs.get(id);
+        const pod = pods.get(id);
         return type === "DELETED" || (object.metadata.deletionTimestamp &&
-            (!runningContainer(pods.get(id).object, "task") || Date.now() >= observeUntil ||
+            (pod.type === "DELETED" || !containerRunningState(pod.object, "task") || Date.now() >= observeUntil ||
              object.status?.conditions?.some(c => ["Complete", "Failed"].includes(c.type) && c.status === "True")));
     });
     const observed = snapshot(id, "D.observed");
-    log("D after external deletion", observed.map(o => [o.kind, o.status?.phase, o.status?.conditions]));
+    log("D after external deletion", observed.map(o => ({
+        kind: o.kind, deleting: !!o.metadata.deletionTimestamp,
+        ...(o.kind === "Pod" ? { running: !!containerRunningState(o, "task") } : { conditions: o.status?.conditions ?? [] }),
+    })));
     await api.quota("D.observed.quota");
     await api.detail(id, "D.observed.task");
     const attempt = await api.tryCancel(id, "D.cancel");
