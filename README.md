@@ -1,6 +1,6 @@
 # Mini AI Computing Platform
 
-轻量级 GPU 任务管理与调度平台，采用 Go 模块化单体、SQLite 本地持久化与 React 控制台，可在普通开发机上无需真实 GPU 或 Kubernetes 集群复现任务提交、单节点 GPU 槽位分配、排队恢复、并发终态一致性与离线调度基准。另提供可选的 Kubernetes 执行模式，在本机 kind 集群上按额度放行任务、派发 Job，并回写结果和处理取消，重启对账尚未验证。
+轻量级 GPU 任务管理与调度平台，采用 Go 模块化单体、SQLite 本地持久化与 React 控制台，可在普通开发机上无需真实 GPU 或 Kubernetes 集群复现任务提交、单节点 GPU 槽位分配、排队恢复、并发终态一致性与离线调度基准。另提供可选的 Kubernetes 执行模式，在本机 kind 集群上按额度放行任务、派发 Job，并回写结果和处理取消。对于停机期间成功结束的任务，已在 kind 上验证[重启后回写结果和归还额度](docs/evidence/k8s-reconcile.md)。
 
 ![Mini AI Computing Platform 主界面：默认拓扑下 A、B 运行中，C 因总量不足排队](docs/images/console-overview.png)
 
@@ -19,7 +19,7 @@
 | 自动化测试 | 已完成 | [验证对照表](docs/verification.md) · [测试方法](#测试方法) · [CI 工作流](.github/workflows/ci.yml) · [任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) | REQ-007、REQ-018、REQ-019 |
 | Kubernetes 设计说明 | 已完成 | [Kubernetes 设计说明摘要与分工图](docs/k8s-design.md#摘要) · [独立 Job YAML](docs/k8s-design.md#独立示例) | REQ-008 |
 | AI 使用说明 | 已完成 | [AI 使用说明](docs/ai-usage.md) | REQ-011 |
-| 选定的深入方向（Kubernetes 执行模式） | 进行中 | [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md) · [平台 kind 实测](docs/evidence/k8s-dispatch.md)（派发、回写、取消已验证，重启对账未验证） | REQ-021 |
+| 选定的深入方向（Kubernetes 执行模式） | 部分完成 | [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md) · [平台 kind 实测](docs/evidence/k8s-dispatch.md) · [停机期间结束的重启实测](docs/evidence/k8s-reconcile.md) | REQ-021 |
 
 ## 快速开始
 
@@ -69,7 +69,7 @@ scripts/kind/setup-gpu.sh
 scripts/kind/verify.sh
 ```
 
-先用 `scripts/kind/test-dispatch.sh "$(date +%Y%m%d%H%M%S)"` [复跑完整实验](docs/evidence/k8s-dispatch.md)。脚本打印临时网址，打开它可以看到任务运行、完成、因等待超时失败和取消。脚本要求命名空间内没有平台托管对象，运行约 6 分钟。手动试用时单独启动平台，使用独立的 K 模式数据库。
+先用 `scripts/kind/test-dispatch.sh "$(date +%Y%m%d%H%M%S)"` [复跑派发、回写与取消](docs/evidence/k8s-dispatch.md)。脚本打印临时网址，打开它可以看到任务运行、完成、因等待超时失败和取消。脚本要求命名空间内没有平台托管对象，运行约 6 分钟。待脚本退出后，可单独[复跑重启对账](docs/evidence/k8s-reconcile.md#复跑)。手动试用时单独启动平台，使用独立的 K 模式数据库。
 
 ```bash
 .local/bin/platform --mode=k8s --kube-context=kind-mini-ai-gate --namespace=mini-ai-gate \
@@ -129,6 +129,7 @@ flowchart LR
 | `node scripts/task-reliability.mjs` | 在临时工作树中复跑四种植入缺陷实验（约 9 分钟），见[任务可靠性验证证据](docs/evidence/task-reliability.md) | Git、Go、Node.js、CGO 及 C 编译器；无需前端依赖、浏览器或集群 |
 | `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-design.sh "$(date +%Y%m%d%H%M%S)"` | 在本地专用 kind 集群上复跑 Job 截止时间、终止宽限与删除保护实验（约 9 分钟），先按[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md#从零复跑)建群，见[Job 集群实验证据](docs/evidence/k8s-design.md#环境与复跑) | Docker、kind、kubectl（专用 `kind-mini-ai-gate` 上下文）、Node.js、Bash |
 | `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-dispatch.sh "$(date +%Y%m%d%H%M%S)"` | 在本地专用 kind 集群上以 Kubernetes 模式和临时数据库启动平台，通过 HTTP 复跑额度放行、派发、成功回写、等待超时失败和取消（约 6 分钟）。要求命名空间内没有平台托管对象，先按[本机 Kubernetes 模式](#本机-kubernetes-模式)建群并执行 `make build`，离线核对与重放命令见[平台 kind 实测](docs/evidence/k8s-dispatch.md#复跑) | Docker、kind、kubectl（专用 `kind-mini-ai-gate` 上下文）、Go、Node.js、Bash |
+| `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-restart.sh "$(date +%Y%m%d%H%M%S)"` | 按[本机 Kubernetes 模式](#本机-kubernetes-模式)准备专用集群，单独运行。脚本强制中断临时平台，待 Job 完成、TTL 到期后在同一数据库上重启，核对回写、额度和排队任务放行（约 6–7 分钟）。见[重启实测](docs/evidence/k8s-reconcile.md#复跑) | Docker、kind、kubectl（专用 `kind-mini-ai-gate` 上下文）、Go、Node.js、Bash |
 
 [CI 工作流](.github/workflows/ci.yml) 在每次 PR 和推送到 `main` 时依次执行 `make deps`、`make check`、`make smoke`、`npm --prefix web run e2e:install`、`make e2e`、`make image` 和 `make smoke-image`，无需 Kubernetes 集群。更多命令见 `make help` 和[使用指南](docs/guide.md#数据库重置与日常维护)。
 
@@ -154,7 +155,7 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 
 ## Kubernetes 设计
 
-[Kubernetes 设计说明](docs/k8s-design.md#摘要)在开篇摘要中简答 REQ-008 的五个问题并给出平台与 `kube-scheduler` 分工图，正文附详细说明及与 `internal/jobmanifest` 金标准逐字节核对的[独立 Job YAML 示例](docs/k8s-design.md#独立示例)（平台派发托管 Job 时使用同一映射）。选择增加可选 Kubernetes 执行模式的决策记录见 [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md)，集群实测证据见[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)、[Job 集群实验证据](docs/evidence/k8s-design.md)与[平台 kind 实测](docs/evidence/k8s-dispatch.md)。
+[Kubernetes 设计说明](docs/k8s-design.md#摘要)在开篇摘要中简答 REQ-008 的五个问题并给出平台与 `kube-scheduler` 分工图，正文附详细说明及与 `internal/jobmanifest` 金标准逐字节核对的[独立 Job YAML 示例](docs/k8s-design.md#独立示例)（平台派发托管 Job 时使用同一映射）。选择增加可选 Kubernetes 执行模式的决策记录见 [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md)，集群实测证据见[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)、[Job 集群实验证据](docs/evidence/k8s-design.md)、[平台 kind 实测](docs/evidence/k8s-dispatch.md)与[重启对账实测](docs/evidence/k8s-reconcile.md)。
 
 ## AI 使用说明
 
@@ -165,9 +166,9 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 - **Kubernetes 执行模式**　已开放本机启动，容器中不支持。实测使用模拟 GPU，未验证真实设备。平台按节点可分配量放行，具体节点由集群选择。节点容量下降时保留已放行任务，剩余额度最低为 0。
   - **排队**　Pod Pending 仍占额度。Job 的截止时间为运行秒数加 60 秒，等待和运行共用，等待过久可能运行不满便以 `DeadlineExceeded` 失败。没有合格节点时仍接受申请，节点恢复后若申请超过最大单节点容量，排队原因仍为“总量不足”，除非扩容或取消，否则会一直排队。严格先来时还会阻塞后续任务。
   - **清理**　RUNNING 期间已记录 UID 的 Job 若被外部删除，任务可能一直停在 RUNNING 并占住额度。未记录 UID 的同名 Job 若已在删除中且受保护，平台会持续重试，任务也可能长期占用额度。创建请求超时后集群才写入 Job 时，平台会清理迟到的 Job，但额度可能已提前归还。
-  - **重启对账**　本轮只验证了平台连续运行期间的结果回写。尚未在 Job 创建、结果回写或取消清理期间中断并重启平台，因此无法确认重启后任务状态能否与集群一致、额度能否恰好归还一次。
-  - **下一步**　在上述时点注入故障，重启后核对任务、集群对象和额度。另行验证客户端超时后的迟到创建和外部删除。平台认领路径目前只有客户端测试。
-- **SQLite 轮询与写入并发读延迟（未测量）**：任务可靠性验证覆盖了单机并发完成/取消、事务回滚、重启恢复和四种植入缺陷，但未测量多客户端轮询与写入并发时的 SQLite 读延迟，也未覆盖进程强杀、断电、并发提交及 HTTP/页面层并发（见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)）。
+  - **重启对账**　集群上只验证了[已记录 Job UID、任务在停机期间成功结束](docs/evidence/k8s-reconcile.md)这一个崩溃点。其他时点尚无集群证据，包括创建后尚未记录 UID、终态已提交但保护尚未移除、取消清理中。不能据此推断这些场景的状态与额度都能正确恢复。
+  - **下一步**　补充其他崩溃点的客户端重启测试。平台同名认领目前只有客户端测试，创建请求超时后迟到的 Job 和外部删除也缺少集群实测。
+- **SQLite 轮询与写入并发读延迟（未测量）**：模拟模式的任务可靠性验证覆盖了单机并发完成/取消、事务回滚、重启恢复和四种植入缺陷，但未测量多客户端轮询与写入并发时的 SQLite 读延迟，也未覆盖进程强杀、断电、并发提交及 HTTP/页面层并发（见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)）。
   - **原因**　当前存储使用单连接 SQLite 简化写串行化。Kubernetes 模式的观测写入只在 Job、Pod 状态变化时发生，并由单个 worker 串行执行，写入频率有上限，因此不再安排这项实验。
   - **风险**　在大量历史任务和高频轮询叠加持续写入时，单连接可能抬高查询读延迟。
   - **下一步**　不安排。若出现明显的读延迟，可按 10,000 项任务、1 个写入者、3 个每秒轮询读者、60 秒、目标 P95 低于 100 ms 的方案测量；若需改用多连接或只读连接池，重新验证并发终态一致性。

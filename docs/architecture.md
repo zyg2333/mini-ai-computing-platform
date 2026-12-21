@@ -95,7 +95,7 @@
 | 浏览器端到端 | `make e2e` 用 Playwright 和 Chromium 验证 AC-01 至 AC-04 及申请 0 个 GPU 时的字段错误。复用冒烟测试的构建产物，独立使用并清理临时数据库和本机临时端口。CI 在冒烟测试后运行 |
 | 容器交付（已实现） | 多阶段构建将静态 Go 二进制与前端产物放进 distroless 非 root 镜像。沿用静态目录参数 `--web-dir /web/dist`，监听 `:8080`，SQLite 数据库保存在卷内的 `/data/platform.db`。容器内不支持 Kubernetes 模式，镜像不挂载 kubeconfig |
 | 容器冒烟 | CI 在浏览器测试后运行 `make image` 和 `make smoke-image`。通过本机临时端口核对健康状态、Git 版本和首页，检查 `docker stop` 后容器退出码为 0，再用同一镜像和命名卷重建容器，按原 ID 查回任务 |
-| kind 实测 | `scripts/kind/` 下的脚本只在本机专用 kind 集群上手动运行，不进 CI。`test-dispatch.sh` 以 Kubernetes 模式和临时数据库启动平台，通过 HTTP 驱动并独立监听集群，原始输出留在本地，精选证据见[平台 kind 实测](evidence/k8s-dispatch.md) |
+| kind 实测 | `scripts/kind/` 下的脚本只在本机专用 kind 集群上手动运行，不进 CI。两项实验各用临时数据库，通过 HTTP 驱动并独立监听集群，原始输出留在本地。`test-dispatch.sh` 验证[派发、回写和取消](evidence/k8s-dispatch.md)，`test-restart.sh` 验证[停机期间任务结束后的重启对账](evidence/k8s-reconcile.md) |
 | 单文件分发 | 确认有独立分发需要后再评估 `go:embed`。可用 `fs.FS` 切换静态资源来源并复用路由测试 |
 
 当前不提供 SPA 回退。若启用前端路由，只让页面导航回退到 `index.html`，保留未知 API 的错误响应和缺失静态资源的 404。
@@ -126,4 +126,4 @@ Job 映射是只依赖显式输入的纯函数，同样的输入生成逐字节�
 - 运行秒数是 Kubernetes 模式的启动参数，不是任务事实。截止时间为运行秒数加 60，计入 Pod Pending 的时间。[06 kind 实测（011、013、017）](evidence/k8s-design.md)中，一直 Pending 的独立 Job 在第 120 秒出现 `DeadlineExceeded` 失败条件。[平台失败实测](evidence/k8s-dispatch.md#等待超时和失败回写)中，平台确认失败后归还 4 GPU 额度，排队的 3 GPU 任务随即放行。`sleep` 只是工作负载的替身，截止时间与运行秒数绑定只适用于演示，真实部署应改用独立的最长运行时间策略。
 - 只把任务映射为批处理 Job。常驻负载不会自然进入终态，与额度在终态归还、每项任务最多归还一次的模型不兼容，本期不支持。
 
-[平台 kind 实测](evidence/k8s-dispatch.md)覆盖了放行与实际运行的区别、成功与失败回写、取消清理，并逐项核对了结束事件与归还额度。崩溃恢复、外部删除和重启后的写侧对账未验证。平台同名认领及 410 Expired、503 等列举和监听错误只在模拟客户端中验证过。
+[平台 kind 实测](evidence/k8s-dispatch.md)覆盖了放行与实际运行的区别、成功与失败回写、取消清理，并逐项核对了结束事件与归还额度。[重启实测](evidence/k8s-reconcile.md)覆盖了已记录 UID、任务在停机期间成功结束的情形，重启后回写结果、归还额度，原先排队的任务随即放行一次。其余崩溃点和外部删除尚无集群证据。平台同名认领及 410 Expired、503 等列举和监听错误只在模拟客户端中验证过。

@@ -2,7 +2,7 @@
 
 本文记录开发与实验过程。08K、09K 是开发阶段编号，07 是本阶段的工单编号，002、071 等是各实验的运行编号。除截图标注的本地时间外，时间均为 UTC。
 
-[REQ-021](../requirements.md#5-深入方向--optional) 的本机集成实验。2026-12-20 用 [07 工单](../../.scratch/k8s-dispatch/issues/07-kind-evidence-and-k8s-mode-release.md) 的平台进程在专用 kind 集群采集。模拟 GPU 只验证按数量调度。重启后的写侧对账仍未验证，不能据此判定整项需求已完成。
+[REQ-021](../requirements.md#5-深入方向--optional) 的本机集成实验。2026-12-20 用 [07 工单](../../.scratch/k8s-dispatch/issues/07-kind-evidence-and-k8s-mode-release.md) 的平台进程在专用 kind 集群采集。模拟 GPU 只验证按数量调度。本轮平台连续运行。停机期间完成的任务见后续[重启对账实测](k8s-reconcile.md)。
 
 ## 复跑
 
@@ -111,6 +111,6 @@ go test ./internal/k8s ./internal/scheduler -run '^TestDependencyDirection$' -co
 
 ## 证据边界
 
-- 09K 仍需验证创建请求超时且 Job 在直接列举后才出现、RUNNING 期间 Job 被外部删除、崩溃恢复和写侧对账。此次也没有在集群上复现取消与完成竞争。
+- [09K 重启对账实测](k8s-reconcile.md)只覆盖已记录 UID、停机期间成功结束的崩溃点。其他崩溃点、创建超时且 Job 在直接列举后才出现、RUNNING 期间 Job 被外部删除、取消与完成竞争均未在集群上复现。
 - 071 验证了门禁的认领机制。平台的同名认领路径只有[客户端测试](../../internal/k8s/dispatch_test.go)，本轮平台实测走的是新建。
 - 未验证真实 GPU 分配、调度器是否按 GPU 打分、SQLite 单连接在并发观测写入下的读延迟或容器内启动 K 模式。
