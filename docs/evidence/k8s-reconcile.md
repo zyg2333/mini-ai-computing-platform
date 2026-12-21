@@ -1,6 +1,8 @@
 # Kubernetes 模式的重启对账
 
-[REQ-021](../requirements.md#5-深入方向--optional) 的[重启规格](../../.scratch/k8s-reconcile/spec.md)把“Job 已创建、UID 尚未记录”称为 S1，把“已记录 Job UID，平台停机期间任务结束”称为 S2。本文记录[工单 01](../../.scratch/k8s-reconcile/issues/01-restart-after-completion-during-downtime.md)的验收例 1、2、[工单 02](../../.scratch/k8s-reconcile/issues/02-client-restart-tests-and-manual-recovery.md)的客户端重启测试、[工单 03](../../.scratch/k8s-reconcile/issues/03-claim-after-state-injection.md)的验收例 9 和[工单 04](../../.scratch/k8s-reconcile/issues/04-external-deletion-on-kind.md)的验收例 10。
+[REQ-021](../requirements.md#5-深入方向--optional) 的[重启规格](../../.scratch/k8s-reconcile/spec.md)把“Job 已创建、UID 尚未记录”称为 S1，把“已记录 Job UID，平台停机期间任务结束”称为 S2。这里的 S1、S2 是重启场景编号，与 [Job 金标准](../../internal/jobmanifest/testdata/)的文件名 `S1.yaml`、`S2.yaml` 无关。
+
+本文记录[工单 01](../../.scratch/k8s-reconcile/issues/01-restart-after-completion-during-downtime.md)的验收例 1、2、[工单 02](../../.scratch/k8s-reconcile/issues/02-client-restart-tests-and-manual-recovery.md)的客户端重启测试、[工单 03](../../.scratch/k8s-reconcile/issues/03-claim-after-state-injection.md)的验收例 9 和[工单 04](../../.scratch/k8s-reconcile/issues/04-external-deletion-on-kind.md)的验收例 10。
 
 08K 指此前的[派发、回写与取消阶段](k8s-dispatch.md)，09K 指本次重启对账阶段。001–009 是本阶段的运行编号，对应本地 `.local/reports/k8s-reconcile/<运行编号>/`。下文时间均为 UTC。
 

@@ -43,7 +43,7 @@
 
 [文档 PR 首次 CI](https://github.com/zyg2333/mini-ai-computing-platform/actions/runs/50744258117) 的 `make check` 通过，包含 Job YAML 一致性测试。README 到需求 §6 的链接可定位，标签推送前只核对了版本链接的目标地址。
 
-以下为入口文档沿用的上游描述。按原文提交归因，项目作者同意由 A 代修 B 的文字。
+工单 04 改动范围为 `1e85082..99b881a`。以下为入口文档沿用的上游描述，修复在 `733c597`。按原文提交归因，项目作者同意由 A 代修 B 的文字。
 
 - 实现者 B，发现者 A。架构 §3 把事件历史笼统放在重调度之后。核对 `Tx.EndTask` 和 `Tx.Admit` 后分开说明结束事件与放行事件，取消排队任务无槽位可释放，仍复查队列。
 - 实现者 B，发现者 A。架构 §1、§6 把单 worker 写成用户操作也无法并发，且没有区分取消排队与取消已放行任务。已按 `TestCancellationBetweenDispatchAndJobCreation` 和 `TestQuotaCancellationContract` 写明锁外创建期间用户可以取消，只有已放行任务须经过取消中，补充直接列举为空后的按名查询。
