@@ -17,6 +17,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
 	ktesting "k8s.io/client-go/testing"
 
 	"github.com/zyg2333/mini-ai-computing-platform/internal/domain"
@@ -49,10 +51,7 @@ func TestObserverRecoversResultAfterDowntime(t *testing.T) {
 				if err := client.Tracker().Add(job); err != nil {
 					t.Fatal(err)
 				}
-				client.PrependReactor("create", "jobs", func(action ktesting.Action) (bool, runtime.Object, error) {
-					action.(ktesting.CreateAction).GetObject().(*batchv1.Job).UID = "job-B"
-					return false, nil, nil
-				})
+				assignCreatedJobUID(client, "job-B")
 				// Read through the service at the API boundary, before the fake applies the patch.
 				var patches []ktesting.PatchAction
 				client.PrependReactor("patch", "jobs", func(action ktesting.Action) (bool, runtime.Object, error) {
@@ -206,6 +205,21 @@ func interruptedBeforeUID(t *testing.T) string {
 	return old.dbPath
 }
 
+func assignCreatedJobUID(client *fake.Clientset, uid types.UID) {
+	client.PrependReactor("create", "jobs", func(a ktesting.Action) (bool, runtime.Object, error) {
+		a.(ktesting.CreateAction).GetObject().(*batchv1.Job).UID = uid
+		return false, nil, nil
+	})
+}
+
+func requireProtectionRemoved(t *testing.T, f cachedDispatchFixture) {
+	t.Helper()
+	job, err := f.client.BatchV1().Jobs(namespace).Get(t.Context(), jobName, metav1.GetOptions{})
+	if err != nil || job.UID != "job-A" || !slices.Equal(job.Finalizers, []string{"example.com/other"}) {
+		t.Fatalf("expected original Job with only the unrelated finalizer: %+v, %v", job, err)
+	}
+}
+
 func requireJobWrites(t *testing.T, actions []ktesting.Action, want ...string) {
 	t.Helper()
 	var got []string
@@ -233,10 +247,7 @@ func requireJobWrites(t *testing.T, actions []ktesting.Action, want ...string) {
 func TestObserverRestartBeforeCreate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := restartDispatch(t, interruptedBeforeUID(t), io.Discard)
-		f.client.PrependReactor("create", "jobs", func(a ktesting.Action) (bool, runtime.Object, error) {
-			a.(ktesting.CreateAction).GetObject().(*batchv1.Job).UID = "job-new"
-			return false, nil, nil
-		})
+		assignCreatedJobUID(f.client, "job-new")
 		f.observer.RunWorker()
 		synctest.Wait()
 		requireRestartTask(t, f.svc, domain.Running, "job-new")
@@ -282,6 +293,7 @@ func TestObserverRestartAfterResultCommit(t *testing.T) {
 				f.observer.RunWorker()
 				synctest.Wait()
 				requireJobWrites(t, f.client.Actions(), "patch")
+				requireProtectionRemoved(t, f)
 				requireRestartTask(t, f.svc, domain.Completed, "job-A")
 				if got := servicetest.ReadSnapshot(t, f.svc); !reflect.DeepEqual(got, before) {
 					t.Fatalf("cleanup changed tasks or events: %+v", got)
@@ -296,10 +308,7 @@ func TestObserverRestartRepeatedCompletion(t *testing.T) {
 		path, a, b := beforeDowntime(t)
 		var logs bytes.Buffer
 		f := restartDispatch(t, path, &logs, completedJob())
-		f.client.PrependReactor("create", "jobs", func(action ktesting.Action) (bool, runtime.Object, error) {
-			action.(ktesting.CreateAction).GetObject().(*batchv1.Job).UID = "job-B"
-			return false, nil, nil
-		})
+		assignCreatedJobUID(f.client, "job-B")
 		f.observer.RunWorker()
 		synctest.Wait()
 		requireRestartTask(t, f.svc, domain.Completed, a.JobUID)
@@ -310,6 +319,7 @@ func TestObserverRestartRepeatedCompletion(t *testing.T) {
 			t.Fatalf("expected one admission of B: %+v, %v", next, err)
 		}
 		requireJobWrites(t, f.client.Actions(), "patch", "create")
+		requireProtectionRemoved(t, f)
 		stable := servicetest.ReadSnapshot(t, f.svc)
 		// Equal snapshots alone would miss a redundant same-value UPDATE.
 		triggers := []string{
@@ -407,6 +417,7 @@ func TestObserverRestartDuringCancellation(t *testing.T) {
 			f.observer.RunWorker()
 			synctest.Wait()
 			requireForegroundCleanup(t, f.client.Actions())
+			requireProtectionRemoved(t, f)
 			requireRestartTask(t, f.svc, domain.Canceling, "job-A")
 
 			removeTrackedJob(t, f)
@@ -476,6 +487,7 @@ func TestObserverRestartAfterExternalDeletion(t *testing.T) {
 				cancelViaHTTP(t, f.svc)
 				synctest.Wait()
 				requireForegroundCleanup(t, f.client.Actions())
+				requireProtectionRemoved(t, f)
 				requireRestartTask(t, f.svc, domain.Canceling, "job-A")
 				requireCancellationAfterEmptyLists(t, f, "job-A", func() { removeTrackedJob(t, f) })
 			})
@@ -505,10 +517,7 @@ func TestObserverRestartUnclaimedDeletingJob(t *testing.T) {
 				job.Finalizers = []string{protection}
 				var logs restartLog
 				f := restartDispatch(t, interruptedBeforeUID(t), &logs, job)
-				f.client.PrependReactor("create", "jobs", func(a ktesting.Action) (bool, runtime.Object, error) {
-					a.(ktesting.CreateAction).GetObject().(*batchv1.Job).UID = "job-new"
-					return false, nil, nil
-				})
+				assignCreatedJobUID(f.client, "job-new")
 				f.observer.RunWorker()
 				synctest.Wait()
 				requireRefusedClaim(t, f, &logs, domain.Running)

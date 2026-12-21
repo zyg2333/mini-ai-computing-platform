@@ -39,7 +39,9 @@ node scripts/kind/test-restart-replay.mjs "$report"
 | 6 | `TestObserverRestartAfterExternalDeletion` | 已记录 UID，Job 消失或正在删除且没有终态条件。经过一次周期扫描仍为 RUNNING。HTTP 取消返回 202，残留 Job 先删除再解除保护。最终已取消，全程没有创建请求。 |
 | 7、8 | `TestObserverRestartUnclaimedDeletingJob` | 未记录 UID，同名 Job 已在删除中且带成功条件。平台拒绝认领并退避重试。先取消再移除对象，任务最终已取消。先移除对象则创建新 UID 的 Job，额度不变，没有结束事件。 |
 
-测试用虚拟时间区分启动入队、退避和 60 秒周期扫描。例 5–7 在直接列举 Job、Pod 时检查任务仍为取消中，列举为空后才观察到已取消。例 7 在首次拒绝后推进 250 毫秒，期间没有新通知或手动入队，再次看到拒绝日志。收到取消后又观察到一次拒绝，此时仍无 UID 或 JOB_CREATED，也没有创建、删除或 PATCH 请求。fake clientset 不模拟垃圾回收和 finalizer，测试直接从对象跟踪器中移除对象，只验证[人工恢复顺序](../../README.md#人工恢复)，未实测人工 PATCH 命令。
+测试用虚拟时间区分启动入队、退避和 60 秒周期扫描。例 3–6 在平台发出 PATCH 后按原名读回 Job，确认 UID 不变且只剩其他控制器的保护项。例 5–7 在直接列举 Job、Pod 时检查任务仍为取消中，列举为空后才观察到已取消。
+
+例 7 在首次拒绝后推进 250 毫秒，期间没有新通知或手动入队，再次看到拒绝日志。收到取消后又观察到一次拒绝，此时仍无 UID 或 JOB_CREATED，也没有创建、删除或 PATCH 请求。fake clientset 不模拟垃圾回收和 finalizer，测试直接从对象跟踪器中移除对象，只验证[人工恢复顺序](../../README.md#人工恢复)，未实测人工 PATCH 命令。
 
 **验收例 1 的事务边界。** 先让 2 GPU 的 A 记录 Job UID，4 GPU 的 B 因总量不足排队。新 fake clientset 只有节点和同 UID 的 Job。Job 带删除时间戳和删除保护，没有 Pod。分别给定 `Complete=True` 和 `Failed=True`，后者保留 `DeadlineExceeded`。
 
