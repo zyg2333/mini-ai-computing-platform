@@ -1,33 +1,9 @@
 // Replay counterexamples on temporary copies of a completed dispatch run.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import test from "node:test";
+import { replay as checkCopy } from "./replay.mjs";
 
-const report = process.argv[2];
-assert.ok(report, "Usage: node scripts/kind/test-dispatch-replay.mjs REPORT_DIRECTORY");
-
-function replay(t, mutate, reason) {
-    const dir = mkdtempSync(tmpdir() + "/dispatch-replay-");
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    for (const file of readdirSync(report)) {
-        if (/\.jsonl?$/.test(file) || file === "preflight.txt") copyFileSync(report + "/" + file, dir + "/" + file);
-    }
-    const read = file => readFileSync(dir + "/" + file, "utf8").trim();
-    const json = name => JSON.parse(read(name + ".json"));
-    const lines = name => read(name + ".jsonl").split("\n").map(JSON.parse);
-    const edit = (name, change) => {
-        const entries = lines(name);
-        change(entries);
-        writeFileSync(dir + "/" + name + ".jsonl", entries.map(e => JSON.stringify(e)).join("\n"));
-    };
-    const save = (name, data) => writeFileSync(dir + "/" + name + ".json", JSON.stringify(data));
-    mutate?.({ json, lines, edit, save });
-    const result = spawnSync(process.execPath, ["scripts/kind/check-dispatch.mjs", dir], { encoding: "utf8" });
-    assert.equal(result.status, reason ? 1 : 0, result.stdout + result.stderr);
-    if (reason) assert.match(result.stderr, reason);
-}
+const replay = checkCopy.bind(null, "scripts/kind/check-dispatch.mjs");
 
 test("original evidence passes", t => replay(t));
 

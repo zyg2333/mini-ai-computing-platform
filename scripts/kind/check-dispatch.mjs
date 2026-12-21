@@ -1,35 +1,10 @@
 // Replay the platform HTTP responses and independent API server observations.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { resultSync as protection } from "./job-patch.mjs";
+import {
+    ended, event, history, json, lines, quota, read, response, submission, time,
+} from "./platform-evidence.mjs";
 import { blockerStartedAt, controlledBy, worker } from "./design-pod.mjs";
-
-const report = process.argv[2];
-const read = name => readFileSync(report + "/" + name, "utf8").trim();
-const json = name => JSON.parse(read(name + ".json"));
-const response = (name, status = 200) => {
-    const { code, body } = json(name);
-    assert.equal(code, status, name);
-    return body;
-};
-
-function quota(name, admitted, cluster = response(name)) {
-    assert.equal(cluster.totalAllocatable, 6);
-    assert.equal(cluster.maxNodeAllocatable, 4);
-    assert.equal(cluster.admitted, admitted, name);
-    assert.equal(cluster.remaining, 6 - admitted, name);
-}
-
-function submission(name, gpus, remaining) {
-    const task = response(name, 201);
-    assert.equal(task.name, name);
-    assert.equal(task.requestedGpus, gpus);
-    assert.equal(task.status, remaining === undefined ? "RUNNING" : "QUEUED");
-    if (remaining !== undefined) {
-        assert.equal(task.queueReason.kind, "INSUFFICIENT_TOTAL");
-        assert.equal(task.queueReason.totalFree, remaining);
-    }
-    return task.id;
-}
 
 quota("initial", 0);
 submission("four", 4);
@@ -38,34 +13,7 @@ submission("one", 1, 0);
 quota("full", 6);
 console.log("PASS 4 + 2 admitted, 1 queued with no remaining quota");
 
-const prefix = "mini-ai-platform.io/";
-const protection = prefix + "result-sync";
-const lines = file => read(file + ".jsonl").split("\n").map(line => JSON.parse(line));
 const polls = lines("poll");
-const time = value => {
-    assert.ok(Number.isFinite(Date.parse(value)), "invalid timestamp " + value);
-    return Date.parse(value);
-};
-const single = matches => {
-    assert.equal(matches.length, 1);
-    return matches[0];
-};
-const event = (task, kind) => single(task.events.filter(e => e.kind === kind));
-function history(kind, id) {
-    const before = json(kind + ".before");
-    assert.deepEqual(before.items, []);
-    assert.ok(before.metadata.resourceVersion);
-    const events = lines(kind).filter(e => e.object.metadata.labels[prefix + "task-id"] === id);
-    assert.equal(events[0].type, "ADDED");
-    for (const { object: { metadata } } of events) {
-        assert.equal(metadata.namespace, "mini-ai-gate");
-        assert.equal(metadata.labels[prefix + "managed-by"], "mini-ai-platform");
-        assert.equal(metadata.labels[prefix + "round"], "1");
-        assert.ok(metadata.uid);
-        assert.equal(metadata.uid, events[0].object.metadata.uid);
-    }
-    return events;
-}
 
 function execution(name, phase, gpus) {
     const id = submission(name, gpus);
@@ -102,16 +50,6 @@ function execution(name, phase, gpus) {
 }
 
 const success = execution("success", "Running", 2);
-
-function ended(status, id, gpus, task = response(status)) {
-    assert.equal(task.id, id);
-    assert.equal(task.status, status);
-    const end = single(task.events.filter(e => ["COMPLETED", "FAILED", "CANCELED"].includes(e.kind)));
-    assert.equal(end.kind, status);
-    assert.equal(end.occurredAt, task.endedAt);
-    assert.deepEqual(end.details.released, { round: 1, gpus });
-    return task;
-}
 
 function deleted(events) {
     const last = events.at(-1);
