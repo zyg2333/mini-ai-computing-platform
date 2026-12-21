@@ -1,11 +1,13 @@
 import { Badge, Card, Skeleton, Table, type TableColumnsType } from "antd";
 import { useId } from "react";
 import type { components } from "../../api/schema";
-import { QueryNotice } from "../../components/QueryNotice";
+import { BlockTitle, QueryNotice } from "../../components/QueryNotice";
 import type { FreshQuery } from "../../lib/useFreshQuery";
 import { type Cluster, isQuotaCluster } from "./useCluster";
 
 type ObservedNode = components["schemas"]["ObservedNode"];
+
+const readyColor = "#2f7d12";
 
 // 名称列吸收剩余宽度并可断行，其余列按内容取宽。
 const columns: TableColumnsType<ObservedNode> = [
@@ -18,12 +20,13 @@ const columns: TableColumnsType<ObservedNode> = [
   {
     title: "Ready",
     dataIndex: "ready",
-    render: (ready: boolean) => (
-      <Badge
-        status={ready ? "success" : "error"}
-        text={ready ? "Ready" : "NotReady"}
-      />
-    ),
+    // 主题的成功色对白底不足 3:1，Ready 圆点单独加深；NotReady 用主题错误色。
+    render: (ready: boolean) =>
+      ready ? (
+        <Badge color={readyColor} text="Ready" />
+      ) : (
+        <Badge status="error" text="NotReady" />
+      ),
   },
   {
     title: "可分配 GPU",
@@ -55,17 +58,19 @@ function observedText(iso: string) {
 export function NodeQuota({ query }: { query: FreshQuery<Cluster> }) {
   const id = useId();
   const data = query.data && isQuotaCluster(query.data) ? query.data : null;
-  const stale = query.isRefetchError ? "stale-data" : undefined;
+  const stale = data !== null && query.isRefetchError;
   return (
     <section className="node-quota" aria-labelledby={id}>
       <Card
-        title={<h2 id={id}>节点</h2>}
+        className={stale ? "stale" : undefined}
+        title={
+          <BlockTitle stale={stale}>
+            <h2 id={id}>节点</h2>
+          </BlockTitle>
+        }
         extra={
           data && (
-            <time
-              className={["query-time", stale].filter(Boolean).join(" ")}
-              dateTime={data.observedAt}
-            >
+            <time className="query-time" dateTime={data.observedAt}>
               观测于 {observedText(data.observedAt)}
             </time>
           )
@@ -75,7 +80,6 @@ export function NodeQuota({ query }: { query: FreshQuery<Cluster> }) {
         {query.isPending && <Skeleton active title={false} />}
         {data && (
           <Table<ObservedNode>
-            className={stale}
             rowKey="name"
             size="middle"
             rowClassName={(node) => (node.eligible ? "" : "node-ineligible")}

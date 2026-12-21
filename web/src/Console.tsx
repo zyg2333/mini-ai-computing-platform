@@ -3,7 +3,7 @@ import { type ReactNode, useId, useState } from "react";
 import { SubmitTaskForm } from "./features/tasks/SubmitTaskForm";
 import { TaskTable } from "./features/tasks/TaskTable";
 import type { ApiClient } from "./api/client";
-import { QueryTime } from "./components/QueryNotice";
+import { BlockTitle, QueryTime, StaleMark } from "./components/QueryNotice";
 import { NodeOccupancy } from "./features/cluster/NodeOccupancy";
 import { NodeQuota } from "./features/cluster/NodeQuota";
 import { isQuotaCluster, useCluster } from "./features/cluster/useCluster";
@@ -101,14 +101,19 @@ export function Console({ api }: { api: ApiClient }) {
       <main className="console">
         <section className="overview" aria-label="概览">
           <dl className={kubernetes ? "quota-overview" : undefined}>
-            {overview.map(([label, value, stale]) => (
-              <div key={label}>
-                <dt>{label}</dt>
-                <dd className={stale ? "stale-data" : undefined}>
-                  {value ?? "—"}
-                </dd>
-              </div>
-            ))}
+            {overview.map(([label, value, refetchError]) => {
+              // 只有仍在显示旧数值的项标为过时，占位符不标。
+              const stale = refetchError && value !== undefined;
+              return (
+                <div key={label} className={stale ? "stale" : undefined}>
+                  <dt>
+                    {label}
+                    {stale && <StaleMark />}
+                  </dt>
+                  <dd>{value ?? "—"}</dd>
+                </div>
+              );
+            })}
           </dl>
         </section>
         {kubernetes ? (
@@ -127,7 +132,11 @@ export function Console({ api }: { api: ApiClient }) {
             onOpenTask={openTask}
           />
         </Panel>
-        <Panel title="任务" extra={<QueryTime query={tasks} />}>
+        <Panel
+          title="任务"
+          stale={tasks.isRefetchError}
+          extra={<QueryTime query={tasks} />}
+        >
           <TaskTable
             kubernetes={kubernetes}
             query={tasks}
@@ -157,17 +166,28 @@ export function Console({ api }: { api: ApiClient }) {
 
 function Panel({
   title,
+  stale = false,
   extra,
   children,
 }: {
   title: string;
+  /** 刷新失败、仍在显示旧数据。 */
+  stale?: boolean;
   extra?: ReactNode;
   children: ReactNode;
 }) {
   const id = useId();
   return (
     <section aria-labelledby={id}>
-      <Card title={<h2 id={id}>{title}</h2>} extra={extra}>
+      <Card
+        className={stale ? "stale" : undefined}
+        title={
+          <BlockTitle stale={stale}>
+            <h2 id={id}>{title}</h2>
+          </BlockTitle>
+        }
+        extra={extra}
+      >
         {children}
       </Card>
     </section>

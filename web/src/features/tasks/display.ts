@@ -15,14 +15,19 @@ export const statusLabels: Record<Task["status"], string> = {
 
 export const quotaStatusLabels = { ...statusLabels, RUNNING: "已放行" };
 
-export const statusColors = {
-  RUNNING: "success",
-  CANCELING: "warning",
-  FAILED: "error",
-  QUEUED: "processing",
-  COMPLETED: "default",
-  CANCELED: "default",
-} as const;
+// 文字对底色至少 4.5:1（WCAG 2.2 AA）。沿用排队蓝、运行绿、取消中琥珀、失败红，
+// 两种终态都用中性色，靠深浅区分。
+export const statusColors: Record<
+  Task["status"],
+  { color: string; background: string }
+> = {
+  QUEUED: { color: "#0b4fb3", background: "#e6f4ff" },
+  RUNNING: { color: "#237804", background: "#f6ffed" },
+  CANCELING: { color: "#874d00", background: "#fff7e6" },
+  FAILED: { color: "#b42318", background: "#fff1f0" },
+  COMPLETED: { color: "#171932", background: "#f0f1f6" },
+  CANCELED: { color: "#515772", background: "#f5f5f5" },
+};
 
 // 系统信息和资源视图都还不可用时，任务契约也能表明已采用额度。
 export function isQuotaTask(task: Task) {

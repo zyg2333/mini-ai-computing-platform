@@ -11,7 +11,7 @@ import {
   deferResponse,
   emptyList,
   freeCluster,
-  isDimmed,
+  isStale,
   occupy,
   overviewValue,
   queryTaskPage,
@@ -314,14 +314,14 @@ test("翻页期间和失败后保留上一页及计数，重新加载请求目�
   );
   await table.findByText("未能更新，以下为 09:05:03 的数据");
   expectFirstPage();
-  expect(Number(getComputedStyle(count).opacity || "1")).toBeLessThan(1);
+  expect(isStale(count)).toBe(true);
   fireEvent.click(table.getByText("重新加载"));
   await table.findByText("T5 · 00000000");
   expect(table.queryByRole("alert")).toBeNull();
   expect(table.getByLabelText("页 2").getAttribute("aria-current")).toBe(
     "page",
   );
-  expect(Number(getComputedStyle(count).opacity || "1")).toBe(1);
+  expect(isStale(count)).toBe(false);
   expect(pages).toEqual(["1", "2", "2"]);
 });
 
@@ -346,9 +346,9 @@ test("翻页失败后保持上一页的过时提示，直到下一轮查询成�
   await advance();
   function expectStalePage() {
     expect(table.getByText("未能更新，以下为 09:05:03 的数据")).toBeTruthy();
-    expect(isDimmed(table.getByText("T21 · 00000000"))).toBe(true);
-    expect(isDimmed(table.getByText("排队 21"))).toBe(true);
-    expect(isDimmed(count)).toBe(true);
+    expect(isStale(table.getByText("T21 · 00000000"))).toBe(true);
+    expect(isStale(table.getByText("排队 21"))).toBe(true);
+    expect(isStale(count)).toBe(true);
     expect(table.getByLabelText("页 1").getAttribute("aria-current")).toBe(
       "page",
     );
@@ -364,8 +364,8 @@ test("翻页失败后保持上一页的过时提示，直到下一轮查询成�
   expect(table.getByLabelText("页 2").getAttribute("aria-current")).toBe(
     "page",
   );
-  expect(isDimmed(table.getByText("T1 · 00000000"))).toBe(false);
-  expect(isDimmed(count)).toBe(false);
+  expect(isStale(table.getByText("T1 · 00000000"))).toBe(false);
+  expect(isStale(count)).toBe(false);
 });
 
 test("轮询失败后切换筛选，新筛选成功前旧行和计数仍标为过时", async () => {
@@ -390,16 +390,16 @@ test("轮询失败后切换筛选，新筛选成功前旧行和计数仍标为�
   fireEvent.click(table.getByText("排队 1"));
   await advance();
   expect(table.getByText("未能更新，以下为 09:05:03 的数据")).toBeTruthy();
-  expect(isDimmed(table.getByText("RUNNING"))).toBe(true);
-  expect(isDimmed(table.getByText("排队 1"))).toBe(true);
-  expect(isDimmed(overviewValue("运行"))).toBe(true);
+  expect(isStale(table.getByText("RUNNING"))).toBe(true);
+  expect(isStale(table.getByText("排队 1"))).toBe(true);
+  expect(isStale(overviewValue("运行"))).toBe(true);
 
   respond();
   await advance();
   expect(table.queryByRole("alert")).toBeNull();
   expect(table.queryByText("RUNNING")).toBeNull();
-  expect(isDimmed(table.getByText("QUEUED"))).toBe(false);
-  expect(isDimmed(overviewValue("运行"))).toBe(false);
+  expect(isStale(table.getByText("QUEUED"))).toBe(false);
+  expect(isStale(overviewValue("运行"))).toBe(false);
 });
 
 test.each(["首次加载", "轮询"])(
@@ -434,8 +434,8 @@ test.each(["首次加载", "轮询"])(
     expect(attempts).toBe(failAt + 1);
     expect(table.queryByRole("alert")).toBeNull();
     expect(table.getByText(/更新于/).textContent).toBe(updated);
-    expect(isDimmed(table.getByText("排队 1"))).toBe(false);
-    expect(isDimmed(overviewValue("运行"))).toBe(false);
+    expect(isStale(table.getByText("排队 1"))).toBe(false);
+    expect(isStale(overviewValue("运行"))).toBe(false);
     expect(table.getByText("RUNNING")).toBeTruthy();
     respond();
     await advance();
@@ -919,10 +919,8 @@ test("提交成功但刷新失败时标明旧列表的时间，重新加载只�
   await table.findByText("train-v1 · d4e5f6a7");
   const queueCount = overviewValue("排队");
   const filters = table.getByRole("group", { name: "按状态筛选" });
-  const opacity = (element: Element) =>
-    Number(getComputedStyle(element).opacity || "1");
-  const freshCount = opacity(queueCount);
-  const freshFilters = opacity(filters);
+  expect(isStale(queueCount)).toBe(false);
+  expect(isStale(filters)).toBe(false);
   vi.setSystemTime(new Date(2026, 0, 1, 9, 6, 0));
   fireEvent.click(fillTask("X", "4").button);
   await screen.findByText("已排队：总量不足，全局空闲 0 个");
@@ -930,14 +928,14 @@ test("提交成功但刷新失败时标明旧列表的时间，重新加载只�
   expect(table.queryByText("加载失败")).toBeNull();
   expect(table.getByText("train-v1 · d4e5f6a7")).toBeTruthy();
   expect(queueCount.textContent).toBe("0");
-  expect(opacity(queueCount)).toBeLessThan(freshCount);
-  expect(opacity(filters)).toBeLessThan(freshFilters);
+  expect(isStale(queueCount)).toBe(true);
+  expect(isStale(filters)).toBe(true);
 
   fireEvent.click(table.getByRole("button", { name: "重新加载" }));
   await table.findByText("X · b0123456");
   expect(queueCount.textContent).toBe("1");
-  expect(opacity(queueCount)).toBe(freshCount);
-  expect(opacity(filters)).toBe(freshFilters);
+  expect(isStale(queueCount)).toBe(false);
+  expect(isStale(filters)).toBe(false);
   expect(table.queryByText(/未能更新/)).toBeNull();
   expect(requests).toEqual(["GET", "POST", "GET", "GET"]);
 });

@@ -101,24 +101,18 @@ const quotaFilters = [...filters, "CANCELING", "FAILED"] as const;
 function StatusFilters({
   kubernetes,
   counts,
-  stale,
   selected,
   onSelect,
 }: {
   kubernetes: boolean;
   counts?: TaskList["statusCounts"];
-  stale: boolean;
   selected?: Task["status"];
   onSelect: (status?: Task["status"]) => void;
 }) {
   const total =
     counts && Object.values(counts).reduce((sum, count) => sum + count, 0);
   return (
-    <div
-      className={stale ? "task-filters stale-data" : "task-filters"}
-      role="group"
-      aria-label="按状态筛选"
-    >
+    <div className="task-filters" role="group" aria-label="按状态筛选">
       {(kubernetes ? quotaFilters : filters).map((status) => {
         const labels = kubernetes ? quotaStatusLabels : statusLabels;
         const label = status ? labels[status] : "全部";
@@ -289,13 +283,11 @@ export function TaskTable({
       <StatusFilters
         kubernetes={kubernetes}
         counts={query.data?.statusCounts}
-        stale={query.isRefetchError}
         selected={view.status}
         onSelect={(status) => onViewChange({ status, page: 1 })}
       />
       {(!query.isError || query.data) && (
         <Table<Task>
-          className={query.isRefetchError ? "stale-data" : undefined}
           rowKey="id"
           rowClassName={(task) =>
             task.id === openId ? "task-row task-row-open" : "task-row"

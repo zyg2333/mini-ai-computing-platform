@@ -1,7 +1,7 @@
 import { screen, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import {
-  isDimmed,
+  isStale,
   overviewValue,
   quotaCluster,
   renderApp,
@@ -140,7 +140,7 @@ test("没有带 GPU 节点标签的节点时额度为 0，表格说明未观测�
   expect(region.getByText("未观测到 GPU 节点")).toBeTruthy();
 });
 
-test("资源视图刷新失败时保留并调暗旧的额度和节点", async () => {
+test("资源视图刷新失败时保留旧的额度和节点并标为已过时", async () => {
   const advance = startPollingClock();
   let available = true;
   renderApp({
@@ -155,9 +155,9 @@ test("资源视图刷新失败时保留并调暗旧的额度和节点", async ()
   await advance(5000);
   const region = within(screen.getByRole("region", { name: "节点" }));
   expect(region.getByText("未能更新，以下为 09:05:03 的数据")).toBeTruthy();
-  expect(isDimmed(region.getByRole("table"))).toBe(true);
-  expect(isDimmed(region.getByText("观测于 09:04:58"))).toBe(true);
-  expect(isDimmed(overviewValue("可分配总量"))).toBe(true);
+  expect(isStale(region.getByRole("table"))).toBe(true);
+  expect(isStale(region.getByText("观测于 09:04:58"))).toBe(true);
+  expect(isStale(overviewValue("可分配总量"))).toBe(true);
   expect(overviewValue("可分配总量").textContent).toBe("4");
 });
 

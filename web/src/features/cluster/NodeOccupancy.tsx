@@ -1,7 +1,11 @@
 import { Skeleton } from "antd";
 import { type CSSProperties, useEffect, useId, useState } from "react";
 import type { components } from "../../api/schema";
-import { QueryNotice, QueryTime } from "../../components/QueryNotice";
+import {
+  BlockTitle,
+  QueryNotice,
+  QueryTime,
+} from "../../components/QueryNotice";
 import type { FreshQuery } from "../../lib/useFreshQuery";
 import { type Cluster, isQuotaCluster } from "./useCluster";
 
@@ -9,7 +13,7 @@ type ClusterNode = components["schemas"]["Node"];
 type Slot = components["schemas"]["Slot"];
 
 type SlotLinks = {
-  /** 悬停在任务行上或在详情中打开的任务，它们的槽位加深底色。 */
+  /** 悬停在任务行上或在详情中打开的任务，它们的槽位加深底色并加内描边。 */
   linked: ReadonlySet<string>;
   onOpenTask: (id: string) => void;
 };
@@ -21,16 +25,22 @@ export function NodeOccupancy({
 }: { query: FreshQuery<Cluster> } & SlotLinks) {
   const id = useId();
   const data = query.data && !isQuotaCluster(query.data) ? query.data : null;
+  const stale = data !== null && query.isRefetchError;
   return (
-    <section className="node-occupancy" aria-labelledby={id}>
+    <section
+      className={stale ? "node-occupancy stale" : "node-occupancy"}
+      aria-labelledby={id}
+    >
       <div className="occupancy-heading">
-        <h2 id={id}>节点占用</h2>
+        <BlockTitle stale={stale}>
+          <h2 id={id}>节点占用</h2>
+        </BlockTitle>
         <QueryTime query={query} />
       </div>
       <QueryNotice query={query} />
       {query.isPending && <Skeleton active title={false} />}
       {data && (
-        <div className={`nodes${query.isRefetchError ? " stale-data" : ""}`}>
+        <div className="nodes">
           {data.nodes.map((node) => (
             <NodeCard key={node.name} node={node} {...links} />
           ))}
@@ -81,12 +91,15 @@ function SlotCell({ slot, linked, onOpenTask }: { slot: Slot } & SlotLinks) {
   const classes = ["slot"];
   if (changes > settled) classes.push("slot-changed");
   if (!slot.taskId) {
+    classes.push("slot-free");
     return (
       <li
         className={classes.join(" ")}
         title={`槽位 ${slot.index}`}
         aria-label={`槽位 ${slot.index}：空闲`}
-      />
+      >
+        空闲
+      </li>
     );
   }
   classes.push("slot-taken");

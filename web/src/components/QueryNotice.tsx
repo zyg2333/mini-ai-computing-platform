@@ -1,5 +1,6 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Button } from "antd";
+import type { ReactNode } from "react";
 
 type NoticeQuery = Pick<
   UseQueryResult,
@@ -42,6 +43,33 @@ export function QueryNotice({ query }: { query: NoticeQuery }) {
       >
         重新加载
       </Button>
+    </div>
+  );
+}
+
+/**
+ * 刷新失败、仍在显示旧数据的区块在标题旁写明“已过时”。文字保持原有对比度，
+ * 过时不只靠颜色或透明度表达。
+ */
+export function StaleMark() {
+  return <span className="stale-mark">已过时</span>;
+}
+
+/**
+ * 区块标题。“已过时”与标题同行，但不在标题元素内，区块的无障碍名称只取标题。
+ */
+export function BlockTitle({
+  stale,
+  children,
+}: {
+  stale: boolean;
+  /** 标题元素本身，带有区块引用的 id。 */
+  children: ReactNode;
+}) {
+  return (
+    <div className="block-title">
+      {children}
+      {stale && <StaleMark />}
     </div>
   );
 }
