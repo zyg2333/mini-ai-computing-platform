@@ -1,5 +1,5 @@
 // Invoked by test-restart.sh. All platform processes share startup parameters
-// and a database. The driver's watches span both restart scenarios.
+// and a database. The driver's watches span all three scenarios.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { controlledBy, createPodTracker, runningContainer } from "./design-pod.mjs";
 import { resultSync } from "./job-patch.mjs";
 import {
-    checkWatches, kubectl, log, namespace, now, objects, observe, platformAPI, receivedAt, report, save, stopWatches, taskKey, wait,
+    checkWatches, kubectl, log, namespace, now, objects, observe, platformAPI, prefix, receivedAt, report, save, stopWatches, taskKey, wait,
 } from "./platform-run.mjs";
 
 const tmp = process.argv[3];
@@ -54,11 +54,15 @@ async function stop(signal, file) {
     }
 }
 
-function confirmEmpty(id, file) {
+function snapshot(id, file) {
     const start = now();
     const list = objects("jobs,pods", taskKey + "=" + id);
     save(file, { start, time: now(), id, ...list });
-    assert.deepEqual(list.items, []);
+    return list.items;
+}
+
+function confirmEmpty(id, file) {
+    assert.deepEqual(snapshot(id, file), []);
 }
 
 async function waitRunning(api, id, name, jobs, pods) {
@@ -136,6 +140,55 @@ async function claim(before, jobs, pods) {
     await stop("SIGTERM");
 }
 
+async function externalDeletion(api, jobs, pods, trackers) {
+    const id = await api.submit("D", 2);
+    await waitRunning(api, id, "D", jobs, pods);
+    const running = await api.detail(id, "D.running");
+    await api.quota("D.running.quota");
+    const before = snapshot(id, "D.before");
+    const job = before.find(o => o.kind === "Job");
+    const { name, uid, labels, finalizers, deletionTimestamp } = job.metadata;
+    assert.equal(name, "mini-ai-t" + id + "-r1");
+    assert.equal(uid, running.execution.jobUid);
+    assert.equal(labels[taskKey], id);
+    assert.equal(labels[prefix + "round"], "1");
+    assert.equal(labels[prefix + "managed-by"], "mini-ai-platform");
+    assert.ok(!deletionTimestamp && finalizers?.includes(resultSync));
+    assert.ok(before.some(o => o.kind === "Pod" && controlledBy(o, uid) && runningContainer(o, "task")));
+    checkWatches();
+    const args = ["delete", "job", name, "--cascade=background", "--wait=false"];
+    const start = now();
+    const output = kubectl(args);
+    save("D.delete", { start, time: now(), args, output });
+
+    // A protected Job may retain its running Pod. Bound the observation
+    // window without requiring either a terminal condition or Pod removal.
+    const observeUntil = Date.now() + 5000;
+    await wait("D deletion visible and Pod stopped, Job terminal or observation window elapsed", Date.now() + 15000, () => {
+        const { type, object } = jobs.get(id);
+        return type === "DELETED" || (object.metadata.deletionTimestamp &&
+            (!runningContainer(pods.get(id).object, "task") || Date.now() >= observeUntil ||
+             object.status?.conditions?.some(c => ["Complete", "Failed"].includes(c.type) && c.status === "True")));
+    });
+    const observed = snapshot(id, "D.observed");
+    log("D after external deletion", observed.map(o => [o.kind, o.status?.phase, o.status?.conditions]));
+    await api.quota("D.observed.quota");
+    await api.detail(id, "D.observed.task");
+    const attempt = await api.tryCancel(id, "D.cancel");
+    const deadline = Date.parse(attempt.time) + 30000;
+    if (attempt.code === 202) {
+        await api.quota("D.cancel.quota");
+        await api.waitForStatus(id, "CANCELED", deadline);
+        confirmEmpty(id, "D.empty");
+    } else {
+        assert.equal(attempt.code, 409);
+    }
+    await wait("D Job and Pod deletion notifications", deadline, () =>
+        jobs.get(id).type === "DELETED" && trackers.get(id).allDeleted());
+    await api.detail(id, "D.final");
+    await api.quota("D.final.quota");
+}
+
 async function run() {
     const { api: first } = await start("C.initial", 60000);
     const timeout = 1200;
@@ -192,6 +245,7 @@ async function run() {
     await api.detail(b, "canceled");
     await api.detail(a, "final");
     await api.quota("final.quota");
+    await externalDeletion(api, jobs, pods, trackers);
     checkWatches();
     save("watched", { until: now(), timeout });
 }

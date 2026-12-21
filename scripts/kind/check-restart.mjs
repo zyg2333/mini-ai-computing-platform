@@ -393,3 +393,187 @@ if (hasTask("C")) checkClaim();
 checkProcesses();
 const { a, b, uid } = checkQueue();
 checkRecovery(a, b, uid, checkTTL(a, uid));
+if (hasTask("D")) checkExternalDeletion();
+
+function checkExternalDeletion() {
+    const id = submission("D", 2);
+    assert.ok(![a, b, response("C", 201).id].includes(id));
+    const running = response("D.running");
+    assert.equal(running.id, id);
+    checkActive(running, "RUNNING");
+    assert.equal(running.execution.podPhase, "Running");
+    checkQuota("D.running.quota", running);
+    const uid = checkRecordedJob(running, 2);
+    const watch = checkExternalWatch(id, uid);
+    checkExternalSamples(id, running);
+    const observed = response("D.observed.task");
+    const final = response("D.final");
+    assert.ok(["CANCELED", "COMPLETED", "FAILED"].includes(final.status));
+    ended(final.status, id, 2, final);
+
+    assert.ok(time(final.endedAt) <= time(json("D.final").time));
+    checkTransitionQuota("D.observed.quota", final, observed.status === "RUNNING");
+    checkQuota("D.final.quota", final);
+    if (final.status === "CANCELED") checkExternalCancellation(id, final, watch);
+    else checkExternalResult(id, final, observed, watch.jobs);
+}
+
+function checkExternalWatch(id, uid) {
+    const name = "mini-ai-t" + id + "-r1";
+    const jobs = singleUIDHistory("jobs", id);
+    checkWatchTimes(jobs);
+    single(jobs.filter(e => e.type === "ADDED"));
+    for (const { object: { metadata } } of lines("jobs")) {
+        if (metadata.name === name || metadata.uid === uid || metadata.labels["mini-ai-platform.io/task-id"] === id) {
+            assert.equal(metadata.name, name);
+            assert.equal(metadata.uid, uid);
+            assert.equal(metadata.labels["mini-ai-platform.io/task-id"], id);
+        }
+    }
+    const pods = watchEventsForTask("pods", id);
+    checkWatchTimes(pods);
+    const active = new Set();
+    for (const { type, object } of pods) {
+        assert.ok(controlledBy(object, uid));
+        const key = object.metadata.uid;
+        if (type === "ADDED") active.add(key);
+        assert.ok(active.has(key));
+        if (type === "DELETED") active.delete(key);
+    }
+    const before = json("D.before");
+    const deletion = json("D.delete");
+    const observed = json("D.observed");
+    inOrder("D.running", "D.running.quota", before, deletion, observed, "D.observed.quota", "D.observed.task", "D.cancel");
+    assert.deepEqual(deletion.args, ["delete", "job", name, "--cascade=background", "--wait=false"]);
+    for (const list of [before, observed]) {
+        assert.equal(list.id, id);
+        for (const item of list.items) {
+            const stream = item.kind === "Job" ? jobs : pods;
+            const seen = stream.find(e => e.type !== "DELETED" && e.object.metadata.resourceVersion === item.metadata.resourceVersion);
+            assert.ok(seen, "missing watched version of " + item.kind);
+            // kubectl get omits managedFields from the raw API object.
+            const copy = structuredClone(seen.object);
+            delete copy.metadata.managedFields;
+            assert.deepEqual(item, copy);
+        }
+    }
+    const original = single(before.items.filter(o => o.kind === "Job"));
+    assert.ok(!terminal(original) && !original.metadata.deletionTimestamp && original.metadata.finalizers?.includes(resultSync));
+    assert.ok(before.items.some(o => o.kind === "Pod" && runningContainer(o, "task")));
+    const marker = jobs.find(e => e.object.metadata.deletionTimestamp);
+    assert.ok(marker && time(marker.time) >= time(deletion.start) && time(marker.time) <= time(observed.start));
+    assert.ok(marker.object.metadata.finalizers?.includes(resultSync));
+    const current = observed.items.find(o => o.kind === "Job");
+    if (current) assert.ok(current.metadata.deletionTimestamp);
+    const running = observed.items.some(o => o.kind === "Pod" && runningContainer(o, "task"));
+    console.log("D before cancel", uid, "Pod running", running, "Job", current ? terminal(current)?.type ?? "nonterminal" : "absent");
+    assert.equal(active.size, 0, "D Pod deletion missing");
+    assert.equal(single(jobs.filter(e => e.type === "DELETED")), jobs.at(-1));
+    const until = time(json("watched").until);
+    assert.ok(until >= time(json("D.final.quota").time));
+    for (const stream of [jobs, pods]) assert.ok(time(stream.at(-1).time) <= until);
+    return { jobs, pods };
+}
+
+function checkExternalCancellation(id, final, { jobs, pods }) {
+    const cancel = json("D.cancel");
+    const { changed, task } = response("D.cancel", 202);
+    assert.equal(changed, true);
+    assert.equal(task.id, id);
+    assert.equal(task.status, "CANCELING");
+    assert.equal(task.requestedGpus, 2);
+    assert.equal(task.execution.jobUid, final.execution.jobUid);
+    assert.equal(task.endedAt, null);
+    const requested = event(final, "CANCEL_REQUESTED");
+    assert.ok(time(cancel.start) <= time(requested.occurredAt) && time(requested.occurredAt) <= time(cancel.time));
+    assert.ok(time(requested.occurredAt) <= time(final.endedAt));
+    checkActive(response("D.observed.task"), "RUNNING");
+    const samples = polls.filter(e => e.body.id === id && time(e.start) >= time(cancel.time));
+    inOrder(cancel, "D.cancel.quota", ...samples, "D.empty", "D.final", "D.final.quota");
+    const first = samples.at(-1);
+    assert.ok(first && time(first.time) <= time(cancel.time) + 30000, "D cancellation did not converge");
+    assert.equal(ended("CANCELED", id, 2, first.body).endedAt, final.endedAt);
+    for (const sample of samples.slice(0, -1)) {
+        checkActive(sample.body, "CANCELING");
+        assert.ok(time(sample.start) <= time(final.endedAt));
+    }
+    for (const { body } of samples) assert.deepEqual(event(body, "CANCEL_REQUESTED"), requested);
+    checkTransitionQuota("D.cancel.quota", final, samples.length > 1);
+    checkEmpty(id, "D.empty", time(first.time));
+    for (const stream of [jobs, pods]) {
+        const gone = stream.at(-1);
+        assert.equal(gone.type, "DELETED");
+        assert.ok(time(gone.time) <= time(first.time), "insufficient evidence: D CANCELED observed before deletion notification");
+        console.log("D", gone.object.kind, "DELETED", gone.time, "endedAt minus notification (ms)", time(final.endedAt) - time(gone.time));
+    }
+    console.log("PASS D cancellation first", final.endedAt, "first HTTP CANCELED", first.time, "no objects or held quota");
+}
+
+// A separate cluster read may straddle the commit. A later active detail
+// establishes that quota was still held, even within the same millisecond.
+function checkTransitionQuota(file, final, stillActive) {
+    const sample = json(file);
+    if (stillActive || time(sample.time) < time(final.endedAt)) quota(file, 2);
+    else if (time(sample.start) > time(final.endedAt)) quota(file, 0);
+    else quota(file, sample.body.admitted === 0 ? 0 : 2);
+}
+
+function checkExternalResult(id, final, observed, jobs) {
+    const conflict = response("D.cancel", 409);
+    assert.equal(conflict.code, "STATE_CONFLICT");
+    assert.deepEqual(conflict.details, { taskId: id, operation: "cancel", status: final.status });
+    assert.ok(!final.events.some(e => e.kind === "CANCEL_REQUESTED"));
+    const end = time(final.endedAt);
+    assert.ok(end <= time(json("D.cancel").time));
+    if (observed.status === "RUNNING") {
+        checkActive(observed, "RUNNING");
+        assert.ok(end >= time(json("D.observed.task").start));
+    } else {
+        assert.equal(ended(final.status, id, 2, observed).endedAt, final.endedAt);
+        assert.ok(end <= time(json("D.observed.task").time));
+    }
+    const conditions = jobs.map(e => terminal(e.object)).filter(Boolean);
+    assert.ok(conditions.length, "D result without Job terminal condition");
+    for (const condition of conditions) {
+        assert.equal(condition.type, final.status === "COMPLETED" ? "Complete" : "Failed");
+        assert.ok(time(condition.lastTransitionTime) <= end);
+        if (final.status === "FAILED") {
+            assert.equal(final.execution.failureReason, condition.reason);
+            assert.equal(event(final, "FAILED").details.reason, condition.reason);
+        }
+    }
+    console.log("PASS D result first", final.status, final.endedAt, "409; manual recovery not covered");
+}
+
+function checkExternalSamples(id, running) {
+    const cancel = json("D.cancel");
+    const path = "tasks/" + id;
+    assert.equal(cancel.method, "POST");
+    assert.equal(cancel.path, path + "/cancel");
+    const samples = polls.filter(e => e.body.id === id || e.body.name === "D");
+    const before = samples.filter(e => time(e.start) < time(cancel.time));
+    inOrder("final.quota", "D", ...before, "D.running");
+    inOrder(cancel, "D.final", "D.final.quota");
+    for (const { body } of before) checkActive(body, "RUNNING");
+    for (const sample of [...samples, json("D.running"), json("D.observed.task"), json("D.final")]) {
+        const task = sample.body;
+        assert.equal(sample.method, "GET");
+        assert.equal(sample.path, path);
+        assert.equal(sample.code, 200);
+        assert.equal(task.id, id);
+        assert.equal(task.name, "D");
+        assert.equal(task.requestedGpus, 2);
+        assert.equal(task.execution.jobName, "mini-ai-t" + id + "-r1");
+        assert.equal(task.execution.round, 1);
+        assert.deepEqual(event(task, "ADMITTED"), event(running, "ADMITTED"));
+        if (before.includes(sample) && task.execution.jobUid === null) {
+            assert.ok(!task.events.some(e => e.kind === "JOB_CREATED"));
+        } else {
+            assert.equal(checkRecordedJob(task, 2), running.execution.jobUid);
+            assert.deepEqual(event(task, "JOB_CREATED"), event(running, "JOB_CREATED"));
+        }
+        if (task.status !== "CANCELING" && task.status !== "CANCELED") {
+            assert.ok(!task.events.some(e => e.kind === "CANCEL_REQUESTED"));
+        }
+    }
+}

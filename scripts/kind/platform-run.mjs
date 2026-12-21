@@ -40,7 +40,7 @@ export async function wait(description, deadline, probe, interval = 300, observe
 }
 
 export function platformAPI(url) {
-    async function request(path, file, method = "GET", payload) {
+    async function request(path, file, method = "GET", payload, allowConflict = false) {
         const start = now();
         const reply = await fetch(url + "/api/" + path, {
             method, signal: AbortSignal.timeout(5000),
@@ -50,7 +50,7 @@ export function platformAPI(url) {
         const entry = { start, time: now(), path, method, code: reply.status, body };
         if (file) save(file, entry);
         else fs.appendFileSync(report + "/poll.jsonl", JSON.stringify(entry) + "\n");
-        assert.ok(reply.ok, JSON.stringify(entry));
+        assert.ok(reply.ok || (allowConflict && reply.status === 409), JSON.stringify(entry));
         return entry;
     }
 
@@ -67,6 +67,8 @@ export function platformAPI(url) {
     const quota = file => api("cluster", file);
     const cancel = (id, file) => api("tasks/" + id + "/cancel", file, "POST");
 
+    const tryCancel = (id, file) => request("tasks/" + id + "/cancel", file, "POST", undefined, true);
+
     function waitForStatus(id, status, deadline) {
         return wait(id + " " + status, deadline, async () => {
             const sample = await request("tasks/" + id);
@@ -74,7 +76,7 @@ export function platformAPI(url) {
         }, 300, receivedAt);
     }
 
-    return { submit, detail, quota, cancel, waitForStatus };
+    return { submit, detail, quota, cancel, tryCancel, waitForStatus };
 }
 
 // Start both watches at empty lists, before any measured submission. Retain

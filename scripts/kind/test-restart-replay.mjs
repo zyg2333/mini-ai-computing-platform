@@ -1,6 +1,6 @@
 // Run with a completed test-restart.sh report. Never mutate original evidence.
 import test from "node:test";
-import { hasTask } from "./platform-evidence.mjs";
+import { hasTask, json } from "./platform-evidence.mjs";
 import { replay } from "./replay.mjs";
 
 const check = replay.bind(null, "scripts/kind/check-restart.mjs");
@@ -374,3 +374,143 @@ rejects("completionTime before shutdown", report => {
 rejects("Pod DELETED before termination", report => {
     changeDeletion(report, "pods", e => { e.time = report.json("stopped").time; });
 });
+
+function changeD(file, mutate) {
+    return ({ json, save }) => {
+        const sample = json("D." + file);
+        mutate(sample);
+        save("D." + file, sample);
+    };
+}
+
+if (hasTask("D")) {
+    rejects("missing all external deletion snapshots", ({ omit }) => omit(/^D\./), /D.json/);
+    rejects("D deleted without protection", changeD("before", s => {
+        s.items.find(o => o.kind === "Job").metadata.finalizers = [];
+    }));
+    rejects("D replacement hidden by a changed task label", ({ json, edit }) => {
+        const name = json("D.running").body.execution.jobName;
+        edit("jobs", entries => {
+            const extra = structuredClone(entries.find(e => e.object.metadata.name === name));
+            extra.object.metadata.uid = "replacement";
+            extra.object.metadata.labels["mini-ai-platform.io/task-id"] = "other";
+            entries.push(extra);
+        });
+    });
+    rejects("D deletion in foreground", changeD("delete", s => { s.args[3] = "--cascade=foreground"; }));
+    rejects("D wrong task in post-delete snapshot", changeD("observed.task", s => { s.body.id = "other"; }));
+    rejects("D inconsistent post-delete Job observation", changeD("observed", s => {
+        s.items.push({ kind: "Job", metadata: { resourceVersion: "unknown" } });
+    }));
+    rejects("D mismatched GPU return", changeD("final", s => {
+        s.body.events.find(e => e.kind === s.body.status).details.released.gpus = 4;
+    }));
+    rejects("D quota not released", changeD("final.quota", s => {
+        Object.assign(s.body, { admitted: 2, remaining: 4 });
+    }));
+    rejects("D returned quota twice", changeD("final", s => {
+        s.body.events.push(s.body.events.find(e => e.kind === s.body.status));
+    }));
+}
+
+if (hasTask("D") && json("D.observed.task").body.status === "RUNNING") {
+    rejects("D released quota before cancellation or result", changeD("observed.quota", s => {
+        Object.assign(s.body, { admitted: 0, remaining: 6 });
+    }));
+}
+
+if (hasTask("D") && json("D.cancel").code === 202) {
+    for (const kind of ["jobs", "pods"]) {
+        rejects("D CANCELED observed before " + kind + " deletion", ({ json, lines, edit }) => {
+            const id = json("D").body.id;
+            const first = lines("poll").find(e => e.body.id === id && e.body.status === "CANCELED");
+            edit(kind, entries => {
+                const gone = entries.findLast(e => e.object.metadata.labels["mini-ai-platform.io/task-id"] === id);
+                gone.time = new Date(Date.parse(first.time) + 1).toISOString();
+            });
+        }, /insufficient evidence: D CANCELED/);
+    }
+    for (const kind of ["Job", "Pod"]) {
+        rejects("D " + kind + " still present after cancellation", changeD("empty", s => { s.items.push({ kind }); }));
+    }
+    rejects("D cancel accepted with a different task", changeD("cancel", s => { s.body.task.id = "other"; }));
+    rejects("D no cancellation decision", changeD("final", s => {
+        s.body.events = s.body.events.filter(e => e.kind !== "CANCEL_REQUESTED");
+    }));
+    rejects("D never reached CANCELED", ({ json, edit }) => {
+        const id = json("D").body.id;
+        edit("poll", entries => {
+            entries.splice(entries.findIndex(e => e.body.id === id && e.body.status === "CANCELED"), 1);
+        });
+    });
+    test("D notification after endedAt but by first CANCELED is sufficient", t => check(t, ({ json, edit, lines }) => {
+        const id = json("D").body.id;
+        const first = lines("poll").find(e => e.body.id === id && e.body.status === "CANCELED");
+        edit("jobs", entries => {
+            entries.findLast(e => e.object.metadata.labels["mini-ai-platform.io/task-id"] === id).time = first.time;
+        });
+    }));
+    test("D cancellation wins despite a Job result", t => check(t, report => {
+        addCondition(report, { type: "Complete", status: "True", lastTransitionTime: report.json("D.cancel").time });
+    }));
+}
+
+function addCondition({ json, edit }, condition) {
+    const uid = json("D.final").body.execution.jobUid;
+    edit("jobs", entries => {
+        for (const e of entries) {
+            if (e.object.metadata.uid === uid && e.time >= condition.lastTransitionTime) {
+                e.object.status.conditions = [condition];
+            }
+        }
+    });
+}
+
+// Simulate a result committing between the last RUNNING read and the
+// cancellation response. Only a 409 with the matching outcome is valid.
+function resultFirst(report, status) {
+    const { json, save, omit, edit } = report;
+    const cancel = json("D.cancel");
+    const final = json("D.final");
+    const task = final.body;
+    const condition = { type: status === "FAILED" ? "Failed" : "Complete", status: "True", lastTransitionTime: cancel.start };
+    task.events = task.events.filter(e => e.kind !== "CANCEL_REQUESTED");
+    const end = task.events.find(e => e.kind === "CANCELED");
+    task.status = end.kind = status;
+    task.endedAt = end.occurredAt = cancel.start;
+    if (status === "FAILED") condition.reason = task.execution.failureReason = end.details.reason = "DeadlineExceeded";
+    save("D.final", final);
+    cancel.code = 409;
+    cancel.body = { code: "STATE_CONFLICT", details: { taskId: task.id, operation: "cancel", status } };
+    save("D.cancel", cancel);
+    omit(/^D\.(empty|cancel\.quota)\.json$/);
+    edit("poll", entries => {
+        const index = entries.findIndex(e => e.body.id === task.id && e.body.status !== "RUNNING");
+        entries.splice(index);
+    });
+    addCondition(report, condition);
+}
+
+if (hasTask("D") && json("D.cancel").code === 202) {
+    for (const status of ["COMPLETED", "FAILED"]) {
+        test("D result first " + status, t => check(t, report => resultFirst(report, status)));
+        rejects("D result first " + status + " without 409", report => {
+            resultFirst(report, status);
+            changeD("cancel", s => { s.code = 202; })(report);
+        });
+    }
+    rejects("D outcome disagrees with Job", report => {
+        resultFirst(report, "FAILED");
+        addCondition(report, { type: "Complete", status: "True", lastTransitionTime: report.json("D.cancel").start });
+    });
+    test("D result already observed when canceling", t => check(t, report => {
+        resultFirst(report, "COMPLETED");
+        const at = report.json("D.observed").time;
+        const final = report.json("D.final");
+        final.body.endedAt = final.body.events.find(e => e.kind === "COMPLETED").occurredAt = at;
+        report.save("D.final", final);
+        changeD("observed.task", s => { s.body = final.body; })(report);
+        changeD("observed.quota", s => { s.body = report.json("D.final.quota").body; })(report);
+        addCondition(report, { type: "Complete", status: "True", lastTransitionTime: at });
+    }));
+}
