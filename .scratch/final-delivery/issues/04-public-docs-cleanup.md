@@ -48,3 +48,10 @@
 - 实现者 B，发现者 A。架构 §3 把事件历史笼统放在重调度之后。核对 `Tx.EndTask` 和 `Tx.Admit` 后分开说明结束事件与放行事件，取消排队任务无槽位可释放，仍复查队列。
 - 实现者 B，发现者 A。架构 §1、§6 把单 worker 写成用户操作也无法并发，且没有区分取消排队与取消已放行任务。已按 `TestCancellationBetweenDispatchAndJobCreation` 和 `TestQuotaCancellationContract` 写明锁外创建期间用户可以取消，只有已放行任务须经过取消中，补充直接列举为空后的按名查询。
 - 实现者 B（架构、使用指南）和 A（Kubernetes 设计说明第 6 条限制），发现者 A。原文按外部删除时是否已提交结果判断会否保留额度。对照 `TestObserverRecoversResultAfterDowntime` 和 `TestObserverRestartAfterExternalDeletion`，已区分同一 UID 仍有终态条件和未观测到终态条件两种情形。未记录 UID 且同名 Job 正在删除时，仍须先取消再移除保护。
+
+### 07 独立终审
+
+- 实现者 A，发现者 B（S-2）。已在 `b6eaaca` 补上本票改动范围及 07 复核的修复提交。
+- 实现者 A，发现者 B（S-4、P-1）。对照基线规格和删除前的 README，在 `b6eaaca` 恢复 Windows 用户的 WSL2 和 Docker 指引，保留原生环境未验证的限制。
+- 实现者 A，发现者 B（S-6）。对照两份文档的定义，在 `b6eaaca` 明确重启场景 S1、S2 与 Job 金标准的同名文件编号含义不同。
+- 实现者 A，发现者 B（S-5，建议）。核对架构 §6 与指南、设计说明中的外部删除分支，保留各处所需的操作条件，本次不调整文档结构。

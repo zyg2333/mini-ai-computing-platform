@@ -57,3 +57,11 @@
 本轮复核覆盖上述修复后的验证对照表，补充入口的提交为 `733c597`。
 
 - 实现者 A，发现者 A。原表区分了创建出错后的平台认领和可行性验证工具的认领，重启时认领已有 Job 和外部删除后保留额度的测试仍须经证据文档查找。已在 [REQ-021](../../../docs/verification.md) 直接列出 `TestObserverRestartClaimsExistingJob` 和 `TestObserverRestartAfterExternalDeletion`，保留 `TestCreateOrClaim` 只验证可行性工具的限制。两个新增入口的行号及测试内容已核对，均通过 Go 竞态测试。
+
+### 07 独立终审
+
+以下修正在 `b6eaaca`。
+
+- 实现者 A，发现者 B（S-1、S-2）。项目作者确认早期独立审查由 B 完成，已逐条补齐 4 处归因，补充工单改动范围与修复提交。
+- 实现者 A，发现者 B（S-3）。REQ-021 有 6 个函数链接只指向文件。补齐行号后，29 个 Go 引用均定位到函数声明，已注明取消测试调用的辅助函数 `CheckQuotaInvariants`。
+- 实现者 A，发现者 B（P-3）。核对 `loadPlacementsAndQueueReasons`、`UpdateCapacity` 和回滚重试测试。导读已区分读事务中的资源占用与 K 模式的内存容量快照，后者与已提交的调度结果一致。
