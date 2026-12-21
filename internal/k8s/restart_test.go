@@ -306,7 +306,7 @@ func TestObserverRestartAfterResultCommit(t *testing.T) {
 func TestObserverRestartRepeatedCompletion(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		path, a, b := beforeDowntime(t)
-		var logs bytes.Buffer
+		var logs restartLog
 		f := restartDispatch(t, path, &logs, completedJob())
 		assignCreatedJobUID(f.client, "job-B")
 		f.observer.RunWorker()
@@ -329,11 +329,18 @@ func TestObserverRestartRepeatedCompletion(t *testing.T) {
 			"INSERT ON task_events", "UPDATE ON task_events", "DELETE ON task_events",
 		}
 		servicetest.WithWriteFailures(t, path, triggers, func(marker string) {
+			logs.take() // Discard startup logs before the manual repeats.
 			for round := 1; round <= 3; round++ {
 				f.observer.Enqueue(a.ID)
 				synctest.Wait()
-				if bytes.Contains(logs.Bytes(), []byte(marker)) {
-					t.Fatalf("write on repeat %d: %s", round, logs.String())
+				// Wait can return while a failed item is waiting for backoff.
+				for line := range strings.Lines(logs.take()) {
+					if strings.Contains(line, marker) {
+						t.Fatalf("write on repeat %d: %s", round, line)
+					}
+					if strings.Contains(line, "work item failed") && strings.Contains(line, "task "+a.ID) {
+						t.Fatalf("retry on repeat %d: %s", round, line)
+					}
 				}
 				if got := servicetest.ReadSnapshot(t, f.svc); !reflect.DeepEqual(got, stable) {
 					t.Fatalf("repeat %d changed state: %+v", round, got)
