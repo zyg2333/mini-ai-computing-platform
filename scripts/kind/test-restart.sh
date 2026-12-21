@@ -32,7 +32,7 @@ gate_kubectl version
 node --version
 go version
 go build -buildvcs=false -o "$gate_tmp/platform" ./cmd/platform
-sha256sum "$gate_tmp/platform" scripts/kind/{gate.bash,verify.sh,test-restart.sh,restart.mjs,platform-run.mjs,platform-evidence.mjs,dispatch.mjs,watch-events.mjs,design-pod.mjs,job-patch.mjs,check-restart.mjs}
+record_platform_sources restart
 check_platform_preflight
 
 # Let the driver stop its current platform child before cleanup reads SQLite.

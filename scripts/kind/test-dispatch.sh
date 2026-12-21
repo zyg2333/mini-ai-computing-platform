@@ -35,8 +35,7 @@ gate_kubectl version
 node --version
 go version
 go build -buildvcs=false -o "$gate_tmp/platform" ./cmd/platform
-sha256sum "$gate_tmp/platform" scripts/kind/{gate.bash,verify.sh,test-dispatch.sh,dispatch.mjs,watch-events.mjs,design-pod.mjs,job-patch.mjs,check-dispatch.mjs} \
-    deploy/kind/manifests/gpu-4.yaml web/dist/index.html web/dist/assets/*
+record_platform_sources dispatch deploy/kind/manifests/gpu-4.yaml web/dist/index.html web/dist/assets/*
 check_platform_preflight
 
 # Stop the driver and server in order before inspecting the run's database.
