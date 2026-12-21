@@ -13,7 +13,7 @@
 | Git 仓库与开发记录 | 已完成 | [仓库主页](https://github.com/zyg2333/mini-ai-computing-platform) · [主干提交历史](https://github.com/zyg2333/mini-ai-computing-platform/commits/main) | REQ-009 |
 | 功能分支与提交 | 已完成 | [已合并 PR 与功能分支](https://github.com/zyg2333/mini-ai-computing-platform/pulls?q=is%3Apr+is%3Amerged) | REQ-009 |
 | PR 展示核心改动与验证 | 已完成 | [PR #3（核心调度、任务生命周期与控制台）](https://github.com/zyg2333/mini-ai-computing-platform/pull/3) · [PR #5（并发一致性与拓扑恢复）](https://github.com/zyg2333/mini-ai-computing-platform/pull/5) · [PR #6（离线调度基准）](https://github.com/zyg2333/mini-ai-computing-platform/pull/6) · [PR #7（Kubernetes 设计与 Job 映射）](https://github.com/zyg2333/mini-ai-computing-platform/pull/7) · [PR #11（Kubernetes 执行模式的派发、回写与取消）](https://github.com/zyg2333/mini-ai-computing-platform/pull/11) | REQ-009 |
-| README | 已完成 | 本文档（[快速开始](#快速开始) · [架构](#架构) · [领域模型与状态机](#领域模型与状态机) · [技术选型](#技术选型) · [测试方法](#测试方法) · [已知限制](#已知限制与未完成项)） | REQ-010 |
+| README | 已完成 | 本文档（[快速开始](#快速开始) · [架构](#架构) · [领域模型与状态机](#领域模型与状态机) · [核心逻辑导读](#核心逻辑导读) · [技术选型](#技术选型) · [测试方法](#测试方法) · [已知限制](#已知限制与未完成项)） | REQ-010 |
 | 普通开发环境复现 | 已完成 | [Docker 路径](#docker-路径) · [本地工具链](#本地工具链) · [演示脚本](#演示脚本) · [使用指南](docs/guide.md) | REQ-010、REQ-017 |
 | 可运行的系统 | 已完成 | [本地工具链](#本地工具链) · [操作走查](docs/guide.md#操作走查) | REQ-001–REQ-006、REQ-010、REQ-012–REQ-016 |
 | 自动化测试 | 已完成 | [验证对照表](docs/verification.md) · [测试方法](#测试方法) · [CI 工作流](.github/workflows/ci.yml) · [任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) | REQ-007、REQ-018、REQ-019 |
@@ -122,7 +122,7 @@ flowchart LR
 
 ### 状态机
 
-下面两张图只画事务提交后对外可观察的转换，每条边都对应领域状态表（`internal/domain/task.go` 中的 `states`）允许的转换。提交时，服务先写入 QUEUED，再在同一事务内调度，所以调用方可能直接看到 RUNNING。是否在本轮放行由资源和队列规则共同决定：严格先来下，放得下的任务也可能因被队头阻塞而排队。之后每当任务进入终态、平台启动，或 K 模式观测到合格节点的可分配总量或最大单节点可分配量发生变化，平台都在同一事务内重新调度排队任务，即图中的“平台调度”。边上标注触发者和资源变化，加粗的是终态。
+下面两张图只画事务提交后对外可观察的转换，每条边都对应领域状态表（[`domain:states`](internal/domain/task.go#L42)）允许的转换。提交时，服务先写入 QUEUED，再在同一事务内调度，所以调用方可能直接看到 RUNNING。是否在本轮放行由资源和队列规则共同决定：严格先来下，放得下的任务也可能因被队头阻塞而排队。之后每当任务进入终态、平台启动，或 K 模式观测到合格节点的可分配总量或最大单节点可分配量发生变化，平台都在同一事务内重新调度排队任务，即图中的“平台调度”。边上标注触发者和资源变化，加粗的是终态。
 
 **模拟模式**
 
@@ -195,6 +195,21 @@ K 模式没有 `RUNNING → CANCELED` 的直接转换：取消已放行的任务
 | 控制台只有浅色主题 | 配色只在浅色主题下按 WCAG 2.2 AA 的文字对比度、非文字对比度和不只靠颜色三条准则核对 | 原题不要求主题切换 | 暗色模式：按同样的三条准则另做一套配色并核对对比度 |
 | 以单镜像交付，不分发单个可执行文件 | 二进制不嵌入前端页面，本地运行需要先构建前端 | [Docker 路径](#docker-路径)两条命令即可构建运行，本地工具链的 `make run` 先构建前后端再启动 | 单文件分发：用 `go:embed` 嵌入静态资源，分发单个可执行文件 |
 | 只在 Linux/WSL2 上验证 | macOS 与原生 Windows 未实测，见[其他限制](#其他限制)中的“运行平台覆盖范围” | 开发与 CI 环境都是 Linux，Windows 可用 WSL2 或 Docker 路径 | macOS 验证：在 macOS 上运行复现清单 |
+
+## 核心逻辑导读
+
+入口按 `模块:函数` 标注。点击入口或测试可直达源码，复跑命令和覆盖范围见[验证对照表](docs/verification.md)。
+
+| 问题 | 入口 | 关键规则 | 证明它的测试 |
+|---|---|---|---|
+| 模拟调度 | [`scheduler:Schedule`](internal/scheduler/scheduler.go#L25) | 按提交序号在快照上做纯计算。默认采用可运行优先，跳过放不下的任务。默认的 Best Fit 选放置后剩余槽位最少的节点，平局按节点名字节序选最小者，再取编号最小的空闲槽位 | [可运行优先](internal/service/admission_test.go#L263) · [Best Fit 与平局](internal/service/admission_test.go#L227) |
+| K 模式放行 | [`scheduler:ScheduleQuota`](internal/scheduler/quota.go#L12) | 沿用队列规则，申请量须同时满足剩余额度和最大单节点可分配量。平台只记额度，由 kube-scheduler 选节点 | [额度与单节点上限](internal/scheduler/quota_test.go#L11) · [放行响应无槽位](internal/httpapi/quota_test.go#L13) |
+| 排队原因 | [`service:loadPlacementsAndQueueReasons`](internal/service/query.go#L197) | 查询时按同一读事务中的已提交状态和当前队列规则推导，不保存排队原因 | [列表与详情一致](internal/httpapi/detail_test.go#L87) · [K 模式容量变化](internal/httpapi/quota_test.go#L71) |
+| 完成与取消 | [`service:endTask`](internal/service/completion.go#L23) | 模拟模式先取写锁。首次结束时，在同一事务内依次写入终态、释放已占槽位、重新调度，再提交。取消排队任务也重新调度 | [完成与取消竞争](internal/service/concurrent_completion_test.go#L19) · [写入失败回滚与重试](internal/service/fault_injection_test.go#L126) |
+| K 模式派发与观测 | [`k8s:syncTask`](internal/k8s/dispatch.go#L30)<br>[`service:SyncTask`](internal/service/execution.go#L14) | 服务在写锁内重读任务，结合观测决定下一步。单个 worker 在锁外访问集群，创建 Job 后再交给服务核对并回写 | [派发与容器启动](internal/k8s/dispatch_test.go#L103) · [创建期间取消](internal/k8s/cancellation_test.go#L25) · [按 UID 记录观测](internal/service/execution_test.go#L50) |
+| K 模式取消与重启 | [`service:syncCancellation`](internal/service/execution.go#L107)<br>[`k8s:directList`](internal/k8s/cancellation.go#L37)<br>[`k8s:enqueueActive`](internal/k8s/observer.go#L153) | 取消中仍占额度。绕过缓存直接列举，确认 Job 和 Pod 均已消失且本进程没有未返回的创建请求后才归还。重启同步后，RUNNING 和 CANCELING 任务重新入队 | [直接列举与额度归还](internal/k8s/cancellation_test.go#L247) · [取消中重启](internal/k8s/restart_test.go#L416) · [启动与周期扫描](internal/k8s/observer_test.go#L482) |
+
+**平台的对账循环**走表中最后两行的入口，不调用 [`k8s:Reconcile`](internal/k8s/reconcile.go#L63)。在测试之外，只有可行性验证命令 [`k8s-gate reconcile`](cmd/k8s-gate/main.go#L83) 调用它，列举托管 Job，与期望清单比较，生成一次性只读对账报告。
 
 ## 技术选型
 
