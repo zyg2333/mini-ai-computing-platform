@@ -1,6 +1,6 @@
 # Mini AI Computing Platform
 
-轻量级 GPU 任务管理与调度平台，采用 Go 模块化单体、SQLite 本地持久化与 React 控制台，可在普通开发机上无需真实 GPU 或 Kubernetes 集群复现任务提交、单节点 GPU 槽位分配、排队恢复、并发终态一致性与离线调度基准。另提供可选的 Kubernetes 执行模式，在本机 kind 集群上按额度放行任务、派发 Job，并回写结果和处理取消，重启对账尚未验证。
+轻量级 GPU 任务管理与调度平台，采用 Go 模块化单体、SQLite 本地持久化与 React 控制台，可在普通开发机上无需真实 GPU 或 Kubernetes 集群复现任务提交、单节点 GPU 槽位分配、排队恢复、并发终态一致性与离线调度基准。另提供可选的 Kubernetes 执行模式，在本机 kind 集群上按额度放行任务、派发 Job，并回写结果和处理取消。[kind 重启实测](docs/evidence/k8s-reconcile.md)验证了数据库状态注入后的同名认领、停机期间成功结束的任务在重启后的结果回写和额度归还，以及 Job 被外部删除后保留额度、用户取消后只归还一次。
 
 ![Mini AI Computing Platform 主界面：默认拓扑下 A、B 运行中，C 因总量不足排队](docs/images/console-overview.png)
 
@@ -12,14 +12,14 @@
 |---|---|---|---|
 | Git 仓库与开发记录 | 已完成 | [仓库主页](https://github.com/zyg2333/mini-ai-computing-platform) · [主干提交历史](https://github.com/zyg2333/mini-ai-computing-platform/commits/main) | REQ-009 |
 | 功能分支与提交 | 已完成 | [已合并 PR 与功能分支](https://github.com/zyg2333/mini-ai-computing-platform/pulls?q=is%3Apr+is%3Amerged) | REQ-009 |
-| PR 展示核心改动与验证 | 已完成 | [PR #3（核心调度、任务生命周期与控制台）](https://github.com/zyg2333/mini-ai-computing-platform/pull/3) · [PR #5（并发一致性与拓扑恢复）](https://github.com/zyg2333/mini-ai-computing-platform/pull/5) · [PR #6（离线调度基准）](https://github.com/zyg2333/mini-ai-computing-platform/pull/6) · [PR #7（Kubernetes 设计与 Job 映射）](https://github.com/zyg2333/mini-ai-computing-platform/pull/7) | REQ-009 |
+| PR 展示核心改动与验证 | 已完成 | [PR #3（核心调度、任务生命周期与控制台）](https://github.com/zyg2333/mini-ai-computing-platform/pull/3) · [PR #5（并发一致性与拓扑恢复）](https://github.com/zyg2333/mini-ai-computing-platform/pull/5) · [PR #6（离线调度基准）](https://github.com/zyg2333/mini-ai-computing-platform/pull/6) · [PR #7（Kubernetes 设计与 Job 映射）](https://github.com/zyg2333/mini-ai-computing-platform/pull/7) · [PR #11（Kubernetes 执行模式的派发、回写与取消）](https://github.com/zyg2333/mini-ai-computing-platform/pull/11) | REQ-009 |
 | README | 已完成 | 本文档（[快速开始](#快速开始) · [架构](#架构) · [技术选型](#技术选型) · [测试方法](#测试方法) · [已知限制](#已知限制与未完成项)） | REQ-010 |
 | 普通开发环境复现 | 已完成 | [Docker 路径](#docker-路径) · [本地工具链](#本地工具链) · [演示脚本](#演示脚本) · [使用指南](docs/guide.md) | REQ-010、REQ-017 |
 | 可运行的系统 | 已完成 | [本地工具链](#本地工具链) · [操作走查](docs/guide.md#操作走查) | REQ-001–REQ-006、REQ-010、REQ-012–REQ-016 |
 | 自动化测试 | 已完成 | [验证对照表](docs/verification.md) · [测试方法](#测试方法) · [CI 工作流](.github/workflows/ci.yml) · [任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) | REQ-007、REQ-018、REQ-019 |
 | Kubernetes 设计说明 | 已完成 | [Kubernetes 设计说明摘要与分工图](docs/k8s-design.md#摘要) · [独立 Job YAML](docs/k8s-design.md#独立示例) | REQ-008 |
 | AI 使用说明 | 已完成 | [AI 使用说明](docs/ai-usage.md) | REQ-011 |
-| 选定的深入方向（Kubernetes 执行模式） | 进行中 | [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md) · [平台 kind 实测](docs/evidence/k8s-dispatch.md)（派发、回写、取消已验证，重启对账未验证） | REQ-021 |
+| 选定的深入方向（Kubernetes 执行模式） | 已完成，有已知限制 | [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md) · [平台 kind 实测](docs/evidence/k8s-dispatch.md) · [重启实测与客户端测试](docs/evidence/k8s-reconcile.md) · [限制与人工恢复](#kubernetes-执行模式的限制) | REQ-021 |
 
 ## 快速开始
 
@@ -69,7 +69,7 @@ scripts/kind/setup-gpu.sh
 scripts/kind/verify.sh
 ```
 
-先用 `scripts/kind/test-dispatch.sh "$(date +%Y%m%d%H%M%S)"` [复跑完整实验](docs/evidence/k8s-dispatch.md)。脚本打印临时网址，打开它可以看到任务运行、完成、因等待超时失败和取消。脚本要求命名空间内没有平台托管对象，运行约 6 分钟。手动试用时单独启动平台，使用独立的 K 模式数据库。
+先用 `scripts/kind/test-dispatch.sh "$(date +%Y%m%d%H%M%S)"` [复跑派发、回写与取消](docs/evidence/k8s-dispatch.md)。脚本打印临时网址，打开它可以看到任务运行、完成、因等待超时失败和取消。脚本要求命名空间内没有平台托管对象，运行约 6 分钟。待脚本退出后，可单独[复跑重启对账](docs/evidence/k8s-reconcile.md#复跑)。手动试用时单独启动平台，使用独立的 K 模式数据库。
 
 ```bash
 .local/bin/platform --mode=k8s --kube-context=kind-mini-ai-gate --namespace=mini-ai-gate \
@@ -120,7 +120,7 @@ flowchart LR
 
 | 命令 | 覆盖范围 | 所需环境 |
 |---|---|---|
-| `make test` | Go 竞态测试（`go test -race ./...`，含调度、存储、服务并发与重启、HTTP 契约测试、Job 映射金标准与文档一致性测试、Kubernetes 模式的模拟客户端与启动测试、依赖方向测试）、前端 Vitest 组件测试、植入缺陷判定测试、Job 集群实验离线判据测试、平台 kind 实测的清理回归测试、E2E 启动脚本中断测试 | Go、Node.js（已执行 `make deps`）、Bash、CGO 及 C 编译器（如 GCC）；无需浏览器、Docker 或集群 |
+| `make test` | Go 竞态测试（`go test -race ./...`，含调度、存储、服务并发与重启、HTTP 契约测试、Job 映射金标准与文档一致性测试、Kubernetes 模式的模拟客户端与启动测试、依赖方向测试）、前端 Vitest 组件测试、植入缺陷判定测试、Job 集群实验离线判据测试、平台 kind 实测的 HTTP 轮询期限和清理回归测试、E2E 启动脚本中断测试 | Go、Node.js（已执行 `make deps`）、Bash、CGO 及 C 编译器（如 GCC）；无需浏览器、Docker 或集群 |
 | `make check` | `gofmt`、`go vet`、`staticcheck`、前端 ESLint / Prettier / `tsc`、`make test`，以及重新生成 `web/src/api/schema.d.ts` 并检查无未提交差异 | 同 `make test`，另需 Git |
 | `make smoke` | 构建前后端，以临时数据库和本机临时端口验证 `/`、`/healthz`、`/api/system` 及 SIGTERM 正常退出 | Go、Node.js、Bash、`curl`；无需 C 编译器、浏览器、Docker 或集群 |
 | `make e2e` | Playwright 驱动无头 Chromium 在真实平台上验证 AC-01 至 AC-04 和申请 0 个 GPU 的字段错误（缺少产物时自动构建） | Go、Node.js、Bash，并先执行 `npm --prefix web run e2e:install` 安装无头 Chromium（Linux/WSL2 装系统库可能需 `sudo`） |
@@ -129,6 +129,7 @@ flowchart LR
 | `node scripts/task-reliability.mjs` | 在临时工作树中复跑四种植入缺陷实验（约 9 分钟），见[任务可靠性验证证据](docs/evidence/task-reliability.md) | Git、Go、Node.js、CGO 及 C 编译器；无需前端依赖、浏览器或集群 |
 | `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-design.sh "$(date +%Y%m%d%H%M%S)"` | 在本地专用 kind 集群上复跑 Job 截止时间、终止宽限与删除保护实验（约 9 分钟），先按[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md#从零复跑)建群，见[Job 集群实验证据](docs/evidence/k8s-design.md#环境与复跑) | Docker、kind、kubectl（专用 `kind-mini-ai-gate` 上下文）、Node.js、Bash |
 | `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-dispatch.sh "$(date +%Y%m%d%H%M%S)"` | 在本地专用 kind 集群上以 Kubernetes 模式和临时数据库启动平台，通过 HTTP 复跑额度放行、派发、成功回写、等待超时失败和取消（约 6 分钟）。要求命名空间内没有平台托管对象，先按[本机 Kubernetes 模式](#本机-kubernetes-模式)建群并执行 `make build`，离线核对与重放命令见[平台 kind 实测](docs/evidence/k8s-dispatch.md#复跑) | Docker、kind、kubectl（专用 `kind-mini-ai-gate` 上下文）、Go、Node.js、Bash |
+| `KUBECONFIG="$PWD/.local/k8s-gate.kubeconfig" scripts/kind/test-restart.sh "$(date +%Y%m%d%H%M%S)"` | 按[本机 Kubernetes 模式](#本机-kubernetes-模式)准备专用集群，单独运行。脚本先在停机后注入数据库状态，验证重启时认领未结束的原 Job。再强制中断平台，待另一 Job 完成、TTL 到期后重启，核对回写、额度和排队任务放行。最后从集群删除运行中的托管 Job，观察平台取消和额度归还（共约 7–8 分钟）。见[重启实测](docs/evidence/k8s-reconcile.md#复跑) | Docker、kind、kubectl（专用 `kind-mini-ai-gate` 上下文）、Go、Node.js、Bash |
 
 [CI 工作流](.github/workflows/ci.yml) 在每次 PR 和推送到 `main` 时依次执行 `make deps`、`make check`、`make smoke`、`npm --prefix web run e2e:install`、`make e2e`、`make image` 和 `make smoke-image`，无需 Kubernetes 集群。更多命令见 `make help` 和[使用指南](docs/guide.md#数据库重置与日常维护)。
 
@@ -154,7 +155,7 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 
 ## Kubernetes 设计
 
-[Kubernetes 设计说明](docs/k8s-design.md#摘要)在开篇摘要中简答 REQ-008 的五个问题并给出平台与 `kube-scheduler` 分工图，正文附详细说明及与 `internal/jobmanifest` 金标准逐字节核对的[独立 Job YAML 示例](docs/k8s-design.md#独立示例)（平台派发托管 Job 时使用同一映射）。选择增加可选 Kubernetes 执行模式的决策记录见 [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md)，集群实测证据见[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)、[Job 集群实验证据](docs/evidence/k8s-design.md)与[平台 kind 实测](docs/evidence/k8s-dispatch.md)。
+[Kubernetes 设计说明](docs/k8s-design.md#摘要)在开篇摘要中简答 REQ-008 的五个问题并给出平台与 `kube-scheduler` 分工图，正文附详细说明及与 `internal/jobmanifest` 金标准逐字节核对的[独立 Job YAML 示例](docs/k8s-design.md#独立示例)（平台派发托管 Job 时使用同一映射）。选择增加可选 Kubernetes 执行模式的决策记录见 [ADR-0001](docs/adr/0001-kubernetes-execution-mode.md)，集群实测证据见[Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md)、[Job 集群实验证据](docs/evidence/k8s-design.md)、[平台 kind 实测](docs/evidence/k8s-dispatch.md)与[重启对账实测](docs/evidence/k8s-reconcile.md)。
 
 ## AI 使用说明
 
@@ -162,12 +163,76 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 
 ## 已知限制与未完成项
 
-- **Kubernetes 执行模式**　已开放本机启动，容器中不支持。实测使用模拟 GPU，未验证真实设备。平台按节点可分配量放行，具体节点由集群选择。节点容量下降时保留已放行任务，剩余额度最低为 0。
-  - **排队**　Pod Pending 仍占额度。Job 的截止时间为运行秒数加 60 秒，等待和运行共用，等待过久可能运行不满便以 `DeadlineExceeded` 失败。没有合格节点时仍接受申请，节点恢复后若申请超过最大单节点容量，排队原因仍为“总量不足”，除非扩容或取消，否则会一直排队。严格先来时还会阻塞后续任务。
-  - **清理**　RUNNING 期间已记录 UID 的 Job 若被外部删除，任务可能一直停在 RUNNING 并占住额度。未记录 UID 的同名 Job 若已在删除中且受保护，平台会持续重试，任务也可能长期占用额度。创建请求超时后集群才写入 Job 时，平台会清理迟到的 Job，但额度可能已提前归还。
-  - **重启对账**　本轮只验证了平台连续运行期间的结果回写。尚未在 Job 创建、结果回写或取消清理期间中断并重启平台，因此无法确认重启后任务状态能否与集群一致、额度能否恰好归还一次。
-  - **下一步**　在上述时点注入故障，重启后核对任务、集群对象和额度。另行验证客户端超时后的迟到创建和外部删除。平台认领路径目前只有客户端测试。
-- **SQLite 轮询与写入并发读延迟（未测量）**：任务可靠性验证覆盖了单机并发完成/取消、事务回滚、重启恢复和四种植入缺陷，但未测量多客户端轮询与写入并发时的 SQLite 读延迟，也未覆盖进程强杀、断电、并发提交及 HTTP/页面层并发（见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)）。
+### Kubernetes 执行模式的限制
+
+本模式只支持本机启动，容器中不支持。kind 实测使用模拟 GPU，未验证真实设备。[重启实测](docs/evidence/k8s-reconcile.md#判定与证据边界)覆盖了已记录 UID、停机期间成功结束的任务。对于未在删除中的同名 Job，[数据库状态注入](docs/evidence/k8s-reconcile.md#s1-数据库状态注入)验证了平台在 Job 结束前认领原 UID。实测未在创建与回写之间的真实窗口强杀平台。[外部删除实测](docs/evidence/k8s-reconcile.md#008-外部删除)中，Pod 继续运行，Job 未出现终态条件。任务保持 RUNNING 和原额度，用户取消后变为 CANCELED，只归还一次，未重新派发。未记录 UID 且已在删除中的 Job（S1′）的恢复顺序和其他崩溃点只有[客户端测试](docs/evidence/k8s-reconcile.md#客户端重启测试)。
+
+| 情形 | 对任务和资源的影响 |
+|---|---|
+| 容量与排队 | 平台按节点可分配量放行，集群选择节点。容量下降时保留已放行任务，剩余额度最低为 0。没有合格节点时仍接受申请。节点恢复后，超过最大单节点容量的任务会因总量不足排队，直至扩容或取消。严格先来时还会阻塞后续任务。 |
+| 节点被 cordon | `spec.unschedulable` 不影响平台的合格节点判定，节点容量仍计入可分配总量，并参与计算最大单节点提交上限。若只有这些节点能容纳请求，Pod 会 Pending，任务仍占用额度。等待与运行共用「运行秒数 + 60 秒」的截止时间，等待过久会以 `DeadlineExceeded` 失败，回写后归还额度。 |
+| 创建请求超时后 Job 才出现 | 若创建晚于取消时的直接列举，额度可能已归还，账面剩余量暂时高于集群实际空闲量。kube-scheduler 按真实可分配量调度，不会物理超分，但新放行的 Pod 可能 Pending 直至超时失败。平台首次观测到迟到的 Job 后尝试删除，失败时退避重试。此情形未经集群实测。 |
+| 取消与完成竞争 | 以本地 SQLite 先提交的决定为准。取消先提交，即使 Job 已成功，任务也按已取消结束，清理后归还一次额度。结果先提交则保留结果，取消返回 409。只有[单进程 SQLite 并发测试](internal/service/quota_cancellation_test.go)，未在集群复现。 |
+| 执行轮次与重派 | 本期轮次恒为 1。已记录 UID 后，Job 失败或被外部删除都不重派。失败回写后归还额度，外部删除且没有结果时保留额度。尚未记录 UID 时，同名 Job 消失会让仍为 RUNNING 的任务重新执行，见[人工恢复](#人工恢复)。 |
+| 重启时修改运行秒数 | 平台按名称与三个归属标签认领未在删除中的旧 Job，不比较 spec。旧 Job 沿用原来的运行秒数和截止时间，继续占用原任务的额度。 |
+| 停机期间 Pod 被清理 | 详情保留停机前最后观测的 Pod 阶段和节点。任务已完成时仍可能显示 Pod Running，不影响任务状态、结束事件和额度。 |
+| 列举或监听失败 | `410 Expired` 后重新列举并恢复监听。`503` 等错误可能延迟同步，首次同步超时则启动失败。取消时直接列举失败会保留额度并重试。以上错误仅通过模拟客户端的[首次同步与监听测试](internal/k8s/observer_test.go)和[取消时的直接列举测试](internal/k8s/cancellation_test.go)验证。 |
+| 周期对账与退避 | 启动时将 RUNNING 和取消中任务入队，首次列举也会为托管对象入队。之后每 60 秒扫描一次活动任务，worker 出错按 client-go 默认指数退避重试。观测延迟可能延后归还，重复对账不会重复归还。 |
+
+### 人工恢复
+
+下列两种情形都会保留额度，可能阻塞排队任务，不会因此超发。平台不会清理非托管对象。[客户端重启测试](docs/evidence/k8s-reconcile.md#客户端重启测试)验证了恢复顺序和反向操作的后果。**以下人工 PATCH 命令未在集群实测**，操作前须核对平台、集群上下文和命名空间。
+
+**已记录 UID，Job 被外部删除。** 如果任务仍是 `RUNNING`，且 Job 已消失或正在删除又没有终态条件，在控制台取消任务即可。平台清理残留的托管 Job 和删除保护，直接列举确认 Job、Pod 均已消失后变为 `CANCELED`，归还一次额度。若曾用 `--cascade=orphan` 删除 Job，需核对归属后手动删除残留的 Pod，即使它们已结束也会阻塞取消。
+
+**未记录 UID，同名 Job 已在删除中。** 创建后、记录 UID 前中断，停机超过运行秒数加 TTL（默认约 6 分钟）时可能遇到。此时 `execution.jobUid` 为 `null`，平台拒绝认领该 Job，持续退避重试。**必须先取消，再移除删除保护。顺序反了，Job 消失后平台会为仍处于 RUNNING 的任务重新创建 Job，再执行一次。**
+
+以下各步在同一个 Bash 中逐步执行，示例使用[本机 Kubernetes 模式](#本机-kubernetes-模式)的地址和配置。
+
+1. 将 `id` 换成任务 UUID，向平台发起取消。必须明确收到 HTTP **202**。请求失败或响应丢失时停止操作，可以幂等重发取消。仍在取消中时，重复请求返回 202 和 `changed=false`。
+
+   ```bash
+   id='<任务 UUID>'
+   url="http://127.0.0.1:8080/api/tasks/$id"
+   curl -sS -i -X POST "$url/cancel"
+   ```
+
+2. 收到 202 后，重新查询任务。只有 `id` 一致、`status` 为 `CANCELING`、`execution.jobUid` 仍为 `null` 时才能继续。查询失败、响应丢失或状态不符均须停止。重发取消后也要重新查询。
+
+   ```bash
+   curl -fsS "$url"
+   ```
+
+3. 核对 `execution.jobName` 与 Job 的 `metadata.name` 均为下方的 `job`，`deletionTimestamp` 非空。检查 `mini-ai-platform.io/` 下的三个标签，`managed-by` 为 `mini-ai-platform`，`task-id` 为该任务 UUID，`round` 为字符串 `1`。记录该对象的 `metadata.uid` 和 `mini-ai-platform.io/result-sync` 在 `metadata.finalizers` 中从 0 开始的下标。任一项不符或缺失就停止。
+
+   ```bash
+   job="mini-ai-t${id}-r1"
+   k=(kubectl --context kind-mini-ai-gate -n mini-ai-gate)
+   "${k[@]}" get job "$job" -o json
+   ```
+
+4. 填入上一步核对的 UID 和下标。JSON Patch 会先逐项校验，再只移除平台的保护项。若校验失败，停止并重新核对，保留其他控制器的 finalizer。
+
+   ```bash
+   job_uid='<刚核对的 Job UID>'
+   index='<保护项下标>'
+   "${k[@]}" patch job "$job" --type=json --patch-file=/dev/stdin <<PATCH
+   [
+     {"op":"test","path":"/metadata/uid","value":"$job_uid"},
+     {"op":"test","path":"/metadata/labels/mini-ai-platform.io~1managed-by","value":"mini-ai-platform"},
+     {"op":"test","path":"/metadata/labels/mini-ai-platform.io~1task-id","value":"$id"},
+     {"op":"test","path":"/metadata/labels/mini-ai-platform.io~1round","value":"1"},
+     {"op":"test","path":"/metadata/finalizers/$index","value":"mini-ai-platform.io/result-sync"},
+     {"op":"remove","path":"/metadata/finalizers/$index"}
+   ]
+   PATCH
+   ```
+
+5. 等待 Job 和关联 Pod 消失，再用 `curl -fsS "$url"` 确认任务已是 `CANCELED`。平台直接列举确认清空后才归还额度。即使原 Job 带 `Complete=True`，最终也按已取消记录。
+
+### 其他限制
+
+- **SQLite 轮询与写入并发读延迟（未测量）**：模拟模式的任务可靠性验证覆盖了单机并发完成/取消、事务回滚、重启恢复和四种植入缺陷，但未测量多客户端轮询与写入并发时的 SQLite 读延迟，也未覆盖进程强杀、断电、并发提交及 HTTP/页面层并发（见[任务可靠性验证证据](docs/evidence/task-reliability.md#未验证项)）。
   - **原因**　当前存储使用单连接 SQLite 简化写串行化。Kubernetes 模式的观测写入只在 Job、Pod 状态变化时发生，并由单个 worker 串行执行，写入频率有上限，因此不再安排这项实验。
   - **风险**　在大量历史任务和高频轮询叠加持续写入时，单连接可能抬高查询读延迟。
   - **下一步**　不安排。若出现明显的读延迟，可按 10,000 项任务、1 个写入者、3 个每秒轮询读者、60 秒、目标 P95 低于 100 ms 的方案测量；若需改用多连接或只读连接池，重新验证并发终态一致性。
@@ -188,4 +253,4 @@ node scripts/demo.mjs --url http://127.0.0.1:8080
 - [目录规划](docs/project-structure.md) — 目录职责与文件归属判断
 - [领域词表](GLOSSARY.md) — 项目统一术语定义
 - [ADR-0001：增加可选的 Kubernetes 执行模式](docs/adr/0001-kubernetes-execution-mode.md)
-- 实验证据：[任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md) · [平台派发与回写证据](docs/evidence/k8s-dispatch.md)
+- 实验证据：[任务可靠性验证证据](docs/evidence/task-reliability.md) · [离线调度基准证据](docs/evidence/scheduling-benchmark.md) · [Kubernetes 可行性验证证据](docs/evidence/k8s-gate.md) · [Job 集群实验证据](docs/evidence/k8s-design.md) · [平台 kind 实测](docs/evidence/k8s-dispatch.md) · [重启对账实测](docs/evidence/k8s-reconcile.md)

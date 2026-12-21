@@ -4,10 +4,10 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { appendFileSync } from "node:fs";
 
-export function watchEvents(report, file, path, params, inspect) {
+export function watchEvents(report, file, path, params, inspect, timeoutSeconds = 660) {
     params.set("watch", "true");
-    params.set("timeoutSeconds", "660");
-    const child = spawn("kubectl", ["--context", "kind-mini-ai-gate", "--request-timeout=670s", "get", "--raw", path + params],
+    params.set("timeoutSeconds", String(timeoutSeconds));
+    const child = spawn("kubectl", ["--context", "kind-mini-ai-gate", "--request-timeout=" + (timeoutSeconds + 10) + "s", "get", "--raw", path + params],
         { stdio: ["ignore", "pipe", "inherit"] });
     const lines = createInterface({ input: child.stdout });
     let latest, error;

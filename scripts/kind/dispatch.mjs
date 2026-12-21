@@ -1,68 +1,15 @@
 // Run only via test-dispatch.sh with the dedicated kind credentials.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { setTimeout as sleep } from "node:timers/promises";
+import { existsSync, readFileSync } from "node:fs";
 import { blockerStartedAt, controlledBy, worker } from "./design-pod.mjs";
-import { watchEvents } from "./watch-events.mjs";
 import { resultSync, resultSyncPatch } from "./job-patch.mjs";
+import {
+    kubectl, log, manager, namespace, objects, observe, platformAPI, prefix, report, save, stopWatches, taskKey, wait,
+} from "./platform-run.mjs";
 
-const [, , report, url] = process.argv;
-const namespace = "mini-ai-gate";
-const prefix = "mini-ai-platform.io/";
-const manager = prefix + "managed-by=mini-ai-platform";
-const taskKey = prefix + "task-id";
-const now = () => new Date().toISOString();
-const log = (...args) => console.log(now(), ...args);
-const save = (file, data) => writeFileSync(report + "/" + file + ".json", JSON.stringify(data, null, 2) + "\n");
-const watches = [];
-const abort = new AbortController();
-for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => abort.abort(new Error(sig)));
-
-function kubectl(args, input) {
-    return execFileSync("kubectl", ["--context", "kind-mini-ai-gate", "-n", namespace, "--request-timeout=10s", ...args],
-        { input, encoding: "utf8", stdio: ["pipe", "pipe", "inherit"] });
-}
-
-const objects = (kind, selector) => JSON.parse(kubectl(["get", kind, "-l", selector, "-o", "json"]));
-
-async function wait(description, deadline, probe, interval = 300) {
-    log("waiting for", description, "until", new Date(deadline).toISOString());
-    for (;;) {
-        abort.signal.throwIfAborted();
-        for (const watch of watches) watch.assertAlive();
-        const result = await probe();
-        if (Date.now() > deadline) throw new Error(now() + " timed out waiting for " + description);
-        if (result) return result;
-        await sleep(interval, null, { signal: abort.signal });
-    }
-}
-
-async function api(path, file, method = "GET", payload) {
-    const start = now();
-    const reply = await fetch(url + "/api/" + path, {
-        method, signal: AbortSignal.timeout(5000),
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
-    });
-    const body = await reply.json();
-    const entry = { start, time: now(), path, method, code: reply.status, body };
-    if (file) save(file, entry);
-    else appendFileSync(report + "/poll.jsonl", JSON.stringify(entry) + "\n");
-    assert.ok(reply.ok, JSON.stringify(entry));
-    return body;
-}
-
-async function submit(name, requestedGpus) {
-    abort.signal.throwIfAborted();
-    const task = await api("tasks", name, "POST", { name, requestedGpus });
-    log(name, task.id, task.status);
-    return task.id;
-}
-
-const detail = (id, file) => api("tasks/" + id, file);
-const quota = file => api("cluster", file);
-const cancel = (id, file) => api("tasks/" + id + "/cancel", file, "POST");
+const url = process.argv[3];
+const { submit, detail, quota, cancel } = platformAPI(url);
 
 async function stopTasks(...ids) {
     for (const id of ids) await cancel(id);
@@ -79,25 +26,6 @@ async function admission() {
     const one = await submit("one", 1);
     await quota("full");
     await stopTasks(one, four, two);
-}
-
-// Start both watches at empty lists, before any measured submission. Retain
-// independent arrival times even when two objects disappear between HTTP polls.
-function observe(kind, apiPath) {
-    const path = apiPath + "/namespaces/" + namespace + "/" + kind + "?";
-    const params = new URLSearchParams({ labelSelector: manager });
-    const before = JSON.parse(kubectl(["get", "--raw", path + params]));
-    save(kind + ".before", before);
-    assert.deepEqual(before.items, []);
-    assert.ok(before.metadata.resourceVersion);
-    params.set("resourceVersion", before.metadata.resourceVersion);
-    const latest = new Map();
-    watches.push(watchEvents(report, kind, path, params, event => {
-        const { metadata } = event.object;
-        latest.set(metadata.labels[taskKey], event);
-        if (event.type === "DELETED") console.log(event.time, kind, metadata.name, event.type);
-    }));
-    return latest;
 }
 
 async function dispatch(name, gpus, phase) {
@@ -256,6 +184,4 @@ async function run() {
 }
 
 if (url === "--cleanup") await cleanup(process.argv[4]);
-else await run().finally(() => {
-    for (const watch of watches) watch.stop();
-});
+else await run().finally(stopWatches);

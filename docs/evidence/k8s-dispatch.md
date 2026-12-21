@@ -2,7 +2,7 @@
 
 本文记录开发与实验过程。08K、09K 是开发阶段编号，07 是本阶段的工单编号，002、071 等是各实验的运行编号。除截图标注的本地时间外，时间均为 UTC。
 
-[REQ-021](../requirements.md#5-深入方向--optional) 的本机集成实验。2026-12-20 用 [07 工单](../../.scratch/k8s-dispatch/issues/07-kind-evidence-and-k8s-mode-release.md) 的平台进程在专用 kind 集群采集。模拟 GPU 只验证按数量调度。重启后的写侧对账仍未验证，不能据此判定整项需求已完成。
+[REQ-021](../requirements.md#5-深入方向--optional) 的本机集成实验。2026-12-20 用 [07 工单](../../.scratch/k8s-dispatch/issues/07-kind-evidence-and-k8s-mode-release.md) 的平台进程在专用 kind 集群采集。模拟 GPU 只验证按数量调度。本轮平台连续运行。停机期间完成的任务见后续[重启对账实测](k8s-reconcile.md)。
 
 ## 复跑
 
@@ -11,6 +11,7 @@
 ```bash
 run=$(date +%Y%m%d%H%M%S)
 scripts/kind/test-dispatch.sh "$run"
+sha256sum -c ".local/reports/k8s-dispatch/$run/platform-modules.sha256"
 node scripts/kind/check-dispatch.mjs ".local/reports/k8s-dispatch/$run"
 node scripts/kind/test-dispatch-replay.mjs ".local/reports/k8s-dispatch/$run"
 node --test scripts/kind/dispatch-cleanup.test.mjs
@@ -18,6 +19,7 @@ go test ./internal/k8s -run '^TestObserverPatchesOnlyAfterCompletionCommits$' -c
 ```
 
 - [入口](../../scripts/kind/test-dispatch.sh)只接受未用过的至少三位数字。脚本核对当前上下文，向本地 kind 重新取得专用凭据，检查所有可列举的命名空间资源中没有 `mini-ai-platform.io/managed-by=mini-ai-platform` 的对象。前后均执行门禁条件 1 校验。平台二进制、凭据和空数据库在临时目录，原始证据在 `.local/reports/k8s-dispatch/<编号>/`。001 只调试了额度场景。下文四条路径的原始时间线取自 002，独立审查修复后用 006 复跑。各轮 `run.log` 开头的脚本摘要对应启动时的版本。
+- 09K 抽出的 `platform-run.mjs` 和 `platform-evidence.mjs` 由两个实验共用。新版 08K 入口将两项摘要另存为 `platform-modules.sha256`，保留终端和 `run.log` 原有的摘要清单。历史运行 002、006 没有这个文件。
 - 平台以 `--mode=k8s --kube-context=kind-mini-ai-gate --namespace=mini-ai-gate --run-seconds=60 --addr=127.0.0.1:0 --web-dir=web/dist` 启动，另传临时 `--db`。[驱动脚本](../../scripts/kind/dispatch.mjs)用 `POST /api/tasks` 提交名称和申请量，读 `GET /api/tasks/{id}` 与 `GET /api/cluster`，取消用 `POST /api/tasks/{id}/cancel`。每次 HTTP 请求限 5 秒，等待条件、绝对截止时刻、观察和退出结果见 `run.log`。约 6 分钟，成功 Job 的 TTL 等待与其他场景重叠。
 - 出现 `Open http://…` 后打开该网址，在 `success` 运行和 `deadline-A` 等待时分别查看任务表，可用浏览器截图保留页面。002、006 使用 Chromium 的截图命令打开该地址，逐张目视核对 `running.png` 和 `pending.png`。截图独立于复跑脚本，离线程序不判断页面，浏览器端到端用例仍只覆盖模拟模式。
 - [离线核对](../../scripts/kind/check-dispatch.mjs)读取各步骤的 JSON 响应、`poll.jsonl` 和独立的 `jobs.jsonl`、`pods.jsonl`。后两者从空列表的资源版本开始监听，每条都保留接收时刻和原始对象。按任务 ID 关联 Job 和 Pod，核对身份和 UID。HTTP 观察时刻、平台持久化时间、集群条件时间和监听通知时间各有精度，跨来源的毫秒差不能证明内部事务顺序。
@@ -111,6 +113,6 @@ go test ./internal/k8s ./internal/scheduler -run '^TestDependencyDirection$' -co
 
 ## 证据边界
 
-- 09K 仍需验证创建请求超时且 Job 在直接列举后才出现、RUNNING 期间 Job 被外部删除、崩溃恢复和写侧对账。此次也没有在集群上复现取消与完成竞争。
-- 071 验证了门禁的认领机制。平台的同名认领路径只有[客户端测试](../../internal/k8s/dispatch_test.go)，本轮平台实测走的是新建。
+- [09K 重启对账实测](k8s-reconcile.md)覆盖已记录 UID、停机期间成功结束的情形，以及下述状态注入场景。另见 [RUNNING 期间 Job 被外部删除后取消恢复](k8s-reconcile.md#008-外部删除)。其他崩溃点、创建超时且 Job 在直接列举后才出现、取消与完成竞争均未在集群上复现。
+- 071 验证了门禁的认领机制。本轮平台实测走的是新建。平台对未在删除中的同名 Job 的认领见后续[数据库状态注入实测](k8s-reconcile.md#s1-数据库状态注入)和[客户端测试](../../internal/k8s/dispatch_test.go)。
 - 未验证真实 GPU 分配、调度器是否按 GPU 打分、SQLite 单连接在并发观测写入下的读延迟或容器内启动 K 模式。

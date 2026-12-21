@@ -5,7 +5,7 @@
 **CI 之外的证据**　CI 会测试实验的判定逻辑和基准报告的生成逻辑。以下工作单独执行，以各自的记录为准。
 
 - [植入缺陷实验](evidence/task-reliability.md#植入缺陷实测)和[调度基准报告](evidence/scheduling-benchmark.md)记录了实验条件、结果和限制。
-- kind 实测见 [Kubernetes 可行性验证](evidence/k8s-gate.md)和 [Job 集群实验](evidence/k8s-design.md)。
+- kind 实测见 [Kubernetes 可行性验证](evidence/k8s-gate.md)、[Job 集群实验](evidence/k8s-design.md)、[平台 kind 实测](evidence/k8s-dispatch.md)和[重启对账实测](evidence/k8s-reconcile.md)。
 - 人工验收见[控制台操作记录](../.scratch/task-lifecycle-console/issues/08-e2e-main-path-and-ci.md#comments)和[非默认拓扑截图](evidence/task-reliability.md#验收例-9--非默认拓扑)。
 
 **如何复跑**　按 [README 的测试方法](../README.md#测试方法)准备环境，从仓库根目录执行命令。表中“单元”也包含前端组件测试和使用临时 SQLite 数据库的服务集成测试。HTTP 用例各自准备初始状态，[六个必测场景](requirements.md#3-六个必测场景)按顺序演示时使用空库和默认配置，碎片示例另用空库。
@@ -52,4 +52,4 @@
 | REQ-019 | 随机提交、结束和重启，每步检查状态、资源与历史不变量 | [`internal/service/restart_test.go:TestRandomizedTaskInvariants`](../internal/service/restart_test.go) | `make check` | 单元 | 默认 20 个种子，每个 50 步，序列内拓扑固定。重启和并发见 REQ-015、REQ-016 |
 | REQ-019 | [植入缺陷](evidence/task-reliability.md#植入缺陷实测)。分别验证只删写锁、删锁并先读后写、取消后跳过重调度、重复释放 | [`scripts/task-reliability.mjs`](../scripts/task-reliability.mjs) | `node scripts/task-reliability.mjs` | 人工 | CI 外在临时工作树执行。仅删写锁未检出，当前 SQLite 单连接仍串行写入 |
 | REQ-020 | 已撤销 | [需求基线](requirements.md#42-复现实验与验证) | — | — | 无独立 Job 导出入口 |
-| REQ-021 | **进行中**。离线核对 Job 金标准、跨进程一致性、任务身份、GPU 数量与托管形态 | [`internal/jobmanifest/golden_test.go:TestGoldenJobsInFreshProcess`](../internal/jobmanifest/golden_test.go)<br>[`internal/jobmanifest/contract_test.go:TestManagedGoldenFields`](../internal/jobmanifest/contract_test.go)<br>[`internal/jobmanifest/golden_test.go:TestJobForms`](../internal/jobmanifest/golden_test.go) | `make check` | 离线 | 平台派发、结果回写和取消已有 [kind 实测](evidence/k8s-dispatch.md)，本行尚未关联对应的单元、模拟客户端和 HTTP 测试。重启对账未验证 |
+| REQ-021 | **已完成，有已知限制**。离线核对 Job 金标准、跨进程一致性、任务身份、GPU 数量与托管形态 | [`internal/jobmanifest/golden_test.go:TestGoldenJobsInFreshProcess`](../internal/jobmanifest/golden_test.go)<br>[`internal/jobmanifest/contract_test.go:TestManagedGoldenFields`](../internal/jobmanifest/contract_test.go)<br>[`internal/jobmanifest/golden_test.go:TestJobForms`](../internal/jobmanifest/golden_test.go) | `make check` | 离线 | 派发、结果回写和取消见 [kind 实测](evidence/k8s-dispatch.md)。[重启实测](evidence/k8s-reconcile.md)覆盖停机期间成功结束的任务和[数据库状态注入后的同名认领](evidence/k8s-reconcile.md#s1-数据库状态注入)，未在创建与回写之间真实中断。[外部删除实测](evidence/k8s-reconcile.md#008-外部删除)中，Job 无终态条件，任务保留额度，取消后只归还一次且未重派。未记录 UID 且已在删除中的 Job 的恢复顺序和其他崩溃点见[客户端测试](evidence/k8s-reconcile.md#客户端重启测试)。[人工 PATCH 命令](../README.md#人工恢复)未在集群实测 |

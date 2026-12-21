@@ -70,6 +70,35 @@ open_kind_report() {
     echo "[$(date -Is)] $0 $1"
 }
 
+record_platform_sources() {
+    local suite=$1
+    shift
+    local modules=(scripts/kind/{platform-run.mjs,platform-evidence.mjs})
+    local driver=()
+    if [[ $suite == dispatch ]]; then
+        # Keep the original 08K stdout and run.log digest list intact.
+        sha256sum "${modules[@]}" > "$run/platform-modules.sha256"
+    else
+        driver=("scripts/kind/$suite.mjs" "${modules[@]}")
+    fi
+    # Both experiments use dispatch.mjs for cleanup.
+    sha256sum "$gate_tmp/platform" scripts/kind/{gate.bash,verify.sh} "scripts/kind/test-$suite.sh" \
+        "${driver[@]}" scripts/kind/{dispatch.mjs,watch-events.mjs,design-pod.mjs,job-patch.mjs} \
+        "scripts/kind/check-$suite.mjs" "$@"
+}
+
+check_platform_preflight() {
+    local resources
+    gate_kubectl get nodes -o json > "$run/nodes.json"
+    resources=$(gate_kubectl api-resources --namespaced --verbs=list -o name | paste -sd,)
+    gate_kubectl get "$resources" -l mini-ai-platform.io/managed-by=mini-ai-platform -o name > "$run/preflight.txt"
+    if [[ -s $run/preflight.txt ]]; then
+        echo "Refusing to start with platform-managed objects"
+        cat "$run/preflight.txt"
+        exit 1
+    fi
+}
+
 # Bash disables errexit inside an until condition. Probes explicitly exit
 # on API errors so only an observed, not-yet-ready state is retried.
 wait_for_nodes() {
