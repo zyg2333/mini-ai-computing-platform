@@ -23,3 +23,4 @@
 
 - 来自 03：检出 `v1.0.0` 后，人工核对导读六行的全部 9 个函数及链接落点。最后两行分别有 2 个和 3 个入口，表下的 `Reconcile` 只用于可行性验证。
 - 来自 04：推送标签后打开验证对照表「如何查 CI 结果」中的 `v1.0.0` 提交历史，核对首条提交与证据提交 B 一致，再确认对应的是 `main` 的 `push` CI。Docker 顶栏只反映构建参数，标签版本另用干净检出后的 `make run` 核对。
+- 来自 08：以 [证据提交 B `20364b0e6aa06b0e90653b3d843d3e732469854f`](https://github.com/zyg2333/mini-ai-computing-platform/commit/20364b0e6aa06b0e90653b3d843d3e732469854f) 为标签目标，工单记录另在 `chore/final-delivery`。打标签前复核 [A 到 B 的三处文件差异](https://github.com/zyg2333/mini-ai-computing-platform/compare/bdfc5032608097e9fc487c0493289bfd58644e0d...20364b0e6aa06b0e90653b3d843d3e732469854f)、[B 的主干推送 CI](https://github.com/zyg2333/mini-ai-computing-platform/actions/runs/50755291312)、[README 截图和链接](../../../README.md#本机-kubernetes-模式)及[复现记录](../../../docs/evidence/final-delivery.md#归档与离线核对)中的命令。派发运行 `20261221012913`，重启运行 `20261221013553`，按原路径归档。截图中的 `dev` 和 Docker 参数传入的 `v1.0.0` 都不验证标签版本。推送标签和发布 Release 前分别请开发者确认。
